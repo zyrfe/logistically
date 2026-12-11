@@ -1,0 +1,184 @@
+//! The view: a camera that orbits a point on the ground.
+//!
+//! WASD or the arrow keys move the point, Q and E turn about it, the wheel zooms, and
+//! dragging with the middle button turns and tilts.
+use crate::{Launch, LookAt, palette, sim::Sim};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    prelude::*,
+};
+use bevy::math::DVec2;
+use ttudx_land::{EdgeState, End, WORLD_HALF};
+
+const NEAREST: f32 = 12.0;
+const FARTHEST: f32 = 60_000.0;
+
+#[derive(Component)]
+pub struct MainCamera;
+
+/// Where the camera looks and from where.
+#[derive(Resource)]
+pub struct Rig {
+    pub focus: Vec3,
+    /// Radians about the vertical.
+    pub yaw: f32,
+    /// Radians above the horizon.
+    pub pitch: f32,
+    pub distance: f32,
+}
+
+pub struct CameraPlugin;
+
+impl Plugin for CameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(palette::SKY))
+            .insert_resource(GlobalAmbientLight {
+                color: Color::srgb(0.85, 0.9, 1.0),
+                brightness: 320.0,
+                ..default()
+            })
+            .add_systems(Startup, spawn)
+            .add_systems(Update, steer);
+    }
+}
+
+fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>) {
+    let mut home = sim.world.home;
+    match launch.at {
+        Some(LookAt::Offset(x, z)) => home += DVec2::new(f64::from(x), f64::from(z)),
+        Some(LookAt::Railhead) => {
+            let face = sim.world.track.edges().find_map(|(_, edge)| match edge.state {
+                EdgeState::Building { from: End::A, progress } => Some(edge.segment.point(progress)),
+                EdgeState::Building { from: End::B, progress } => {
+                    Some(edge.segment.point(edge.segment.length - progress))
+                }
+                _ => None,
+            });
+            home = face.unwrap_or(home);
+        }
+        Some(LookAt::End) => {
+            home = sim.world.anchors().last().map_or(home, |a| a.position);
+        }
+        // The trains module moves the camera once there is a train to follow.
+        Some(LookAt::Train) | None => {}
+    }
+    let ground = sim.world.terrain.height_at(home.x, home.y);
+    let (distance, yaw, pitch) = launch.view.unwrap_or((1400.0, 35.0, 32.0));
+    let rig = Rig {
+        focus: Vec3::new(home.x as f32, ground, home.y as f32),
+        yaw: yaw.to_radians(),
+        pitch: pitch.to_radians(),
+        distance,
+    };
+    commands.spawn((
+        Name::new("Camera"),
+        MainCamera,
+        Camera3d::default(),
+        pose(&rig),
+        DistanceFog {
+            color: palette::HAZE,
+            falloff: FogFalloff::Linear {
+                start: 6_000.0,
+                end: 70_000.0,
+            },
+            ..default()
+        },
+    ));
+    commands.insert_resource(rig);
+    commands.spawn((
+        Name::new("Sun"),
+        DirectionalLight {
+            illuminance: 13_000.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.6, 0.55, 0.4).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+fn pose(rig: &Rig) -> Transform {
+    let back = Quat::from_euler(EulerRot::YXZ, rig.yaw, -rig.pitch, 0.0) * Vec3::Z;
+    Transform::from_translation(rig.focus + back * rig.distance).looking_at(rig.focus, Vec3::Y)
+}
+
+fn steer(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    sim: Res<Sim>,
+    mut rig: ResMut<Rig>,
+    camera: Single<(&mut Transform, &mut DistanceFog), With<MainCamera>>,
+) {
+    let (mut camera, mut fog) = camera.into_inner();
+    let dt = time.delta_secs();
+    let held = |codes: &[KeyCode]| codes.iter().any(|c| keys.pressed(*c));
+    let mut push = Vec2::ZERO;
+    if held(&[KeyCode::KeyW, KeyCode::ArrowUp]) {
+        push.y += 1.0;
+    }
+    if held(&[KeyCode::KeyS, KeyCode::ArrowDown]) {
+        push.y -= 1.0;
+    }
+    if held(&[KeyCode::KeyD, KeyCode::ArrowRight]) {
+        push.x += 1.0;
+    }
+    if held(&[KeyCode::KeyA, KeyCode::ArrowLeft]) {
+        push.x -= 1.0;
+    }
+    let fast = if held(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        3.0
+    } else {
+        1.0
+    };
+    let turn = Quat::from_rotation_y(rig.yaw);
+    let pace = rig.distance * 0.9 * fast * dt;
+    let step = turn * Vec3::new(push.x, 0.0, -push.y) * pace;
+    rig.focus += step;
+
+    if keys.pressed(KeyCode::KeyQ) {
+        rig.yaw += 1.2 * dt;
+    }
+    if keys.pressed(KeyCode::KeyE) {
+        rig.yaw -= 1.2 * dt;
+    }
+    if buttons.pressed(MouseButton::Middle) {
+        rig.yaw -= motion.delta.x * 0.005;
+        rig.pitch += motion.delta.y * 0.005;
+    }
+    if scroll.delta.y != 0.0 {
+        let notches = match scroll.unit {
+            MouseScrollUnit::Line => scroll.delta.y,
+            MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
+        };
+        rig.distance *= (-notches * 0.12).exp();
+    }
+    rig.pitch = rig.pitch.clamp(0.12, 1.5);
+    rig.distance = rig.distance.clamp(NEAREST, FARTHEST);
+    let edge = WORLD_HALF as f32 - 200.0;
+    rig.focus.x = rig.focus.x.clamp(-edge, edge);
+    rig.focus.z = rig.focus.z.clamp(-edge, edge);
+
+    let terrain = &sim.world.terrain;
+    let ground = terrain
+        .height_at(f64::from(rig.focus.x), f64::from(rig.focus.z))
+        .max(0.0);
+    rig.focus.y += (ground - rig.focus.y) * (dt * 8.0).min(1.0);
+
+    let mut pose = pose(&rig);
+    // Never let the eye sink into a hillside behind the point being looked at.
+    let eye = pose.translation;
+    let floor = terrain.height_at(f64::from(eye.x), f64::from(eye.z)).max(0.0) + 3.0;
+    if eye.y < floor {
+        pose.translation.y = floor;
+        pose.look_at(rig.focus, Vec3::Y);
+    }
+    *camera = pose;
+    // Haze thickens with distance from the eye, but looking down from a great height
+    // should still show the land, so it recedes as the camera climbs.
+    fog.falloff = FogFalloff::Linear {
+        start: 5_000.0 + rig.distance * 2.0,
+        end: 60_000.0 + rig.distance * 8.0,
+    };
+}

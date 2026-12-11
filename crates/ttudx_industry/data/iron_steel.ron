@@ -1,0 +1,396 @@
+// Iron and steel, done in the order the trade did them.
+//
+// Ore, coke and limestone go into a blast furnace and come out as pig iron and slag.
+// Pig iron then goes one of three ways:
+//   - to a foundry, remelted into castings;
+//   - early on, to a puddling and rolling works, which makes wrought iron and rolls it
+//     straight into rails, bar and plate (one works: puddling forge and rolls shared a
+//     site and the intermediate "muck bar" never travelled);
+//   - from 1856, to a steelworks: Bessemer, then open hearth, then basic oxygen (oxygen
+//     made on site). Electric arc furnaces melt scrap instead.
+// Steel is cast into ingots, which a primary mill breaks down into blooms, billets and
+// slabs. Each feeds its own finishing mill:
+//   blooms  -> rails and structural shapes (heavy section mill)
+//   billets -> merchant bar and wire rod (bar and rod mill) -> wire (wire works)
+//   slabs   -> plate (plate mill); sheet (hand sheet mill, later hot strip to coil and
+//              cold reduction to sheet); sheet -> tinplate.
+// From the 1960s continuous casting goes straight from the melt shop to slabs and
+// billets, skipping ingots and the primary mill.
+//
+// Slag and scrap are kept as cargo: slag becomes ballast and aggregate, scrap goes back
+// into the open hearth, oxygen converter, foundry and electric furnace. Scrap is the one
+// declared recycling loop. Ferromanganese, refractories and fluxes other than limestone
+// and lime are skipped.
+(
+    commodities: [
+        (key: "iron_ore", name: "Iron ore", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.4, final_use: [Export]),
+        (key: "taconite", name: "Taconite (crude low-grade ore)", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.45),
+        (key: "iron_ore_pellets", name: "Iron ore pellets", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.5, final_use: [Export]),
+        (key: "pig_iron", name: "Pig iron", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.25, final_use: [Export]),
+        (key: "slag", name: "Slag", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.6, final_use: [Construction],
+         note: "From blast furnaces, steel furnaces and smelters. Fill, or crushed for ballast."),
+        (key: "scrap", name: "Iron and steel scrap", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 1.0, final_use: [Export], recycled: true,
+         note: "Crop ends and trimmings from the mills. Old rails and wrecked stock from the railway and towns would add to it; that collection is not modelled here."),
+
+        (key: "iron_castings", name: "Iron castings", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.6, final_use: [Construction],
+         note: "Columns, pipes, chairs, engine frames, stove parts."),
+        (key: "iron_rail", name: "Wrought-iron rails", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Railway, Export]),
+        (key: "iron_bar", name: "Wrought-iron bar", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Construction]),
+        (key: "iron_plate", name: "Wrought-iron plate", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3),
+
+        (key: "steel_ingot", name: "Steel ingots", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.2),
+        (key: "steel_bloom", name: "Steel blooms", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.25),
+        (key: "steel_billet", name: "Steel billets", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.25, final_use: [Export]),
+        (key: "steel_slab", name: "Steel slabs", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.2, final_use: [Export]),
+
+        (key: "steel_rail", name: "Steel rails", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Railway, Export]),
+        (key: "structural_steel", name: "Structural steel shapes", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.4, final_use: [Construction, Export],
+         note: "Rolled beams, channels and angles."),
+        (key: "steel_bar", name: "Steel bar", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Construction, Export],
+         note: "Merchant bar and, later, concrete reinforcing bar."),
+        (key: "wire_rod", name: "Wire rod", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.5, note: "Coiled rod for the wire drawers."),
+        (key: "steel_plate", name: "Steel plate", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.25, final_use: [Shipping, Export]),
+        (key: "hot_rolled_coil", name: "Hot-rolled coil", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Export]),
+        (key: "steel_sheet", name: "Steel sheet", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Export],
+         note: "Pack-rolled sheet at first, cold-reduced coil and sheet later."),
+        (key: "tinplate", name: "Tinplate", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 0.3, final_use: [Export], note: "Boxed sheets for can makers."),
+        (key: "wire", name: "Wire", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 0.6, final_use: [Railway, Construction],
+         note: "Telegraph and fencing wire, wire rope, prestressing strand. Iron at first, steel later."),
+    ],
+
+    deposits: [
+        (key: "iron_ore_body", name: "Iron ore body", unit: "t of ore",
+         size: (1_000_000, 50_000_000), grade: (0.6, 1.4),
+         note: "Direct-shipping hematite or magnetite."),
+        (key: "taconite_range", name: "Taconite range", unit: "t of crude ore",
+         size: (50_000_000, 500_000_000), grade: (0.7, 1.2),
+         note: "Vast, hard and lean: worth mining only with a pellet plant."),
+    ],
+
+    on_site: [
+        (key: "oxygen", name: "Tonnage oxygen", unit: "t",
+         note: "Air separation plant inside the steelworks."),
+        (key: "electricity", name: "Electric power", unit: "MWh",
+         note: "From the works' own power station or the grid; power is not cargo."),
+    ],
+
+    recipes: [
+        (key: "mine_iron_ore", name: "Mine iron ore", year: 1850,
+         extracts: "iron_ore_body", draws: 1.0,
+         outputs: [("iron_ore", 1.0)]),
+        (key: "mine_taconite", name: "Mine taconite", year: 1950,
+         extracts: "taconite_range", draws: 1.0,
+         outputs: [("taconite", 1.0)]),
+        // Crush, grind, separate magnetically, roll into balls and fire.
+        (key: "pelletise_taconite", name: "Concentrate and pelletise taconite", year: 1955,
+         inputs: [("taconite", 3.0), ("fuel_oil", 0.02)],
+         outputs: [("iron_ore_pellets", 1.0)]),
+
+        // Coke rates fall from about two tonnes per tonne of iron to well under one.
+        (key: "smelt_pig_iron_hot_blast", name: "Smelt pig iron (early hot blast)", year: 1850,
+         inputs: [("iron_ore", 2.2), ("coke", 2.0), ("limestone", 0.8)],
+         outputs: [("pig_iron", 1.0), ("slag", 0.8)]),
+        (key: "smelt_pig_iron", name: "Smelt pig iron (hard-driven, Cowper stoves)", year: 1880,
+         inputs: [("iron_ore", 1.9), ("coke", 1.1), ("limestone", 0.5)],
+         outputs: [("pig_iron", 1.0), ("slag", 0.55)]),
+        (key: "smelt_pig_iron_pellets", name: "Smelt pig iron from pellets", year: 1955,
+         inputs: [("iron_ore_pellets", 1.5), ("coke", 0.6), ("limestone", 0.2)],
+         outputs: [("pig_iron", 1.0), ("slag", 0.3)]),
+
+        // Cupola melting; moulding sand is used up and replaced.
+        (key: "cast_iron", name: "Cast iron in a cupola", year: 1850,
+         inputs: [("pig_iron", 0.9), ("scrap", 0.2), ("coke", 0.15), ("sand", 0.3)],
+         outputs: [("iron_castings", 1.0)]),
+
+        // Puddling is coal-hungry and labour-hungry; rolling follows on the same site.
+        (key: "puddle_and_roll_rails", name: "Puddle and roll iron rails", year: 1850,
+         inputs: [("pig_iron", 1.35), ("steam_coal", 2.0)],
+         outputs: [("iron_rail", 1.0), ("scrap", 0.05)]),
+        (key: "puddle_and_roll_bar", name: "Puddle and roll iron bar", year: 1850,
+         inputs: [("pig_iron", 1.3), ("steam_coal", 1.8)],
+         outputs: [("iron_bar", 1.0), ("scrap", 0.05)]),
+        (key: "puddle_and_roll_plate", name: "Puddle and roll iron plate", year: 1850, work: 1.3,
+         inputs: [("pig_iron", 1.4), ("steam_coal", 2.2)],
+         outputs: [("iron_plate", 1.0), ("scrap", 0.1)]),
+
+        // Bessemer needs no fuel: the blast burns the impurities out of molten pig.
+        (key: "bessemer_steel", name: "Bessemer steel", year: 1856,
+         inputs: [("pig_iron", 1.12)],
+         outputs: [("steel_ingot", 1.0), ("slag", 0.08)]),
+        (key: "open_hearth_steel", name: "Open-hearth steel", year: 1868,
+         inputs: [("pig_iron", 0.55), ("scrap", 0.55), ("steam_coal", 0.35), ("limestone", 0.1), ("iron_ore", 0.05)],
+         outputs: [("steel_ingot", 1.0), ("slag", 0.15)],
+         note: "Fired with producer gas made from coal on site."),
+        (key: "basic_oxygen_steel", name: "Basic oxygen steel", year: 1952,
+         inputs: [("pig_iron", 0.82), ("scrap", 0.28), ("lime", 0.07), ("oxygen", 0.06)],
+         outputs: [("steel_ingot", 1.0), ("slag", 0.12)]),
+        (key: "bof_cast_slab", name: "Basic oxygen steel, continuously cast to slab", year: 1962,
+         inputs: [("pig_iron", 0.86), ("scrap", 0.26), ("lime", 0.07), ("oxygen", 0.06)],
+         outputs: [("steel_slab", 1.0), ("slag", 0.12)],
+         note: "Casting returns are netted out of the scrap charge."),
+        (key: "bof_cast_billet", name: "Basic oxygen steel, continuously cast to billet", year: 1962,
+         inputs: [("pig_iron", 0.86), ("scrap", 0.26), ("lime", 0.07), ("oxygen", 0.06)],
+         outputs: [("steel_billet", 1.0), ("slag", 0.12)],
+         note: "Casting returns are netted out of the scrap charge."),
+        (key: "electric_arc_steel", name: "Electric-arc steel", year: 1907,
+         inputs: [("scrap", 1.08), ("lime", 0.05), ("electricity", 0.6)],
+         outputs: [("steel_ingot", 1.0), ("slag", 0.08)]),
+        (key: "electric_arc_cast_billet", name: "Electric-arc steel, continuously cast to billet", year: 1962,
+         inputs: [("scrap", 1.1), ("lime", 0.05), ("electricity", 0.55)],
+         outputs: [("steel_billet", 1.0), ("slag", 0.08)]),
+
+        // Ingots are reheated in soaking pits and broken down; the crop ends are scrap.
+        (key: "roll_blooms", name: "Roll ingots to blooms", year: 1856,
+         inputs: [("steel_ingot", 1.15), ("steam_coal", 0.08)],
+         outputs: [("steel_bloom", 1.0), ("scrap", 0.15)]),
+        (key: "roll_billets", name: "Roll ingots to billets", year: 1856,
+         inputs: [("steel_ingot", 1.18), ("steam_coal", 0.1)],
+         outputs: [("steel_billet", 1.0), ("scrap", 0.18)]),
+        (key: "roll_slabs", name: "Roll ingots to slabs", year: 1860,
+         inputs: [("steel_ingot", 1.15), ("steam_coal", 0.08)],
+         outputs: [("steel_slab", 1.0), ("scrap", 0.15)]),
+
+        (key: "roll_steel_rails", name: "Roll steel rails", year: 1857,
+         inputs: [("steel_bloom", 1.08), ("steam_coal", 0.05)],
+         outputs: [("steel_rail", 1.0), ("scrap", 0.08)]),
+        (key: "roll_structural_steel", name: "Roll structural shapes", year: 1880,
+         inputs: [("steel_bloom", 1.1), ("steam_coal", 0.05)],
+         outputs: [("structural_steel", 1.0), ("scrap", 0.1)]),
+        (key: "roll_steel_bar", name: "Roll merchant bar", year: 1868,
+         inputs: [("steel_billet", 1.06), ("steam_coal", 0.04)],
+         outputs: [("steel_bar", 1.0), ("scrap", 0.06)]),
+        (key: "roll_wire_rod", name: "Roll wire rod", year: 1868,
+         inputs: [("steel_billet", 1.05), ("steam_coal", 0.04)],
+         outputs: [("wire_rod", 1.0), ("scrap", 0.05)]),
+        (key: "roll_steel_plate", name: "Roll steel plate", year: 1868,
+         inputs: [("steel_slab", 1.12), ("steam_coal", 0.05)],
+         outputs: [("steel_plate", 1.0), ("scrap", 0.12)]),
+        // Pack rolling: hot slabs doubled over and rolled again and again by hand crews.
+        (key: "roll_sheet_by_hand", name: "Pack-roll sheet", year: 1868, work: 2.0,
+         inputs: [("steel_slab", 1.3), ("steam_coal", 0.3)],
+         outputs: [("steel_sheet", 1.0), ("scrap", 0.3)]),
+        (key: "roll_hot_strip", name: "Roll hot strip to coil", year: 1926,
+         inputs: [("steel_slab", 1.05), ("fuel_oil", 0.03)],
+         outputs: [("hot_rolled_coil", 1.0), ("scrap", 0.05)]),
+        (key: "cold_reduce_sheet", name: "Cold-reduce coil to sheet", year: 1928,
+         inputs: [("hot_rolled_coil", 1.08)],
+         outputs: [("steel_sheet", 1.0), ("scrap", 0.08)]),
+        (key: "tin_sheet_hot_dip", name: "Hot-dip tinplate", year: 1868,
+         inputs: [("steel_sheet", 1.05), ("tin", 0.02), ("steam_coal", 0.1)],
+         outputs: [("tinplate", 1.0), ("scrap", 0.05)]),
+        (key: "tin_sheet_electrolytic", name: "Electrolytic tinplate", year: 1937,
+         inputs: [("steel_sheet", 1.03), ("tin", 0.006), ("electricity", 0.2)],
+         outputs: [("tinplate", 1.0), ("scrap", 0.03)]),
+        (key: "draw_iron_wire", name: "Draw iron wire", year: 1850,
+         inputs: [("iron_bar", 1.1), ("steam_coal", 0.1)],
+         outputs: [("wire", 1.0), ("scrap", 0.1)]),
+        (key: "draw_steel_wire", name: "Draw steel wire", year: 1868,
+         inputs: [("wire_rod", 1.05)],
+         outputs: [("wire", 1.0), ("scrap", 0.05)]),
+    ],
+
+    works: [
+        (key: "iron_mine", name: "Iron mine", tiers: [
+            (name: "Underground iron mine", year: 1850, recipes: ["mine_iron_ore"],
+             capacity: 150, workers: 200, cost: 50_000,
+             supplies: [("pit_props", 0.005)],
+             materials: [("lumber", 200), ("machinery", 30)]),
+            (name: "Open-pit iron mine (steam shovels)", year: 1895, recipes: ["mine_iron_ore"],
+             capacity: 3000, workers: 400, cost: 500_000,
+             supplies: [("explosives", 0.0003), ("steam_coal", 0.004)],
+             materials: [("machinery", 400), ("steel_rail", 300), ("lumber", 300)]),
+            (name: "Taconite mine", year: 1955, recipes: ["mine_iron_ore", "mine_taconite"],
+             capacity: 20000, workers: 600, cost: 8_000_000,
+             supplies: [("explosives", 0.0004), ("diesel_fuel", 0.002)],
+             materials: [("machinery", 2000), ("structural_steel", 1000), ("cement", 2000)]),
+        ]),
+
+        (key: "pellet_plant", name: "Pellet plant", tiers: [
+            (name: "Taconite concentrator and pellet plant", year: 1955,
+             recipes: ["pelletise_taconite"], capacity: 6000, workers: 500, cost: 30_000_000,
+             materials: [("structural_steel", 6000), ("cement", 10000), ("machinery", 5000), ("copper_wire", 200)]),
+        ]),
+
+        (key: "blast_furnace", name: "Blast furnace", tiers: [
+            (name: "Hot-blast coke furnace", year: 1850, recipes: ["smelt_pig_iron_hot_blast"],
+             capacity: 30, workers: 150, cost: 120_000,
+             materials: [("bricks", 1500), ("iron_castings", 60), ("machinery", 40)]),
+            (name: "Large furnace with Cowper stoves", year: 1880, recipes: ["smelt_pig_iron"],
+             capacity: 250, workers: 300, cost: 600_000,
+             materials: [("bricks", 4000), ("steel_plate", 400), ("machinery", 150)]),
+            (name: "Mechanically charged furnace", year: 1920, recipes: ["smelt_pig_iron"],
+             capacity: 700, workers: 350, cost: 2_500_000,
+             materials: [("bricks", 6000), ("steel_plate", 1000), ("structural_steel", 800), ("machinery", 400)]),
+            (name: "Modern high-top-pressure furnace", year: 1955,
+             recipes: ["smelt_pig_iron", "smelt_pig_iron_pellets"],
+             capacity: 2500, workers: 450, cost: 25_000_000,
+             materials: [("bricks", 10000), ("steel_plate", 3000), ("structural_steel", 2500), ("machinery", 1200), ("cement", 4000)]),
+        ]),
+
+        (key: "foundry", name: "Iron foundry", tiers: [
+            (name: "Cupola foundry", year: 1850, recipes: ["cast_iron"],
+             capacity: 20, workers: 60, cost: 20_000,
+             materials: [("bricks", 400), ("lumber", 100), ("machinery", 10)]),
+            (name: "Mechanised moulding shop", year: 1900, recipes: ["cast_iron"],
+             capacity: 80, workers: 150, cost: 150_000,
+             materials: [("bricks", 1000), ("structural_steel", 200), ("machinery", 80)]),
+            (name: "Production foundry", year: 1950, recipes: ["cast_iron"],
+             capacity: 250, workers: 250, cost: 1_500_000,
+             materials: [("cement", 1500), ("structural_steel", 800), ("machinery", 400)]),
+        ]),
+
+        (key: "ironworks", name: "Puddling and rolling ironworks", tiers: [
+            (name: "Puddling furnaces and rolling mill", year: 1850,
+             recipes: ["puddle_and_roll_rails", "puddle_and_roll_bar", "puddle_and_roll_plate"],
+             capacity: 40, workers: 300, cost: 150_000,
+             materials: [("bricks", 2000), ("iron_castings", 200), ("machinery", 80)]),
+            (name: "Enlarged ironworks with steam hammers", year: 1870,
+             recipes: ["puddle_and_roll_rails", "puddle_and_roll_bar", "puddle_and_roll_plate"],
+             capacity: 90, workers: 450, cost: 300_000,
+             materials: [("bricks", 3000), ("iron_castings", 300), ("machinery", 150)]),
+        ]),
+
+        (key: "steelworks", name: "Steelworks (melt shop)", tiers: [
+            (name: "Bessemer converter shop", year: 1860, recipes: ["bessemer_steel"],
+             capacity: 200, workers: 150, cost: 400_000,
+             materials: [("bricks", 2000), ("iron_plate", 300), ("iron_castings", 300), ("machinery", 150)]),
+            (name: "Bessemer and open-hearth shop", year: 1880,
+             recipes: ["bessemer_steel", "open_hearth_steel"],
+             capacity: 600, workers: 500, cost: 1_500_000,
+             materials: [("bricks", 6000), ("steel_plate", 600), ("structural_steel", 800), ("machinery", 400)]),
+            (name: "Basic oxygen shop", year: 1955, recipes: ["basic_oxygen_steel", "open_hearth_steel"],
+             capacity: 3000, workers: 700, cost: 40_000_000,
+             materials: [("bricks", 6000), ("steel_plate", 3000), ("structural_steel", 5000), ("machinery", 3000), ("cement", 8000)]),
+            (name: "Oxygen shop with continuous casting", year: 1965,
+             recipes: ["basic_oxygen_steel", "bof_cast_slab", "bof_cast_billet"],
+             capacity: 5000, workers: 800, cost: 60_000_000,
+             materials: [("bricks", 6000), ("steel_plate", 4000), ("structural_steel", 6000), ("machinery", 5000), ("cement", 10000)]),
+        ]),
+
+        (key: "electric_steelworks", name: "Electric steelworks", tiers: [
+            (name: "Electric-arc furnace shop", year: 1910, recipes: ["electric_arc_steel"],
+             capacity: 50, workers: 80, cost: 500_000,
+             materials: [("bricks", 800), ("structural_steel", 400), ("machinery", 200), ("copper_wire", 60)]),
+            (name: "Mini-mill with continuous casting", year: 1965,
+             recipes: ["electric_arc_steel", "electric_arc_cast_billet"],
+             capacity: 800, workers: 300, cost: 12_000_000,
+             materials: [("structural_steel", 2500), ("machinery", 1500), ("cement", 3000), ("copper_wire", 300)]),
+        ]),
+
+        (key: "primary_mill", name: "Blooming and slabbing mill", tiers: [
+            (name: "Steam cogging mill", year: 1860, recipes: ["roll_blooms", "roll_billets", "roll_slabs"],
+             capacity: 200, workers: 120, cost: 300_000,
+             materials: [("bricks", 1500), ("iron_castings", 400), ("machinery", 200)]),
+            (name: "Reversing blooming mill", year: 1900, recipes: ["roll_blooms", "roll_billets", "roll_slabs"],
+             capacity: 1000, workers: 250, cost: 1_500_000,
+             materials: [("bricks", 3000), ("structural_steel", 1000), ("machinery", 800)]),
+            (name: "Electric universal slabbing mill", year: 1950, recipes: ["roll_blooms", "roll_billets", "roll_slabs"],
+             capacity: 4000, workers: 350, cost: 15_000_000,
+             materials: [("structural_steel", 3000), ("machinery", 3000), ("cement", 4000), ("copper_wire", 200)]),
+        ]),
+
+        (key: "rail_mill", name: "Rail and heavy section mill", tiers: [
+            (name: "Steel rail mill", year: 1860, recipes: ["roll_steel_rails"],
+             capacity: 150, workers: 200, cost: 250_000,
+             materials: [("bricks", 1500), ("iron_castings", 400), ("machinery", 200)]),
+            (name: "Rail and structural mill", year: 1880, recipes: ["roll_steel_rails", "roll_structural_steel"],
+             capacity: 600, workers: 400, cost: 1_200_000,
+             materials: [("bricks", 3000), ("structural_steel", 800), ("machinery", 600)]),
+            (name: "Electric universal beam and rail mill", year: 1950, recipes: ["roll_steel_rails", "roll_structural_steel"],
+             capacity: 2000, workers: 450, cost: 12_000_000,
+             materials: [("structural_steel", 3000), ("machinery", 2500), ("cement", 3000), ("copper_wire", 150)]),
+        ]),
+
+        (key: "bar_mill", name: "Bar and rod mill", tiers: [
+            (name: "Merchant bar mill", year: 1870, recipes: ["roll_steel_bar", "roll_wire_rod"],
+             capacity: 100, workers: 150, cost: 150_000,
+             materials: [("bricks", 800), ("iron_castings", 200), ("machinery", 120)]),
+            (name: "Continuous rod and bar mill", year: 1900, recipes: ["roll_steel_bar", "roll_wire_rod"],
+             capacity: 500, workers: 250, cost: 900_000,
+             materials: [("bricks", 1500), ("structural_steel", 600), ("machinery", 500)]),
+            (name: "High-speed bar and rod mill", year: 1955, recipes: ["roll_steel_bar", "roll_wire_rod"],
+             capacity: 1500, workers: 250, cost: 8_000_000,
+             materials: [("structural_steel", 2000), ("machinery", 2000), ("cement", 2000), ("copper_wire", 100)]),
+        ]),
+
+        (key: "plate_mill", name: "Plate mill", tiers: [
+            (name: "Two-high plate mill", year: 1870, recipes: ["roll_steel_plate"],
+             capacity: 100, workers: 150, cost: 200_000,
+             materials: [("bricks", 800), ("iron_castings", 300), ("machinery", 150)]),
+            (name: "Four-high plate mill", year: 1910, recipes: ["roll_steel_plate"],
+             capacity: 600, workers: 300, cost: 1_500_000,
+             materials: [("structural_steel", 1000), ("machinery", 700), ("bricks", 1000)]),
+            (name: "Wide plate mill", year: 1955, recipes: ["roll_steel_plate"],
+             capacity: 2000, workers: 350, cost: 12_000_000,
+             materials: [("structural_steel", 3000), ("machinery", 2500), ("cement", 3000)]),
+        ]),
+
+        (key: "sheet_mill", name: "Sheet and strip mill", tiers: [
+            (name: "Hand sheet mill (pack rolling)", year: 1870, recipes: ["roll_sheet_by_hand"],
+             capacity: 40, workers: 250, cost: 150_000,
+             materials: [("bricks", 800), ("iron_castings", 300), ("machinery", 100)]),
+            (name: "Continuous hot strip mill", year: 1926, recipes: ["roll_hot_strip"],
+             capacity: 1500, workers: 400, cost: 10_000_000,
+             materials: [("structural_steel", 4000), ("machinery", 4000), ("cement", 4000), ("copper_wire", 300)]),
+            (name: "Computer-controlled hot strip mill", year: 1962, recipes: ["roll_hot_strip"],
+             capacity: 6000, workers: 500, cost: 60_000_000,
+             materials: [("structural_steel", 10000), ("machinery", 10000), ("cement", 10000), ("copper_wire", 800)]),
+        ]),
+
+        (key: "cold_mill", name: "Cold reduction mill", tiers: [
+            (name: "Cold reduction mill", year: 1928, recipes: ["cold_reduce_sheet"],
+             capacity: 800, workers: 350, cost: 6_000_000,
+             materials: [("structural_steel", 2500), ("machinery", 2500), ("cement", 2000), ("copper_wire", 200)]),
+            (name: "Tandem cold mill", year: 1945, recipes: ["cold_reduce_sheet"],
+             capacity: 2500, workers: 450, cost: 25_000_000,
+             materials: [("structural_steel", 5000), ("machinery", 6000), ("cement", 4000), ("copper_wire", 500)]),
+        ]),
+
+        (key: "tinplate_works", name: "Tinplate works", tiers: [
+            (name: "Hot-dip tinning works", year: 1870, recipes: ["tin_sheet_hot_dip"],
+             capacity: 20, workers: 150, cost: 60_000,
+             materials: [("bricks", 400), ("iron_plate", 100), ("machinery", 40)]),
+            (name: "Mechanised hot-dip tinning works", year: 1910, recipes: ["tin_sheet_hot_dip"],
+             capacity: 150, workers: 400, cost: 600_000,
+             materials: [("bricks", 1500), ("structural_steel", 300), ("machinery", 300)]),
+            (name: "Electrolytic tinning lines", year: 1940, recipes: ["tin_sheet_electrolytic"],
+             capacity: 1000, workers: 300, cost: 8_000_000,
+             materials: [("structural_steel", 1500), ("machinery", 2000), ("cement", 1500), ("copper_wire", 200)]),
+        ]),
+
+        (key: "wire_works", name: "Wire works", tiers: [
+            (name: "Wire drawing shop", year: 1850, recipes: ["draw_iron_wire"],
+             capacity: 10, workers: 60, cost: 20_000,
+             materials: [("bricks", 200), ("machinery", 20)]),
+            (name: "Steel wire works", year: 1875, recipes: ["draw_iron_wire", "draw_steel_wire"],
+             capacity: 60, workers: 150, cost: 120_000,
+             materials: [("bricks", 600), ("machinery", 100)]),
+            (name: "Continuous wire mill", year: 1920, recipes: ["draw_steel_wire"],
+             capacity: 300, workers: 250, cost: 900_000,
+             materials: [("structural_steel", 500), ("machinery", 500), ("copper_wire", 30)]),
+        ]),
+    ],
+)

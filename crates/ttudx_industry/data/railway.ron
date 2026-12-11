@@ -1,0 +1,207 @@
+// What building and running a railway takes from industry, beyond rails, sleepers and
+// ballast (which live with iron and steel, timber and stone): wheelsets, track
+// fastenings, bridge steelwork, locomotives, wagons, coaches, freight containers and
+// water for the engines.
+//
+// Locomotives, wagons, coaches and containers are pieces. Whether a finished locomotive
+// leaves the works under its own steam or on a wagon is the rail subsystem's business;
+// here it is simply an output. Containers are a technology: none exist before the
+// container shop does, and every one has to be built from sheet, sections and plywood.
+(
+    commodities: [
+        (key: "wheelsets", name: "Wheelsets", unit: Piece, handling: HeavyLong,
+         tonnes: 1.2, cubic_metres: 1.0,
+         note: "A pair of wheels pressed on an axle, ready for a wagon or locomotive."),
+        (key: "track_fastenings", name: "Track fastenings", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 0.5, final_use: [Railway],
+         note: "Spikes, fishplates, bolts and tie plates, in kegs and bundles."),
+        (key: "fabricated_steelwork", name: "Fabricated bridge and structural steelwork", unit: Tonne,
+         handling: HeavyLong, tonnes: 1.0, cubic_metres: 2.0, final_use: [Railway, Construction],
+         note: "Riveted (later welded) girders, trusses and spans, in pieces sized for transport."),
+        (key: "steam_locomotive", name: "Steam locomotive", unit: Piece, handling: HeavyLong,
+         tonnes: 60.0, cubic_metres: 150.0, final_use: [Railway, Export]),
+        (key: "diesel_locomotive", name: "Diesel-electric locomotive", unit: Piece, handling: HeavyLong,
+         tonnes: 100.0, cubic_metres: 200.0, final_use: [Railway, Export]),
+        (key: "freight_wagon", name: "Freight wagon", unit: Piece, handling: HeavyLong,
+         tonnes: 9.0, cubic_metres: 60.0, final_use: [Railway, Export]),
+        (key: "passenger_coach", name: "Passenger coach", unit: Piece, handling: HeavyLong,
+         tonnes: 25.0, cubic_metres: 150.0, final_use: [Railway, Export]),
+        (key: "container", name: "Freight container (20 ft, empty)", unit: Piece, handling: Container,
+         tonnes: 2.3, cubic_metres: 38.5, final_use: [Railway, Shipping],
+         note: "Bought by railways, shipping lines and hauliers as equipment."),
+        (key: "water", name: "Water", unit: CubicMetre, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.0, final_use: [Railway, Town],
+         note: "Locomotive water, carried by tank train to dry districts."),
+    ],
+
+    deposits: [
+        (key: "water_source", name: "Water source", unit: "m3 a day",
+         size: (500, 50_000), grade: (0.5, 1.5), inexhaustible: true,
+         note: "River intake, spring or reservoir."),
+    ],
+
+    recipes: [
+        (key: "pump_water", name: "Pump water", year: 1850, work: 0.01,
+         extracts: "water_source", draws: 1.0,
+         outputs: [("water", 1.0)]),
+
+        // Early wheelsets: wrought-iron axle and tyres on cast centres.
+        (key: "make_iron_wheelsets", name: "Forge and assemble iron wheelsets", year: 1850,
+         inputs: [("iron_bar", 0.9), ("iron_castings", 0.5), ("steam_coal", 0.6)],
+         outputs: [("wheelsets", 1.0), ("scrap", 0.15)]),
+        (key: "make_steel_wheelsets", name: "Forge and roll steel wheelsets", year: 1870,
+         inputs: [("steel_bloom", 1.4), ("steam_coal", 0.4)],
+         outputs: [("wheelsets", 1.0), ("scrap", 0.2)]),
+
+        (key: "make_iron_fastenings", name: "Make iron spikes and fishplates", year: 1850,
+         inputs: [("iron_bar", 1.05), ("steam_coal", 0.1)],
+         outputs: [("track_fastenings", 1.0), ("scrap", 0.05)]),
+        (key: "make_steel_fastenings", name: "Make steel spikes, fishplates and tie plates", year: 1880,
+         inputs: [("steel_bar", 1.05), ("steam_coal", 0.05)],
+         outputs: [("track_fastenings", 1.0), ("scrap", 0.05)]),
+
+        (key: "fabricate_iron_bridgework", name: "Fabricate wrought-iron bridgework", year: 1850, work: 2.0,
+         inputs: [("iron_plate", 0.7), ("iron_bar", 0.4), ("steam_coal", 0.1)],
+         outputs: [("fabricated_steelwork", 1.0), ("scrap", 0.1)]),
+        (key: "fabricate_steel_bridgework", name: "Fabricate steel bridgework", year: 1885,
+         inputs: [("structural_steel", 0.6), ("steel_plate", 0.5)],
+         outputs: [("fabricated_steelwork", 1.0), ("scrap", 0.1)]),
+
+        // One locomotive per run. Copper is the firebox and the pipework.
+        (key: "build_iron_steam_locomotive", name: "Build a steam locomotive (iron boiler)", year: 1850,
+         inputs: [("iron_plate", 16.0), ("iron_bar", 8.0), ("iron_castings", 18.0), ("wheelsets", 4.0),
+                  ("copper", 3.0), ("lumber", 1.0)],
+         outputs: [("steam_locomotive", 1.0), ("scrap", 2.0)]),
+        (key: "build_steel_steam_locomotive", name: "Build a steam locomotive (steel boiler)", year: 1875,
+         inputs: [("steel_plate", 18.0), ("steel_bar", 10.0), ("iron_castings", 20.0), ("wheelsets", 5.0),
+                  ("copper", 2.5), ("lumber", 1.0)],
+         outputs: [("steam_locomotive", 1.0), ("scrap", 2.5)]),
+        (key: "build_diesel_locomotive", name: "Build a diesel-electric locomotive", year: 1934, work: 1.5,
+         inputs: [("steel_plate", 30.0), ("structural_steel", 25.0), ("iron_castings", 25.0), ("wheelsets", 6.0),
+                  ("copper_wire", 7.0), ("steel_bar", 5.0), ("glass", 0.2)],
+         outputs: [("diesel_locomotive", 1.0), ("scrap", 3.0)]),
+
+        // Wagons and coaches: one per run; a coach is about four wagons' work.
+        (key: "build_wooden_wagon", name: "Build a wooden-bodied wagon", year: 1850,
+         inputs: [("lumber", 6.0), ("iron_bar", 1.0), ("iron_castings", 0.6), ("wheelsets", 2.0)],
+         outputs: [("freight_wagon", 1.0)]),
+        (key: "build_steel_wagon", name: "Build a steel wagon", year: 1897,
+         inputs: [("steel_plate", 4.5), ("structural_steel", 3.0), ("iron_castings", 1.0), ("wheelsets", 2.0)],
+         outputs: [("freight_wagon", 1.0), ("scrap", 0.4)]),
+        (key: "build_wooden_coach", name: "Build a wooden coach", year: 1850, work: 4.0,
+         inputs: [("lumber", 14.0), ("iron_bar", 2.0), ("iron_castings", 1.5), ("wheelsets", 4.0),
+                  ("glass", 0.4), ("woollen_cloth", 0.3)],
+         outputs: [("passenger_coach", 1.0)]),
+        (key: "build_steel_coach", name: "Build a steel coach", year: 1907, work: 4.0,
+         inputs: [("steel_plate", 8.0), ("structural_steel", 6.0), ("iron_castings", 2.0), ("wheelsets", 4.0),
+                  ("glass", 0.6), ("woollen_cloth", 0.3), ("copper_wire", 0.3)],
+         outputs: [("passenger_coach", 1.0), ("scrap", 0.6)]),
+
+        // Corrugated sheet walls and roof, rolled-section frame, plywood floor.
+        (key: "build_container", name: "Build a steel freight container", year: 1956,
+         inputs: [("steel_sheet", 1.3), ("structural_steel", 0.7), ("plywood", 0.45)],
+         outputs: [("container", 1.0), ("scrap", 0.12)]),
+    ],
+
+    works: [
+        (key: "waterworks", name: "Waterworks", note: "Pumping station with a filling main or tank.",
+         tiers: [
+            (name: "Steam pumping station", year: 1850, recipes: ["pump_water"],
+             capacity: 20, workers: 8, cost: 15_000,
+             supplies: [("steam_coal", 0.05)],
+             materials: [("bricks", 200), ("iron_castings", 40), ("machinery", 10)]),
+            (name: "Electric pumping station", year: 1920, recipes: ["pump_water"],
+             capacity: 150, workers: 10, cost: 150_000,
+             materials: [("cement", 300), ("steel_plate", 60), ("machinery", 40), ("copper_wire", 5)]),
+        ]),
+
+        (key: "wheel_works", name: "Wheel and axle works", note: "Capacity in wheelsets a day.",
+         tiers: [
+            (name: "Smithy and wheel shop", year: 1850, recipes: ["make_iron_wheelsets"],
+             capacity: 6, workers: 80, cost: 20_000,
+             materials: [("bricks", 300), ("machinery", 20)]),
+            (name: "Steel tyre and wheel mill", year: 1880, recipes: ["make_steel_wheelsets"],
+             capacity: 40, workers: 200, cost: 250_000,
+             materials: [("bricks", 1000), ("structural_steel", 200), ("machinery", 200)]),
+            (name: "Rolled wheel plant", year: 1950, recipes: ["make_steel_wheelsets"],
+             capacity: 150, workers: 300, cost: 3_000_000,
+             materials: [("structural_steel", 800), ("machinery", 1000), ("cement", 1000)]),
+        ]),
+
+        (key: "hardware_works", name: "Hardware and fastenings works",
+         note: "Makes track fastenings, nails and household hardware.",
+         tiers: [
+            (name: "Smithy and nail shop", year: 1850,
+             recipes: ["make_iron_fastenings", "make_cut_nails", "make_iron_hardware"],
+             capacity: 10, workers: 120, cost: 15_000,
+             materials: [("bricks", 200), ("machinery", 15)]),
+            (name: "Bolt, spike and wire-nail works", year: 1885,
+             recipes: ["make_iron_fastenings", "make_steel_fastenings", "make_wire_nails", "make_iron_hardware"],
+             capacity: 50, workers: 300, cost: 150_000,
+             materials: [("bricks", 800), ("machinery", 120)]),
+            (name: "Pressed-steel hardware works", year: 1910,
+             recipes: ["make_steel_fastenings", "make_wire_nails", "make_steel_hardware"],
+             capacity: 150, workers: 450, cost: 600_000,
+             materials: [("structural_steel", 300), ("bricks", 1000), ("machinery", 400)]),
+        ]),
+
+        (key: "bridge_works", name: "Bridge and structural works", tiers: [
+            (name: "Riveting yard", year: 1850, recipes: ["fabricate_iron_bridgework"],
+             capacity: 10, workers: 150, cost: 30_000,
+             materials: [("bricks", 300), ("machinery", 30)]),
+            (name: "Steel bridge works", year: 1885, recipes: ["fabricate_steel_bridgework"],
+             capacity: 60, workers: 400, cost: 300_000,
+             materials: [("structural_steel", 300), ("bricks", 800), ("machinery", 200)]),
+            (name: "Welding fabrication shop", year: 1945, recipes: ["fabricate_steel_bridgework"],
+             capacity: 200, workers: 400, cost: 2_000_000,
+             materials: [("structural_steel", 1000), ("machinery", 600), ("copper_wire", 40), ("cement", 800)]),
+        ]),
+
+        (key: "locomotive_works", name: "Locomotive works",
+         note: "Capacity in locomotives a day: 0.05 is one every twenty days.",
+         tiers: [
+            (name: "Erecting shop", year: 1850, recipes: ["build_iron_steam_locomotive"],
+             capacity: 0.05, workers: 400, cost: 150_000,
+             materials: [("bricks", 1500), ("iron_castings", 200), ("machinery", 150)]),
+            (name: "Large steam locomotive works", year: 1880, recipes: ["build_steel_steam_locomotive"],
+             capacity: 0.3, workers: 1500, cost: 1_200_000,
+             materials: [("bricks", 5000), ("structural_steel", 1500), ("machinery", 800)]),
+            (name: "Steam and diesel-electric works", year: 1935,
+             recipes: ["build_steel_steam_locomotive", "build_diesel_locomotive"],
+             capacity: 0.6, workers: 2500, cost: 6_000_000,
+             materials: [("structural_steel", 4000), ("machinery", 2500), ("cement", 3000), ("copper_wire", 200)]),
+            (name: "Diesel locomotive plant", year: 1955, recipes: ["build_diesel_locomotive"],
+             capacity: 1.5, workers: 3000, cost: 20_000_000,
+             materials: [("structural_steel", 8000), ("machinery", 6000), ("cement", 6000), ("copper_wire", 500)]),
+        ]),
+
+        (key: "wagon_works", name: "Wagon and carriage works",
+         note: "Capacity in wagons a day; a coach counts as four.",
+         tiers: [
+            (name: "Wagon and carriage shops", year: 1850, recipes: ["build_wooden_wagon", "build_wooden_coach"],
+             capacity: 2, workers: 300, cost: 60_000,
+             materials: [("bricks", 800), ("lumber", 300), ("machinery", 60)]),
+            (name: "Steel car works", year: 1900,
+             recipes: ["build_wooden_wagon", "build_steel_wagon", "build_wooden_coach"],
+             capacity: 10, workers: 900, cost: 800_000,
+             materials: [("bricks", 3000), ("structural_steel", 1000), ("machinery", 500)]),
+            (name: "All-steel car works", year: 1910, recipes: ["build_steel_wagon", "build_steel_coach"],
+             capacity: 16, workers: 1100, cost: 1_500_000,
+             materials: [("structural_steel", 2000), ("machinery", 800), ("cement", 1000)]),
+            (name: "Welded car plant", year: 1950, recipes: ["build_steel_wagon", "build_steel_coach"],
+             capacity: 40, workers: 1500, cost: 8_000_000,
+             materials: [("structural_steel", 4000), ("machinery", 2500), ("cement", 3000), ("copper_wire", 150)]),
+        ]),
+
+        (key: "container_works", name: "Container works",
+         note: "Capacity in containers a day.",
+         tiers: [
+            (name: "Container shop", year: 1956, recipes: ["build_container"],
+             capacity: 10, workers: 150, cost: 600_000,
+             materials: [("structural_steel", 400), ("machinery", 300), ("cement", 500), ("copper_wire", 20)]),
+            (name: "ISO container plant", year: 1968, recipes: ["build_container"],
+             capacity: 60, workers: 400, cost: 4_000_000,
+             materials: [("structural_steel", 1500), ("machinery", 1500), ("cement", 2000), ("copper_wire", 80)]),
+        ]),
+    ],
+)

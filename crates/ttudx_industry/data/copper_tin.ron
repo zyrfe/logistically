@@ -1,0 +1,127 @@
+// Copper and tin.
+//
+// Copper ore is dressed into concentrate near the mine (hand picking and jigs at first,
+// flotation from about 1910, which made lean porphyry ores worth mining), smelted, and
+// refined (electrolytically from the 1890s). Refined copper goes to locomotive
+// fireboxes and fittings and to wire drawers. Copper smelter slag is counted as slag.
+//
+// Tin is a small tonnage that matters because tinplate needs it.
+(
+    commodities: [
+        (key: "copper_ore", name: "Copper ore", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.5),
+        (key: "copper_concentrate", name: "Copper concentrate", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.5, final_use: [Export]),
+        (key: "copper", name: "Refined copper", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.15, final_use: [Export],
+         note: "Ingots, cakes and cathodes."),
+        (key: "copper_wire", name: "Copper wire and cable", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 0.6, final_use: [Town, Railway, Construction],
+         note: "On reels. Telephone, electric light and power, signalling, motors."),
+        (key: "tin_ore", name: "Tin ore", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.4, note: "Dressed cassiterite concentrate."),
+        (key: "tin", name: "Tin", unit: Tonne, handling: HeavyLong,
+         tonnes: 1.0, cubic_metres: 0.15, final_use: [Export]),
+    ],
+
+    deposits: [
+        (key: "copper_lode", name: "Copper lode", unit: "t of ore",
+         size: (200_000, 100_000_000), grade: (0.5, 1.5)),
+        (key: "tin_lode", name: "Tin lode", unit: "t of ore",
+         size: (20_000, 2_000_000), grade: (0.5, 1.5)),
+    ],
+
+    recipes: [
+        (key: "mine_copper_ore", name: "Mine copper ore", year: 1850,
+         extracts: "copper_lode", draws: 1.0,
+         outputs: [("copper_ore", 1.0)]),
+        (key: "dress_copper_ore", name: "Dress copper ore by hand and jig", year: 1850,
+         inputs: [("copper_ore", 4.0)],
+         outputs: [("copper_concentrate", 1.0)]),
+        (key: "float_copper_ore", name: "Concentrate copper ore by flotation", year: 1910,
+         inputs: [("copper_ore", 6.0), ("steam_coal", 0.1)],
+         outputs: [("copper_concentrate", 1.0)],
+         note: "Takes leaner ore than hand dressing, hence more ore per tonne."),
+        (key: "smelt_copper", name: "Smelt and fire-refine copper", year: 1850,
+         inputs: [("copper_concentrate", 4.0), ("steam_coal", 1.5)],
+         outputs: [("copper", 1.0), ("slag", 2.5)]),
+        (key: "smelt_copper_electrolytic", name: "Smelt and electrolytically refine copper", year: 1890,
+         inputs: [("copper_concentrate", 4.0), ("steam_coal", 1.0), ("electricity", 0.4)],
+         outputs: [("copper", 1.0), ("slag", 2.5)]),
+        (key: "draw_copper_wire", name: "Draw and insulate copper wire", year: 1880,
+         inputs: [("copper", 1.02), ("cotton_cloth", 0.02)],
+         outputs: [("copper_wire", 1.0)],
+         note: "Cotton-braid insulation; rubber and plastics are skipped."),
+
+        (key: "mine_tin_ore", name: "Mine and dress tin ore", year: 1850,
+         extracts: "tin_lode", draws: 1.0,
+         outputs: [("tin_ore", 1.0)]),
+        (key: "smelt_tin", name: "Smelt tin", year: 1850,
+         inputs: [("tin_ore", 1.6), ("steam_coal", 0.5)],
+         outputs: [("tin", 1.0)]),
+    ],
+
+    works: [
+        (key: "copper_mine", name: "Copper mine", tiers: [
+            (name: "Underground copper mine", year: 1850, recipes: ["mine_copper_ore"],
+             capacity: 60, workers: 150, cost: 40_000,
+             supplies: [("pit_props", 0.01)],
+             materials: [("lumber", 200), ("machinery", 30)]),
+            (name: "Open-pit copper mine (steam shovels)", year: 1906, recipes: ["mine_copper_ore"],
+             capacity: 5000, workers: 600, cost: 1_500_000,
+             supplies: [("explosives", 0.0004), ("steam_coal", 0.004)],
+             materials: [("machinery", 600), ("steel_rail", 800), ("structural_steel", 200)]),
+            (name: "Large open-pit mine (electric shovels, trucks)", year: 1950, recipes: ["mine_copper_ore"],
+             capacity: 30000, workers: 900, cost: 15_000_000,
+             supplies: [("explosives", 0.0004), ("diesel_fuel", 0.0015)],
+             materials: [("machinery", 3000), ("structural_steel", 1000), ("copper_wire", 200)]),
+        ]),
+
+        (key: "copper_concentrator", name: "Copper concentrator", tiers: [
+            (name: "Dressing floors", year: 1850, recipes: ["dress_copper_ore"],
+             capacity: 15, workers: 120, cost: 10_000,
+             materials: [("lumber", 150), ("machinery", 10)]),
+            (name: "Flotation mill", year: 1910, recipes: ["float_copper_ore"],
+             capacity: 1000, workers: 300, cost: 2_000_000,
+             materials: [("structural_steel", 1000), ("machinery", 1000), ("cement", 1500)]),
+        ]),
+
+        (key: "copper_smelter", name: "Copper smelter and refinery", tiers: [
+            (name: "Reverberatory smelter", year: 1850, recipes: ["smelt_copper"],
+             capacity: 5, workers: 100, cost: 50_000,
+             materials: [("bricks", 1000), ("iron_castings", 50)]),
+            (name: "Smelter with electrolytic refinery", year: 1895, recipes: ["smelt_copper_electrolytic"],
+             capacity: 150, workers: 600, cost: 3_000_000,
+             materials: [("bricks", 6000), ("structural_steel", 1500), ("machinery", 800)]),
+        ]),
+
+        (key: "copper_mill", name: "Copper wire mill", tiers: [
+            (name: "Copper wire mill", year: 1880, recipes: ["draw_copper_wire"],
+             capacity: 10, workers: 60, cost: 50_000,
+             materials: [("bricks", 400), ("machinery", 50)]),
+            (name: "Wire and cable works", year: 1920, recipes: ["draw_copper_wire"],
+             capacity: 100, workers: 250, cost: 600_000,
+             materials: [("structural_steel", 300), ("machinery", 300), ("bricks", 800)]),
+        ]),
+
+        (key: "tin_mine", name: "Tin mine", tiers: [
+            (name: "Tin mine and dressing floors", year: 1850, recipes: ["mine_tin_ore"],
+             capacity: 5, workers: 120, cost: 20_000,
+             supplies: [("pit_props", 0.02)],
+             materials: [("lumber", 100), ("machinery", 20)]),
+            (name: "Mechanised tin mine and mill", year: 1920, recipes: ["mine_tin_ore"],
+             capacity: 30, workers: 250, cost: 400_000,
+             supplies: [("explosives", 0.002)],
+             materials: [("machinery", 200), ("structural_steel", 100)]),
+        ]),
+
+        (key: "tin_smelter", name: "Tin smelter", tiers: [
+            (name: "Tin smelting works", year: 1850, recipes: ["smelt_tin"],
+             capacity: 5, workers: 40, cost: 20_000,
+             materials: [("bricks", 300), ("iron_castings", 20)]),
+            (name: "Modern tin smelter", year: 1930, recipes: ["smelt_tin"],
+             capacity: 40, workers: 100, cost: 400_000,
+             materials: [("bricks", 1000), ("structural_steel", 200), ("machinery", 150)]),
+        ]),
+    ],
+)

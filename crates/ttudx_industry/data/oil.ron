@@ -1,0 +1,80 @@
+// Oil: wells to refinery to fuels.
+//
+// The first refineries (1860s) were kerosene stills for lamps; the light ends were
+// burned or dumped and are skipped here. Thermal cracking (1913) turns the barrel
+// towards gasoline and brings diesel fuel; catalytic cracking (around 1940) pushes it
+// further. Refinery fuel is the refinery's own gas. Natural gas, which moves by pipe,
+// is not modelled.
+(
+    commodities: [
+        (key: "crude_oil", name: "Crude oil", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.17, final_use: [Export]),
+        (key: "kerosene", name: "Kerosene", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.25, final_use: [Town, Export],
+         note: "Lamp oil first; later heating and tractor fuel."),
+        (key: "gasoline", name: "Gasoline", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.35, final_use: [Town, Export]),
+        (key: "diesel_fuel", name: "Diesel fuel", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.19, final_use: [Railway, Town, Shipping]),
+        (key: "fuel_oil", name: "Fuel oil", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.05, final_use: [Power, Shipping, Town],
+         note: "Heavy residual oil for boilers, ships and furnaces."),
+        (key: "lubricating_oil", name: "Lubricating oil", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.3, final_use: [Railway, Town],
+         note: "In barrels. Every axle box and motion on the railway needs it."),
+        (key: "asphalt", name: "Asphalt", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 1.0, final_use: [Construction],
+         note: "Carried hot in insulated tanks, or as solid blocks."),
+    ],
+
+    deposits: [
+        (key: "oil_field", name: "Oil field", unit: "t of recoverable oil",
+         size: (100_000, 20_000_000), grade: (0.5, 1.5)),
+    ],
+
+    recipes: [
+        (key: "produce_crude_oil", name: "Produce crude oil", year: 1859,
+         extracts: "oil_field", draws: 1.0,
+         outputs: [("crude_oil", 1.0)]),
+
+        (key: "distil_kerosene", name: "Distil kerosene", year: 1860,
+         inputs: [("crude_oil", 1.0), ("steam_coal", 0.08)],
+         outputs: [("kerosene", 0.5), ("fuel_oil", 0.3), ("lubricating_oil", 0.08)]),
+        (key: "crack_crude_thermal", name: "Refine with thermal cracking", year: 1913,
+         inputs: [("crude_oil", 1.0)],
+         outputs: [("gasoline", 0.38), ("diesel_fuel", 0.2), ("fuel_oil", 0.18), ("kerosene", 0.12),
+                   ("lubricating_oil", 0.04), ("asphalt", 0.03)]),
+        (key: "crack_crude_catalytic", name: "Refine with catalytic cracking", year: 1937,
+         inputs: [("crude_oil", 1.0)],
+         outputs: [("gasoline", 0.46), ("diesel_fuel", 0.25), ("fuel_oil", 0.1), ("kerosene", 0.08),
+                   ("lubricating_oil", 0.03), ("asphalt", 0.04)]),
+    ],
+
+    works: [
+        (key: "oil_wells", name: "Oil wells", tiers: [
+            (name: "Cable-tool wells", year: 1860, recipes: ["produce_crude_oil"],
+             capacity: 20, workers: 30, cost: 10_000,
+             supplies: [("steam_coal", 0.05)],
+             materials: [("lumber", 100), ("iron_plate", 10), ("machinery", 5)]),
+            (name: "Rotary-drilled field", year: 1901, recipes: ["produce_crude_oil"],
+             capacity: 300, workers: 60, cost: 300_000,
+             supplies: [("steam_coal", 0.02)],
+             materials: [("steel_plate", 200), ("machinery", 100), ("lumber", 200)]),
+            (name: "Modern oil field with pumping units", year: 1945, recipes: ["produce_crude_oil"],
+             capacity: 2000, workers: 80, cost: 3_000_000,
+             materials: [("steel_plate", 800), ("machinery", 600), ("cement", 1000)]),
+        ]),
+
+        (key: "refinery", name: "Oil refinery", tiers: [
+            (name: "Kerosene still", year: 1860, recipes: ["distil_kerosene"],
+             capacity: 50, workers: 40, cost: 30_000,
+             materials: [("iron_plate", 60), ("bricks", 300)]),
+            (name: "Cracking refinery", year: 1913, recipes: ["crack_crude_thermal"],
+             capacity: 1000, workers: 300, cost: 2_000_000,
+             materials: [("steel_plate", 1500), ("structural_steel", 500), ("machinery", 600), ("bricks", 2000)]),
+            (name: "Catalytic cracking refinery", year: 1940, recipes: ["crack_crude_catalytic"],
+             capacity: 8000, workers: 600, cost: 40_000_000,
+             materials: [("steel_plate", 8000), ("structural_steel", 4000), ("machinery", 5000), ("cement", 8000)]),
+        ]),
+    ],
+)

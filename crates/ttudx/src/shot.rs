@@ -1,0 +1,59 @@
+//! Screenshots: F2 at any time, or `--shot PATH` to take one and quit.
+use crate::Launch;
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
+};
+use std::path::PathBuf;
+
+/// Frames to wait before an automatic screenshot, so the ground has been built and the
+/// first few frames' hitches are over; and how long after it to quit, so the file is
+/// written.
+const SETTLE: u32 = 90;
+const LINGER: u32 = 45;
+
+pub struct ShotPlugin;
+
+impl Plugin for ShotPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, (on_key, on_launch));
+    }
+}
+
+fn save(commands: &mut Commands, path: PathBuf) {
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(err) = std::fs::create_dir_all(folder)
+    {
+        warn!("Could not make {}: {err}", folder.display());
+        return;
+    }
+    info!("Screenshot: {}", path.display());
+    commands
+        .spawn(Screenshot::primary_window())
+        .observe(save_to_disk(path));
+}
+
+fn on_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, mut count: Local<u32>) {
+    if keys.just_pressed(KeyCode::F2) {
+        *count += 1;
+        save(&mut commands, format!("shots/ttudx-{:03}.png", *count).into());
+    }
+}
+
+fn on_launch(
+    launch: Res<Launch>,
+    mut commands: Commands,
+    mut frame: Local<u32>,
+    mut exits: MessageWriter<AppExit>,
+) {
+    let Some(path) = &launch.shot else {
+        return;
+    };
+    *frame += 1;
+    if *frame == SETTLE {
+        save(&mut commands, path.clone());
+    }
+    if *frame == SETTLE + LINGER {
+        exits.write(AppExit::Success);
+    }
+}

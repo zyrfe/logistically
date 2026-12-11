@@ -1,0 +1,24 @@
+[package]
+name = "ttudx_assets"
+description = "Loads Blender-made models by name, with stand-ins for any that are missing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Watch the assets folder and reload changed .glb files while the game runs, so an
+# artist can re-export from Blender and see the change without restarting.
+hot_reload = ["bevy/file_watcher"]
+
+[dependencies]
+bevy.workspace = true
+serde.workspace = true
+ron.workspace = true
+
+[dev-dependencies]
+# The viewer saves screenshots as PNG.
+bevy = { workspace = true, features = ["png"] }
+
+[lints]
+workspace = true

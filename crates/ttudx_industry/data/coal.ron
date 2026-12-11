@@ -1,0 +1,122 @@
+// Coal, coke and what coking gives off.
+//
+// Two coals, because they go to different customers: steam coal is burned (locomotives,
+// boilers, kilns, houses), coking coal is baked into coke for blast furnaces. Coke ovens
+// start as beehives that waste everything but the coke; by-product ovens (1890s on) also
+// recover tar and ammonia. Town gasworks are the other early source of tar; the gas
+// itself is piped to the town and is not cargo.
+//
+// Amounts are per run. Unless a recipe says otherwise a run makes about one tonne of
+// its first output, and a tier's capacity is runs (work units) per day at full staff.
+(
+    commodities: [
+        (key: "steam_coal", name: "Steam coal", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 1.25, final_use: [Railway, Town, Power, Shipping, Export],
+         note: "Also stands in for house coal and gas coal."),
+        (key: "coking_coal", name: "Coking coal", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 1.25, final_use: [Export]),
+        (key: "coke", name: "Metallurgical coke", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 2.2, final_use: [Export],
+         note: "Light and bulky: a wagon of coke is full long before it is heavy."),
+        (key: "gas_coke", name: "Gas coke", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 2.2, final_use: [Town],
+         note: "Soft coke from gasworks retorts; sold for heating, too weak for furnaces."),
+        (key: "coal_tar", name: "Coal tar", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 0.85),
+        (key: "creosote", name: "Creosote", unit: Tonne, handling: LiquidBulk,
+         tonnes: 1.0, cubic_metres: 0.94,
+         note: "Distilled from coal tar; preserves sleepers and poles."),
+        (key: "pitch", name: "Pitch", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.8, final_use: [Construction],
+         note: "Tar residue for roofing, road binder and fuel briquettes."),
+    ],
+
+    deposits: [
+        (key: "steam_coal_seam", name: "Steam coal seam", unit: "t of coal",
+         size: (500_000, 20_000_000), grade: (0.6, 1.4)),
+        (key: "coking_coal_seam", name: "Coking coal seam", unit: "t of coal",
+         size: (500_000, 15_000_000), grade: (0.6, 1.4)),
+    ],
+
+    recipes: [
+        (key: "mine_steam_coal", name: "Mine steam coal", year: 1850,
+         extracts: "steam_coal_seam", draws: 1.0,
+         outputs: [("steam_coal", 1.0)]),
+        (key: "mine_coking_coal", name: "Mine coking coal", year: 1850,
+         extracts: "coking_coal_seam", draws: 1.0,
+         outputs: [("coking_coal", 1.0)]),
+
+        // Beehive ovens burn off the volatiles: about 1.6 t of coal per tonne of coke.
+        (key: "coke_beehive", name: "Coke in beehive ovens", year: 1850,
+         inputs: [("coking_coal", 1.6)],
+         outputs: [("coke", 1.0)]),
+        // By-product ovens heat themselves on their own gas and keep the tar and the
+        // ammonia (sold as ammonium sulphate, a nitrogen fertiliser).
+        (key: "coke_byproduct", name: "Coke in by-product ovens", year: 1890,
+         inputs: [("coking_coal", 1.35)],
+         outputs: [("coke", 1.0), ("coal_tar", 0.045), ("nitrogen_fertiliser", 0.012)]),
+
+        // Per tonne of coal carbonised. The gas goes down the town's mains.
+        (key: "carbonise_gas_coal", name: "Carbonise coal for town gas", year: 1850,
+         inputs: [("steam_coal", 1.0)],
+         outputs: [("gas_coke", 0.6), ("coal_tar", 0.05)]),
+
+        (key: "distil_coal_tar", name: "Distil coal tar", year: 1850,
+         inputs: [("coal_tar", 1.0), ("steam_coal", 0.1)],
+         outputs: [("pitch", 0.55), ("creosote", 0.35)],
+         note: "Light oils, naphthalene and the rest are skipped."),
+    ],
+
+    works: [
+        (key: "colliery", name: "Colliery", note: "Works a steam or coking coal seam.",
+         tiers: [
+            (name: "Shaft colliery, steam winding", year: 1850,
+             recipes: ["mine_steam_coal", "mine_coking_coal"],
+             capacity: 300, workers: 400, cost: 60_000,
+             supplies: [("pit_props", 0.02)],
+             materials: [("lumber", 300), ("bricks", 600), ("machinery", 40)]),
+            (name: "Mechanised colliery (coal cutters, electric haulage)", year: 1900,
+             recipes: ["mine_steam_coal", "mine_coking_coal"],
+             capacity: 1500, workers: 1200, cost: 400_000,
+             supplies: [("pit_props", 0.02), ("explosives", 0.0003)],
+             materials: [("structural_steel", 300), ("bricks", 1500), ("machinery", 250), ("copper_wire", 20)]),
+            (name: "Power-loading colliery (continuous miners, belt conveyors)", year: 1950,
+             recipes: ["mine_steam_coal", "mine_coking_coal"],
+             capacity: 5000, workers: 1500, cost: 3_000_000,
+             supplies: [("pit_props", 0.008), ("lubricating_oil", 0.0002)],
+             materials: [("structural_steel", 1200), ("cement", 1500), ("machinery", 1200), ("copper_wire", 80)]),
+        ]),
+
+        (key: "coke_ovens", name: "Coke ovens", tiers: [
+            (name: "Bank of beehive ovens", year: 1850, recipes: ["coke_beehive"],
+             capacity: 120, workers: 80, cost: 40_000,
+             materials: [("bricks", 2000), ("iron_castings", 40)]),
+            (name: "By-product coke ovens", year: 1895, recipes: ["coke_byproduct"],
+             capacity: 800, workers: 250, cost: 900_000,
+             materials: [("bricks", 6000), ("structural_steel", 400), ("machinery", 150)]),
+            (name: "Modern coke-oven battery", year: 1950, recipes: ["coke_byproduct"],
+             capacity: 3000, workers: 400, cost: 6_000_000,
+             materials: [("bricks", 12000), ("structural_steel", 1500), ("machinery", 500), ("cement", 2000)]),
+        ]),
+
+        (key: "gasworks", name: "Town gasworks",
+         note: "Supplies a town's gas mains; shows up as cargo for its coal, coke and tar.",
+         tiers: [
+            (name: "Horizontal-retort gasworks", year: 1850, recipes: ["carbonise_gas_coal"],
+             capacity: 40, workers: 40, cost: 30_000,
+             materials: [("bricks", 800), ("iron_plate", 60), ("iron_castings", 80)]),
+            (name: "Vertical-retort gasworks", year: 1905, recipes: ["carbonise_gas_coal"],
+             capacity: 250, workers: 80, cost: 250_000,
+             materials: [("bricks", 3000), ("steel_plate", 300), ("machinery", 60)]),
+        ]),
+
+        (key: "tar_distillery", name: "Tar distillery", tiers: [
+            (name: "Pot-still tar works", year: 1850, recipes: ["distil_coal_tar"],
+             capacity: 10, workers: 20, cost: 15_000,
+             materials: [("bricks", 200), ("iron_plate", 30)]),
+            (name: "Continuous tar plant", year: 1920, recipes: ["distil_coal_tar"],
+             capacity: 100, workers: 40, cost: 200_000,
+             materials: [("bricks", 600), ("steel_plate", 150), ("machinery", 40)]),
+        ]),
+    ],
+)

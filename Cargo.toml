@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ttudx_core",
+    "crates/ttudx_land",
+    "crates/ttudx_rail",
+    "crates/ttudx_industry",
+    "crates/ttudx_handling",
+    "crates/ttudx_economy",
+    "crates/ttudx_towns",
+    "crates/ttudx_assets",
+    "crates/ttudx",
+]
+default-members = ["crates/ttudx"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["3d", "ui"] }
+# The glam that Bevy 0.20 uses, so the simulation's vectors are the engine's.
+glam = "0.33"
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+
+ttudx_core = { path = "crates/ttudx_core" }
+ttudx_land = { path = "crates/ttudx_land" }
+ttudx_rail = { path = "crates/ttudx_rail" }
+ttudx_industry = { path = "crates/ttudx_industry" }
+ttudx_handling = { path = "crates/ttudx_handling" }
+ttudx_economy = { path = "crates/ttudx_economy" }
+ttudx_towns = { path = "crates/ttudx_towns" }
+ttudx_assets = { path = "crates/ttudx_assets" }
+
+[workspace.lints.clippy]
+# Bevy systems routinely take many parameters and complex query types.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Light optimisation for our code, full for dependencies, so debug runs are usable.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Terrain generation and earthworks are arithmetic-heavy: keep them fast in debug runs.
+[profile.dev.package.ttudx_land]
+opt-level = 3
+
+# The game crate builds the ground's meshes, which is as heavy as generating it.
+[profile.dev.package.ttudx]
+opt-level = 3
+
+[profile.dev.package.ttudx_rail]
+opt-level = 3

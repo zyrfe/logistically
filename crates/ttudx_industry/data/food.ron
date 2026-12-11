@@ -1,0 +1,259 @@
+// Farms, livestock, food processing, ice and refrigeration.
+//
+// Land is a deposit that does not run out; its grade is fertility. Arable farms grow
+// wheat, sugar beet or cotton (ginned on the farm); pastoral farms raise cattle, shear
+// wool or milk cows. Later farm tiers burn motor fuel and spread fertiliser.
+//
+// Grain goes to flour mills, flour to bakeries and biscuit and cereal factories. Beet
+// goes to sugar factories. Milk goes to town by milk train or to a creamery.
+//
+// Meat follows the history of refrigeration: salted and barrelled first; from the
+// late 1870s dressed beef chilled with ice (natural ice harvested from lakes, then ice
+// made in plants), and from about 1900 chilled by mechanical refrigeration. Canning in
+// tinplate from the 1870s. Hides go to tanneries. Bran, offal, tallow and bone are
+// skipped, as are fruit and vegetables, beer and spirits.
+(
+    commodities: [
+        (key: "wheat", name: "Wheat", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 1.3, final_use: [Export],
+         note: "Stands in for all bread grains. Sacked at first, bulk later."),
+        (key: "sugar_beet", name: "Sugar beet", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 1.6),
+        (key: "cotton", name: "Raw cotton", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 2.0, final_use: [Export], note: "Ginned and baled."),
+        (key: "cattle", name: "Cattle", unit: Head, handling: Livestock,
+         tonnes: 0.5, cubic_metres: 4.0, final_use: [Town, Export],
+         note: "Before refrigeration, towns took live cattle for their own butchers."),
+        (key: "wool", name: "Wool", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 2.5, final_use: [Export], note: "Greasy wool in bales."),
+        (key: "milk", name: "Milk", unit: Tonne, handling: Perishable,
+         tonnes: 1.0, cubic_metres: 1.2, final_use: [Town], note: "Churns, later tank wagons."),
+
+        (key: "flour", name: "Flour", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.6, final_use: [Town, Export]),
+        (key: "bread", name: "Bread", unit: Tonne, handling: Perishable,
+         tonnes: 1.0, cubic_metres: 4.0, final_use: [Town]),
+        (key: "sugar", name: "Sugar", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.3, final_use: [Town, Export]),
+        (key: "packaged_food", name: "Packaged food", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 3.0, final_use: [Town],
+         note: "Biscuits, crackers and breakfast cereals in paper and card."),
+        (key: "canned_food", name: "Canned food", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.5, final_use: [Town, Shipping, Export]),
+        (key: "salted_meat", name: "Salted meat", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.6, final_use: [Town, Shipping, Export], note: "Barrelled."),
+        (key: "chilled_meat", name: "Chilled dressed meat", unit: Tonne, handling: Perishable,
+         tonnes: 1.0, cubic_metres: 2.0, final_use: [Town, Export],
+         note: "Needs refrigerator wagons."),
+        (key: "dairy_products", name: "Butter and cheese", unit: Tonne, handling: Perishable,
+         tonnes: 1.0, cubic_metres: 1.4, final_use: [Town, Export]),
+        (key: "hides", name: "Hides", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 2.0, final_use: [Export], note: "Salted green hides."),
+        (key: "leather", name: "Leather", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 2.5),
+        (key: "ice", name: "Ice", unit: Tonne, handling: Perishable,
+         tonnes: 1.0, cubic_metres: 1.3, final_use: [Railway, Town],
+         note: "Railways bought it by the trainload to ice refrigerator wagons."),
+    ],
+
+    deposits: [
+        (key: "arable_land", name: "Arable land", unit: "ha",
+         size: (200, 5_000), grade: (0.5, 1.5), inexhaustible: true,
+         note: "Grade is fertility. Size is informational for now."),
+        (key: "grazing_land", name: "Grazing land", unit: "ha",
+         size: (1_000, 50_000), grade: (0.5, 1.5), inexhaustible: true),
+        (key: "ice_pond", name: "Ice pond or lake", unit: "ha",
+         size: (5, 500), grade: (0.5, 1.5), inexhaustible: true,
+         note: "Cut in winter; the seasons are not modelled yet."),
+    ],
+
+    recipes: [
+        (key: "grow_wheat", name: "Grow wheat", year: 1850,
+         extracts: "arable_land", draws: 1.0,
+         outputs: [("wheat", 1.0)]),
+        (key: "grow_sugar_beet", name: "Grow sugar beet", year: 1850, work: 0.25,
+         extracts: "arable_land", draws: 1.0,
+         outputs: [("sugar_beet", 1.0)]),
+        (key: "grow_cotton", name: "Grow and gin cotton", year: 1850, work: 4.0,
+         extracts: "arable_land", draws: 1.0,
+         outputs: [("cotton", 1.0)]),
+        (key: "raise_cattle", name: "Raise beef cattle", year: 1850,
+         extracts: "grazing_land", draws: 1.0,
+         outputs: [("cattle", 1.0)]),
+        (key: "shear_wool", name: "Run sheep for wool", year: 1850, work: 3.0,
+         extracts: "grazing_land", draws: 1.0,
+         outputs: [("wool", 1.0)]),
+        (key: "milk_cows", name: "Milk dairy cows", year: 1850, work: 0.3,
+         extracts: "grazing_land", draws: 1.0,
+         outputs: [("milk", 1.0)]),
+        (key: "harvest_ice", name: "Cut natural ice", year: 1850, work: 0.2,
+         extracts: "ice_pond", draws: 1.0,
+         outputs: [("ice", 1.0)]),
+
+        (key: "make_ice", name: "Make ice by machine", year: 1870,
+         inputs: [("water", 1.1), ("steam_coal", 0.2)],
+         outputs: [("ice", 1.0)]),
+
+        // Wheat to flour at about 72 per cent extraction; the bran is skipped.
+        (key: "mill_flour", name: "Mill flour", year: 1850,
+         inputs: [("wheat", 1.4), ("steam_coal", 0.04)],
+         outputs: [("flour", 1.0)]),
+        (key: "bake_bread", name: "Bake bread", year: 1850,
+         inputs: [("flour", 0.72), ("salt", 0.01), ("steam_coal", 0.15)],
+         outputs: [("bread", 1.0)]),
+        (key: "bake_packaged_food", name: "Bake and pack biscuits and cereals", year: 1870,
+         inputs: [("flour", 0.7), ("sugar", 0.2), ("paper", 0.06), ("steam_coal", 0.12)],
+         outputs: [("packaged_food", 1.0)]),
+        (key: "make_beet_sugar", name: "Make beet sugar", year: 1850,
+         inputs: [("sugar_beet", 7.5), ("lime", 0.15), ("steam_coal", 0.8)],
+         outputs: [("sugar", 1.0)]),
+        (key: "make_butter_and_cheese", name: "Make butter and cheese", year: 1860,
+         inputs: [("milk", 12.0), ("salt", 0.03), ("steam_coal", 0.1)],
+         outputs: [("dairy_products", 1.0)]),
+
+        // About four head of cattle dress out to a tonne of meat.
+        (key: "salt_beef", name: "Slaughter and salt beef", year: 1850,
+         inputs: [("cattle", 4.0), ("salt", 0.15)],
+         outputs: [("salted_meat", 1.0), ("hides", 0.12)]),
+        (key: "chill_beef_with_ice", name: "Dress and chill beef with ice", year: 1878,
+         inputs: [("cattle", 4.0), ("ice", 0.6)],
+         outputs: [("chilled_meat", 1.0), ("hides", 0.12)]),
+        (key: "chill_beef_mechanically", name: "Dress beef in a refrigerated plant", year: 1900,
+         inputs: [("cattle", 4.0), ("steam_coal", 0.1)],
+         outputs: [("chilled_meat", 1.0), ("hides", 0.12)]),
+        (key: "can_beef", name: "Can beef", year: 1875,
+         inputs: [("cattle", 4.5), ("tinplate", 0.1), ("steam_coal", 0.15)],
+         outputs: [("canned_food", 1.0), ("hides", 0.13)]),
+
+        (key: "tan_hides", name: "Tan hides", year: 1850, work: 2.0,
+         inputs: [("hides", 1.6), ("lime", 0.2)],
+         outputs: [("leather", 1.0)],
+         note: "Bark tannage, then chrome. Tanbark and chrome salts are skipped."),
+    ],
+
+    works: [
+        (key: "arable_farm", name: "Arable farm",
+         note: "Grows wheat, sugar beet or cotton on arable land.",
+         tiers: [
+            (name: "Horse-worked farm", year: 1850,
+             recipes: ["grow_wheat", "grow_sugar_beet", "grow_cotton"],
+             capacity: 2, workers: 12, cost: 2_000,
+             materials: [("lumber", 30), ("iron_bar", 1)]),
+            (name: "Tractor farm", year: 1920,
+             recipes: ["grow_wheat", "grow_sugar_beet", "grow_cotton"],
+             capacity: 6, workers: 10, cost: 8_000,
+             supplies: [("gasoline", 0.03), ("superphosphate", 0.03)],
+             materials: [("machinery", 4), ("lumber", 30)]),
+            (name: "Mechanised farm with combine harvesters", year: 1950,
+             recipes: ["grow_wheat", "grow_sugar_beet", "grow_cotton"],
+             capacity: 20, workers: 8, cost: 40_000,
+             supplies: [("diesel_fuel", 0.02), ("superphosphate", 0.05), ("nitrogen_fertiliser", 0.04)],
+             materials: [("machinery", 15), ("structural_steel", 10)]),
+        ]),
+
+        (key: "pastoral_farm", name: "Pastoral farm",
+         note: "Cattle, sheep or dairy cows on grazing land.",
+         tiers: [
+            (name: "Ranch or sheep station", year: 1850,
+             recipes: ["raise_cattle", "shear_wool", "milk_cows"],
+             capacity: 3, workers: 10, cost: 3_000,
+             materials: [("lumber", 40), ("wire", 2)]),
+            (name: "Improved pasture farm", year: 1910,
+             recipes: ["raise_cattle", "shear_wool", "milk_cows"],
+             capacity: 8, workers: 10, cost: 10_000,
+             supplies: [("superphosphate", 0.02)],
+             materials: [("lumber", 60), ("wire", 8), ("machinery", 2)]),
+            (name: "Mechanised stock farm", year: 1950,
+             recipes: ["raise_cattle", "shear_wool", "milk_cows"],
+             capacity: 20, workers: 8, cost: 40_000,
+             supplies: [("diesel_fuel", 0.01), ("superphosphate", 0.04)],
+             materials: [("machinery", 10), ("cement", 50), ("wire", 15)]),
+        ]),
+
+        (key: "ice_harvest", name: "Ice harvesting and ice house", tiers: [
+            (name: "Ice field and ice house", year: 1850, recipes: ["harvest_ice"],
+             capacity: 40, workers: 60, cost: 4_000,
+             materials: [("lumber", 150)]),
+        ]),
+
+        (key: "ice_plant", name: "Ice plant", tiers: [
+            (name: "Ammonia-compressor ice plant", year: 1875, recipes: ["make_ice"],
+             capacity: 40, workers: 15, cost: 30_000,
+             materials: [("bricks", 200), ("iron_plate", 40), ("machinery", 30)]),
+            (name: "Large ice and cold-storage plant", year: 1920, recipes: ["make_ice"],
+             capacity: 300, workers: 40, cost: 250_000,
+             materials: [("bricks", 800), ("steel_plate", 150), ("machinery", 150)]),
+        ]),
+
+        (key: "flour_mill", name: "Flour mill", tiers: [
+            (name: "Steam stone mill", year: 1850, recipes: ["mill_flour"],
+             capacity: 30, workers: 15, cost: 15_000,
+             materials: [("bricks", 300), ("lumber", 60), ("machinery", 15)]),
+            (name: "Roller mill", year: 1880, recipes: ["mill_flour"],
+             capacity: 300, workers: 60, cost: 150_000,
+             materials: [("bricks", 1000), ("lumber", 200), ("machinery", 120)]),
+            (name: "Pneumatic roller mill", year: 1950, recipes: ["mill_flour"],
+             capacity: 1000, workers: 70, cost: 1_000_000,
+             materials: [("cement", 1500), ("structural_steel", 300), ("machinery", 400)]),
+        ]),
+
+        (key: "bakery", name: "Bakery", tiers: [
+            (name: "Town bakery", year: 1850, recipes: ["bake_bread"],
+             capacity: 2, workers: 8, cost: 1_500,
+             materials: [("bricks", 30)]),
+            (name: "Mechanised bread factory", year: 1920, recipes: ["bake_bread"],
+             capacity: 40, workers: 80, cost: 120_000,
+             materials: [("bricks", 400), ("machinery", 50)]),
+        ]),
+
+        (key: "food_factory", name: "Biscuit and cereal factory", tiers: [
+            (name: "Biscuit bakery", year: 1870, recipes: ["bake_packaged_food"],
+             capacity: 8, workers: 100, cost: 40_000,
+             materials: [("bricks", 400), ("machinery", 30)]),
+            (name: "Packaged-food factory", year: 1920, recipes: ["bake_packaged_food"],
+             capacity: 80, workers: 400, cost: 600_000,
+             materials: [("bricks", 1500), ("structural_steel", 200), ("machinery", 250)]),
+        ]),
+
+        (key: "sugar_factory", name: "Beet sugar factory", tiers: [
+            (name: "Beet sugar factory", year: 1850, recipes: ["make_beet_sugar"],
+             capacity: 20, workers: 150, cost: 80_000,
+             materials: [("bricks", 800), ("iron_plate", 80), ("machinery", 80)]),
+            (name: "Large diffusion sugar factory", year: 1900, recipes: ["make_beet_sugar"],
+             capacity: 150, workers: 300, cost: 800_000,
+             materials: [("bricks", 2000), ("steel_plate", 400), ("machinery", 400)]),
+        ]),
+
+        (key: "creamery", name: "Creamery", tiers: [
+            (name: "Butter and cheese factory", year: 1860, recipes: ["make_butter_and_cheese"],
+             capacity: 1.5, workers: 10, cost: 3_000,
+             materials: [("bricks", 60), ("lumber", 20)]),
+            (name: "Creamery with centrifugal separators", year: 1890, recipes: ["make_butter_and_cheese"],
+             capacity: 15, workers: 40, cost: 40_000,
+             materials: [("bricks", 300), ("machinery", 20)]),
+        ]),
+
+        (key: "meat_packing_plant", name: "Meat packing plant", tiers: [
+            (name: "Slaughterhouse and salting house", year: 1850, recipes: ["salt_beef"],
+             capacity: 10, workers: 60, cost: 15_000,
+             materials: [("lumber", 150), ("bricks", 100)]),
+            (name: "Packing house with ice-chilled cooling rooms", year: 1880,
+             recipes: ["salt_beef", "chill_beef_with_ice", "can_beef"],
+             capacity: 60, workers: 400, cost: 300_000,
+             materials: [("bricks", 1500), ("lumber", 400), ("machinery", 60)]),
+            (name: "Mechanically refrigerated packing plant", year: 1900,
+             recipes: ["salt_beef", "chill_beef_mechanically", "can_beef"],
+             capacity: 250, workers: 1200, cost: 1_500_000,
+             materials: [("bricks", 4000), ("structural_steel", 600), ("machinery", 400)]),
+        ]),
+
+        (key: "tannery", name: "Tannery", tiers: [
+            (name: "Bark tannery", year: 1850, recipes: ["tan_hides"],
+             capacity: 6, workers: 50, cost: 10_000,
+             materials: [("lumber", 100), ("bricks", 100)]),
+            (name: "Chrome tannery", year: 1895, recipes: ["tan_hides"],
+             capacity: 40, workers: 150, cost: 150_000,
+             materials: [("bricks", 600), ("machinery", 60)]),
+        ]),
+    ],
+)

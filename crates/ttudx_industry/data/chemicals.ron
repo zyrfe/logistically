@@ -1,0 +1,189 @@
+// Salt, alkali, glass, fertiliser and explosives.
+//
+// Salt is mined or boiled from brine. Soda ash comes first from the Leblanc process
+// (salt, sulphuric acid, limestone, coal) and from the 1870s from the Solvay process
+// (salt, limestone, coke; the ammonia is recycled inside the works). Glass is sand,
+// soda ash and limestone melted with coal, later with oil.
+//
+// Fertiliser: superphosphate from phosphate rock and sulphuric acid; nitrogen from coke
+// ovens (ammonium sulphate) and, from about 1920, synthetic ammonia. Explosives move
+// from black powder to dynamite to ammonium nitrate and fuel oil (ANFO).
+//
+// Sulphuric acid, sulphur, charcoal and glycerine are made on site (see `on_site`):
+// small tonnages that would each need a chain of their own.
+(
+    commodities: [
+        (key: "salt", name: "Salt", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 0.9, final_use: [Town, Export]),
+        (key: "soda_ash", name: "Soda ash", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.0, final_use: [Export]),
+        (key: "glass", name: "Glass", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.5, final_use: [Town, Construction],
+         note: "Window glass, bottles and jars, crated."),
+        (key: "phosphate_rock", name: "Phosphate rock", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.6, final_use: [Export]),
+        (key: "superphosphate", name: "Superphosphate", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.0, final_use: [Export]),
+        (key: "nitrogen_fertiliser", name: "Nitrogen fertiliser", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.1, final_use: [Export],
+         note: "Ammonium sulphate from coke ovens, later ammonium nitrate from synthetic ammonia."),
+        (key: "nitrate", name: "Sodium nitrate (saltpetre)", unit: Tonne, handling: DryBulk,
+         tonnes: 1.0, cubic_metres: 0.8, final_use: [Export]),
+        (key: "explosives", name: "Explosives", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.2, final_use: [Railway, Construction],
+         note: "Black powder, dynamite or ANFO. Railway construction consumes them in quantity."),
+    ],
+
+    on_site: [
+        (key: "sulphuric_acid", name: "Sulphuric acid", unit: "t",
+         note: "Lead-chamber or contact acid plant at the works that needs it."),
+        (key: "sulphur", name: "Sulphur", unit: "t",
+         note: "Bought in small lots; not traced to Sicilian or Frasch sulphur."),
+        (key: "charcoal_and_sulphur", name: "Charcoal and sulphur", unit: "t",
+         note: "The non-nitrate part of black powder."),
+        (key: "glycerine", name: "Glycerine", unit: "t",
+         note: "From soap boiling; would need tallow and a soap works."),
+    ],
+
+    deposits: [
+        (key: "salt_bed", name: "Salt bed or brine field", unit: "t of salt",
+         size: (1_000_000, 200_000_000), grade: (0.7, 1.3)),
+        (key: "phosphate_bed", name: "Phosphate bed", unit: "t of rock",
+         size: (500_000, 50_000_000), grade: (0.6, 1.4)),
+        (key: "nitrate_field", name: "Nitrate field (caliche)", unit: "t of nitrate",
+         size: (200_000, 20_000_000), grade: (0.6, 1.4)),
+    ],
+
+    recipes: [
+        (key: "produce_salt", name: "Mine rock salt or boil brine", year: 1850,
+         extracts: "salt_bed", draws: 1.0,
+         outputs: [("salt", 1.0)]),
+        (key: "mine_phosphate", name: "Mine phosphate rock", year: 1850,
+         extracts: "phosphate_bed", draws: 1.0,
+         outputs: [("phosphate_rock", 1.0)]),
+        // Caliche is crushed and leached; the boiling takes coal.
+        (key: "work_nitrate", name: "Leach nitrate from caliche", year: 1850,
+         extracts: "nitrate_field", draws: 1.0,
+         inputs: [("steam_coal", 0.4)],
+         outputs: [("nitrate", 1.0)]),
+
+        (key: "leblanc_soda", name: "Leblanc soda ash", year: 1850,
+         inputs: [("salt", 1.8), ("limestone", 1.4), ("steam_coal", 1.5), ("sulphuric_acid", 1.0)],
+         outputs: [("soda_ash", 1.0)]),
+        (key: "solvay_soda", name: "Solvay soda ash", year: 1872,
+         inputs: [("salt", 1.6), ("limestone", 1.3), ("coke", 0.25), ("steam_coal", 0.4)],
+         outputs: [("soda_ash", 1.0)]),
+
+        (key: "make_glass", name: "Melt glass in pots and tanks", year: 1850,
+         inputs: [("sand", 0.7), ("soda_ash", 0.25), ("limestone", 0.2), ("steam_coal", 0.6)],
+         outputs: [("glass", 1.0)]),
+        (key: "make_glass_oil_fired", name: "Melt glass in oil-fired tanks", year: 1925,
+         inputs: [("sand", 0.7), ("soda_ash", 0.22), ("limestone", 0.2), ("fuel_oil", 0.15)],
+         outputs: [("glass", 1.0)]),
+
+        (key: "make_superphosphate", name: "Make superphosphate", year: 1850,
+         inputs: [("phosphate_rock", 0.55), ("sulphuric_acid", 0.45)],
+         outputs: [("superphosphate", 1.0)]),
+        // Hydrogen from coke-fired water gas, nitrogen from the air, then nitric acid and
+        // ammonium nitrate, all inside the works.
+        (key: "fix_nitrogen", name: "Synthesise ammonia and ammonium nitrate", year: 1918,
+         inputs: [("coke", 0.9), ("steam_coal", 0.6)],
+         outputs: [("nitrogen_fertiliser", 1.0)]),
+
+        (key: "make_black_powder", name: "Make black powder", year: 1850,
+         inputs: [("nitrate", 0.8), ("charcoal_and_sulphur", 0.25)],
+         outputs: [("explosives", 1.0)]),
+        (key: "make_dynamite", name: "Make dynamite", year: 1867,
+         inputs: [("nitrate", 0.9), ("glycerine", 0.3), ("sulphuric_acid", 0.6)],
+         outputs: [("explosives", 1.0)]),
+        (key: "mix_anfo", name: "Mix ammonium nitrate and fuel oil", year: 1955,
+         inputs: [("nitrogen_fertiliser", 0.94), ("fuel_oil", 0.06)],
+         outputs: [("explosives", 1.0)]),
+    ],
+
+    works: [
+        (key: "salt_works", name: "Salt works", tiers: [
+            (name: "Brine wells and open pans", year: 1850, recipes: ["produce_salt"],
+             capacity: 20, workers: 40, cost: 8_000,
+             supplies: [("steam_coal", 0.4)],
+             materials: [("iron_plate", 30), ("bricks", 100)]),
+            (name: "Vacuum-pan salt works", year: 1890, recipes: ["produce_salt"],
+             capacity: 300, workers: 100, cost: 250_000,
+             supplies: [("steam_coal", 0.15)],
+             materials: [("steel_plate", 200), ("bricks", 800), ("machinery", 150)]),
+        ]),
+
+        (key: "phosphate_mine", name: "Phosphate mine", tiers: [
+            (name: "Phosphate diggings", year: 1850, recipes: ["mine_phosphate"],
+             capacity: 50, workers: 80, cost: 5_000,
+             materials: [("lumber", 50)]),
+            (name: "Dragline phosphate mine", year: 1920, recipes: ["mine_phosphate"],
+             capacity: 2000, workers: 200, cost: 600_000,
+             supplies: [("steam_coal", 0.003)],
+             materials: [("machinery", 300), ("steel_rail", 200)]),
+        ]),
+
+        (key: "nitrate_works", name: "Nitrate works (oficina)", tiers: [
+            (name: "Shanks-process oficina", year: 1850, recipes: ["work_nitrate"],
+             capacity: 30, workers: 300, cost: 60_000,
+             materials: [("iron_plate", 100), ("machinery", 40)]),
+            (name: "Guggenheim-process plant", year: 1925, recipes: ["work_nitrate"],
+             capacity: 1500, workers: 1500, cost: 5_000_000,
+             materials: [("structural_steel", 2000), ("machinery", 2000), ("cement", 2000)]),
+        ]),
+
+        (key: "alkali_works", name: "Alkali works", tiers: [
+            (name: "Leblanc alkali works", year: 1850, recipes: ["leblanc_soda"],
+             capacity: 20, workers: 200, cost: 60_000,
+             materials: [("bricks", 1000), ("iron_plate", 100), ("machinery", 40)]),
+            (name: "Solvay ammonia-soda works", year: 1875, recipes: ["solvay_soda"],
+             capacity: 200, workers: 300, cost: 600_000,
+             materials: [("bricks", 3000), ("iron_plate", 300), ("machinery", 300)]),
+            (name: "Large ammonia-soda works", year: 1950, recipes: ["solvay_soda"],
+             capacity: 1000, workers: 400, cost: 6_000_000,
+             materials: [("structural_steel", 2000), ("steel_plate", 1500), ("machinery", 1500), ("cement", 2000)]),
+        ]),
+
+        (key: "glassworks", name: "Glassworks", tiers: [
+            (name: "Pot-furnace glassworks", year: 1850, recipes: ["make_glass"],
+             capacity: 5, workers: 100, cost: 20_000,
+             materials: [("bricks", 500), ("iron_castings", 20)]),
+            (name: "Tank-furnace and bottle-machine works", year: 1905, recipes: ["make_glass"],
+             capacity: 50, workers: 250, cost: 300_000,
+             materials: [("bricks", 2000), ("structural_steel", 200), ("machinery", 200)]),
+            (name: "Oil-fired tank and sheet-drawing works", year: 1925, recipes: ["make_glass_oil_fired"],
+             capacity: 200, workers: 300, cost: 1_500_000,
+             materials: [("bricks", 4000), ("structural_steel", 800), ("machinery", 600)]),
+        ]),
+
+        (key: "fertiliser_works", name: "Fertiliser works", tiers: [
+            (name: "Superphosphate works", year: 1850, recipes: ["make_superphosphate"],
+             capacity: 20, workers: 50, cost: 20_000,
+             materials: [("bricks", 400), ("lumber", 100)]),
+            (name: "Large superphosphate works", year: 1910, recipes: ["make_superphosphate"],
+             capacity: 300, workers: 150, cost: 400_000,
+             materials: [("bricks", 2000), ("structural_steel", 300), ("machinery", 200)]),
+        ]),
+
+        (key: "ammonia_works", name: "Synthetic ammonia works", tiers: [
+            (name: "Haber-Bosch ammonia works", year: 1920, recipes: ["fix_nitrogen"],
+             capacity: 150, workers: 600, cost: 8_000_000,
+             materials: [("steel_plate", 3000), ("structural_steel", 2000), ("machinery", 3000), ("cement", 3000)]),
+            (name: "Large ammonia and nitrate plant", year: 1955, recipes: ["fix_nitrogen"],
+             capacity: 1000, workers: 800, cost: 40_000_000,
+             materials: [("steel_plate", 8000), ("structural_steel", 6000), ("machinery", 8000), ("cement", 8000)]),
+        ]),
+
+        (key: "explosives_works", name: "Explosives works", tiers: [
+            (name: "Powder mill", year: 1850, recipes: ["make_black_powder"],
+             capacity: 3, workers: 40, cost: 15_000,
+             materials: [("lumber", 100), ("bricks", 200), ("machinery", 10)]),
+            (name: "Dynamite factory", year: 1870, recipes: ["make_black_powder", "make_dynamite"],
+             capacity: 10, workers: 150, cost: 120_000,
+             materials: [("bricks", 600), ("lumber", 200), ("machinery", 60)]),
+            (name: "Explosives plant with ANFO line", year: 1955, recipes: ["make_dynamite", "mix_anfo"],
+             capacity: 80, workers: 150, cost: 1_000_000,
+             materials: [("cement", 1000), ("structural_steel", 300), ("machinery", 200)]),
+        ]),
+    ],
+)

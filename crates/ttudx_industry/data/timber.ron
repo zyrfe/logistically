@@ -1,0 +1,151 @@
+// Timber: forest to logs, lumber, sleepers, pit props, plywood, pulp and paper.
+//
+// A forest is standing timber, measured in cubic metres, that regrows slowly. Logging
+// camps fell it into logs, cut pit props for the mines, and in the early years hew
+// sleepers by hand in the woods. Sawmills turn logs into lumber and sawn sleepers, and
+// later plywood. Sleepers are creosoted at a treating plant. Pulp mills grind or cook
+// logs into wood pulp, and paper mills make paper from it. Rag paper, tanbark and
+// sawdust are skipped; mill offcuts are burned under the mill's own boilers.
+(
+    commodities: [
+        (key: "logs", name: "Logs", unit: CubicMetre, handling: HeavyLong,
+         tonnes: 0.8, cubic_metres: 1.6, final_use: [Export],
+         note: "Green timber; stacked logs take about 1.6 m3 of space per m3 of wood."),
+        (key: "pit_props", name: "Pit props", unit: CubicMetre, handling: HeavyLong,
+         tonnes: 0.7, cubic_metres: 1.5, note: "Roof timber for mines."),
+        (key: "lumber", name: "Sawn lumber", unit: CubicMetre, handling: HeavyLong,
+         tonnes: 0.55, cubic_metres: 1.2, final_use: [Construction, Town, Export]),
+        (key: "sleepers", name: "Timber sleepers (untreated)", unit: Piece, handling: HeavyLong,
+         tonnes: 0.08, cubic_metres: 0.12, final_use: [Railway],
+         note: "Hewn or sawn ties. Untreated sleepers rot in a few years."),
+        (key: "creosoted_sleepers", name: "Creosoted sleepers", unit: Piece, handling: HeavyLong,
+         tonnes: 0.093, cubic_metres: 0.12, final_use: [Railway]),
+        (key: "plywood", name: "Plywood", unit: CubicMetre, handling: BreakBulk,
+         tonnes: 0.6, cubic_metres: 1.0, final_use: [Construction]),
+        (key: "wood_pulp", name: "Wood pulp", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.8, final_use: [Export], note: "Baled."),
+        (key: "paper", name: "Paper", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 1.4, final_use: [Town, Export],
+         note: "Newsprint, wrapping and board alike."),
+    ],
+
+    deposits: [
+        (key: "forest", name: "Forest", unit: "m3 of standing timber",
+         size: (50_000, 2_000_000), grade: (0.6, 1.4), regrowth: 0.02,
+         note: "Regrows about two per cent of its full stand a year once cut over."),
+    ],
+
+    recipes: [
+        // Felling and bucking loses about a sixth of the standing volume.
+        (key: "fell_timber", name: "Fell and buck timber", year: 1850,
+         extracts: "forest", draws: 1.2,
+         outputs: [("logs", 1.0)]),
+        (key: "fell_timber_mechanised", name: "Fell timber with chainsaws and tractors", year: 1945,
+         extracts: "forest", draws: 1.15,
+         inputs: [("diesel_fuel", 0.003)],
+         outputs: [("logs", 1.0)]),
+        (key: "cut_pit_props", name: "Cut pit props", year: 1850,
+         extracts: "forest", draws: 1.1,
+         outputs: [("pit_props", 1.0)]),
+        // A broad-axe man hewed perhaps ten to fifteen ties a day.
+        (key: "hew_sleepers", name: "Hew sleepers in the woods", year: 1850, work: 0.08,
+         extracts: "forest", draws: 0.2,
+         outputs: [("sleepers", 1.0)]),
+
+        (key: "saw_lumber", name: "Saw lumber", year: 1850,
+         inputs: [("logs", 1.8)],
+         outputs: [("lumber", 1.0)]),
+        (key: "saw_sleepers", name: "Saw sleepers", year: 1850, work: 0.1,
+         inputs: [("logs", 0.16)],
+         outputs: [("sleepers", 1.0)]),
+        (key: "make_plywood", name: "Peel veneer and glue plywood", year: 1930,
+         inputs: [("logs", 2.2), ("steam_coal", 0.05)],
+         outputs: [("plywood", 1.0)]),
+
+        // About 12 kg of creosote pressed into each sleeper.
+        (key: "creosote_sleepers", name: "Pressure-creosote sleepers", year: 1860, work: 0.05,
+         inputs: [("sleepers", 1.0), ("creosote", 0.013), ("steam_coal", 0.005)],
+         outputs: [("creosoted_sleepers", 1.0)]),
+
+        (key: "grind_pulp", name: "Grind mechanical pulp", year: 1870,
+         inputs: [("logs", 2.4), ("steam_coal", 0.3)],
+         outputs: [("wood_pulp", 1.0)]),
+        (key: "cook_sulphite_pulp", name: "Cook sulphite pulp", year: 1885,
+         inputs: [("logs", 4.5), ("steam_coal", 0.6), ("lime", 0.1), ("sulphur", 0.1)],
+         outputs: [("wood_pulp", 1.0)]),
+        (key: "cook_kraft_pulp", name: "Cook kraft pulp", year: 1930,
+         inputs: [("logs", 4.8), ("steam_coal", 0.4), ("soda_ash", 0.05), ("lime", 0.05)],
+         outputs: [("wood_pulp", 1.0)]),
+
+        (key: "make_paper", name: "Make paper on a Fourdrinier machine", year: 1870,
+         inputs: [("wood_pulp", 1.05), ("steam_coal", 0.8)],
+         outputs: [("paper", 1.0)]),
+    ],
+
+    works: [
+        (key: "logging_camp", name: "Logging camp", tiers: [
+            (name: "Axe and ox-team camp", year: 1850,
+             recipes: ["fell_timber", "cut_pit_props", "hew_sleepers"],
+             capacity: 60, workers: 50, cost: 3_000,
+             materials: [("lumber", 30), ("iron_bar", 2)]),
+            (name: "Steam donkey and logging railway", year: 1890,
+             recipes: ["fell_timber", "cut_pit_props", "hew_sleepers"],
+             capacity: 400, workers: 150, cost: 80_000,
+             supplies: [("steam_coal", 0.01)],
+             materials: [("machinery", 40), ("steel_rail", 100), ("wire", 10)]),
+            (name: "Chainsaw and crawler-tractor operation", year: 1950,
+             recipes: ["fell_timber_mechanised", "cut_pit_props"],
+             capacity: 1200, workers: 120, cost: 300_000,
+             supplies: [("lubricating_oil", 0.0003)],
+             materials: [("machinery", 120)]),
+        ]),
+
+        (key: "sawmill", name: "Sawmill", tiers: [
+            (name: "Circular-saw mill", year: 1850, recipes: ["saw_lumber", "saw_sleepers"],
+             capacity: 40, workers: 40, cost: 8_000,
+             materials: [("lumber", 60), ("machinery", 10)]),
+            (name: "Band-saw mill", year: 1885, recipes: ["saw_lumber", "saw_sleepers"],
+             capacity: 250, workers: 120, cost: 80_000,
+             materials: [("lumber", 200), ("bricks", 100), ("machinery", 60)]),
+            (name: "Sawmill with veneer and plywood plant", year: 1930,
+             recipes: ["saw_lumber", "saw_sleepers", "make_plywood"],
+             capacity: 600, workers: 180, cost: 600_000,
+             materials: [("structural_steel", 200), ("machinery", 250), ("cement", 300)]),
+        ]),
+
+        (key: "sleeper_treatment_plant", name: "Sleeper treatment plant",
+         note: "Capacity is in runs per day; a run is a sleeper and takes a twentieth of a work unit.",
+         tiers: [
+            (name: "Creosoting cylinders", year: 1860, recipes: ["creosote_sleepers"],
+             capacity: 100, workers: 30, cost: 30_000,
+             materials: [("iron_plate", 60), ("bricks", 200), ("machinery", 20)]),
+            (name: "Large pressure-treating plant", year: 1920, recipes: ["creosote_sleepers"],
+             capacity: 500, workers: 60, cost: 200_000,
+             materials: [("steel_plate", 250), ("cement", 200), ("machinery", 80)]),
+        ]),
+
+        (key: "pulp_mill", name: "Pulp mill", tiers: [
+            (name: "Groundwood pulp mill", year: 1870, recipes: ["grind_pulp"],
+             capacity: 20, workers: 60, cost: 60_000,
+             materials: [("bricks", 400), ("machinery", 50)]),
+            (name: "Groundwood and sulphite mill", year: 1890, recipes: ["grind_pulp", "cook_sulphite_pulp"],
+             capacity: 120, workers: 200, cost: 500_000,
+             materials: [("bricks", 1500), ("steel_plate", 200), ("machinery", 250)]),
+            (name: "Kraft pulp mill", year: 1935, recipes: ["grind_pulp", "cook_kraft_pulp"],
+             capacity: 500, workers: 300, cost: 5_000_000,
+             materials: [("structural_steel", 1500), ("steel_plate", 800), ("machinery", 1200), ("cement", 2000)]),
+        ]),
+
+        (key: "paper_mill", name: "Paper mill", tiers: [
+            (name: "Fourdrinier paper mill", year: 1870, recipes: ["make_paper"],
+             capacity: 20, workers: 120, cost: 80_000,
+             materials: [("bricks", 600), ("machinery", 80)]),
+            (name: "High-speed paper mill", year: 1910, recipes: ["make_paper"],
+             capacity: 150, workers: 250, cost: 900_000,
+             materials: [("bricks", 1500), ("structural_steel", 400), ("machinery", 500)]),
+            (name: "Wide modern paper machines", year: 1950, recipes: ["make_paper"],
+             capacity: 600, workers: 350, cost: 8_000_000,
+             materials: [("structural_steel", 1500), ("machinery", 2500), ("cement", 2000)]),
+        ]),
+    ],
+)

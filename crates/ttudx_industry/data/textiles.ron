@@ -1,0 +1,69 @@
+// Cotton and wool to cloth, cloth and leather to clothing and footwear.
+//
+// Spinning and weaving share one mill here: most mills of the period did both, and
+// yarn between them is skipped. Synthetic fibres are left out.
+(
+    commodities: [
+        (key: "cotton_cloth", name: "Cotton cloth", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 3.0, final_use: [Town, Export]),
+        (key: "woollen_cloth", name: "Woollen cloth", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 3.5, final_use: [Town, Export]),
+        (key: "clothing", name: "Clothing", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 5.0, final_use: [Town]),
+        (key: "footwear", name: "Boots and shoes", unit: Tonne, handling: BreakBulk,
+         tonnes: 1.0, cubic_metres: 6.0, final_use: [Town]),
+    ],
+
+    recipes: [
+        (key: "spin_and_weave_cotton", name: "Spin and weave cotton", year: 1850,
+         inputs: [("cotton", 1.15), ("steam_coal", 1.0)],
+         outputs: [("cotton_cloth", 1.0)]),
+        (key: "make_woollen_cloth", name: "Scour, spin and weave wool", year: 1850,
+         inputs: [("wool", 1.7), ("steam_coal", 1.2), ("soda_ash", 0.05)],
+         outputs: [("woollen_cloth", 1.0)],
+         note: "Greasy wool loses about forty per cent in scouring."),
+        (key: "sew_cotton_clothing", name: "Make cotton clothing", year: 1860, work: 1.0,
+         inputs: [("cotton_cloth", 1.1)],
+         outputs: [("clothing", 1.0)]),
+        (key: "sew_woollen_clothing", name: "Make woollen clothing", year: 1860, work: 1.2,
+         inputs: [("woollen_cloth", 1.1)],
+         outputs: [("clothing", 1.0)]),
+        (key: "make_footwear", name: "Make boots and shoes", year: 1860, work: 1.5,
+         inputs: [("leather", 1.2), ("cotton_cloth", 0.05)],
+         outputs: [("footwear", 1.0)]),
+    ],
+
+    works: [
+        (key: "cotton_mill", name: "Cotton mill", tiers: [
+            (name: "Mule-spinning and power-loom mill", year: 1850, recipes: ["spin_and_weave_cotton"],
+             capacity: 8, workers: 500, cost: 100_000,
+             materials: [("bricks", 1500), ("iron_castings", 150), ("machinery", 150)]),
+            (name: "Ring-spinning mill with automatic looms", year: 1895, recipes: ["spin_and_weave_cotton"],
+             capacity: 30, workers: 800, cost: 600_000,
+             materials: [("bricks", 3000), ("structural_steel", 300), ("machinery", 500)]),
+            (name: "Modern electric cotton mill", year: 1950, recipes: ["spin_and_weave_cotton"],
+             capacity: 80, workers: 600, cost: 3_000_000,
+             materials: [("cement", 2000), ("structural_steel", 800), ("machinery", 1200), ("copper_wire", 60)]),
+        ]),
+
+        (key: "woollen_mill", name: "Woollen mill", tiers: [
+            (name: "Woollen mill", year: 1850, recipes: ["make_woollen_cloth"],
+             capacity: 5, workers: 300, cost: 60_000,
+             materials: [("bricks", 1000), ("iron_castings", 80), ("machinery", 80)]),
+            (name: "Large worsted and woollen mill", year: 1900, recipes: ["make_woollen_cloth"],
+             capacity: 20, workers: 500, cost: 400_000,
+             materials: [("bricks", 2500), ("structural_steel", 200), ("machinery", 300)]),
+        ]),
+
+        (key: "clothing_factory", name: "Clothing and footwear factory", tiers: [
+            (name: "Sewing-machine workshop", year: 1860,
+             recipes: ["sew_cotton_clothing", "sew_woollen_clothing", "make_footwear"],
+             capacity: 2, workers: 200, cost: 15_000,
+             materials: [("bricks", 300), ("machinery", 10)]),
+            (name: "Clothing factory", year: 1920,
+             recipes: ["sew_cotton_clothing", "sew_woollen_clothing", "make_footwear"],
+             capacity: 12, workers: 600, cost: 200_000,
+             materials: [("bricks", 1200), ("structural_steel", 100), ("machinery", 80)]),
+        ]),
+    ],
+)

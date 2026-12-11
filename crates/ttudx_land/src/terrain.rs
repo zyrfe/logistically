@@ -1,0 +1,354 @@
+//! The ground: heights on a regular grid of samples, generated on demand and stored only
+//! where they have been changed.
+use crate::noise::Generator;
+use glam::Vec3;
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+};
+use ttudx_core::Ground;
+
+/// Metres between height samples.
+pub const CELL: f32 = 2.0;
+/// Samples along one side of a stored tile.
+pub const TILE: i32 = 64;
+/// The world runs from `-WORLD_HALF` to `WORLD_HALF` metres on both axes.
+pub const WORLD_HALF: f64 = 32_768.0;
+
+/// A hasher for tile coordinates: they are already well spread, so mixing is enough.
+#[derive(Default)]
+pub struct TileHasher(u64);
+
+impl Hasher for TileHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u32(u32::from(*b));
+        }
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.write_u32(n as u32);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(27) ^ u64::from(n)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type TileMap = HashMap<(i32, i32), Tile, BuildHasherDefault<TileHasher>>;
+
+struct Tile {
+    heights: Box<[f32]>,
+    /// What has been done to each sample, as [`Mark`] values.
+    marks: Box<[u8]>,
+}
+
+/// What has happened to a sample of ground. Worked ground is bare earth until something
+/// grows back, and whoever draws it from a distance needs to know which way it moved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Mark {
+    Untouched = 0,
+    /// Dug, or levelled as formation.
+    Lowered = 1,
+    /// Filled or heaped.
+    Raised = 2,
+}
+
+/// One stored tile, for whoever needs to look at every changed sample in an area.
+pub struct StoredTile<'a> {
+    /// The sample indices of its first corner.
+    pub first: (i32, i32),
+    /// [`TILE`] rows of [`TILE`] heights, and the matching [`Mark`] values.
+    pub heights: &'a [f32],
+    pub marks: &'a [u8],
+}
+
+/// An inclusive rectangle of samples.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SampleRect {
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+}
+
+impl SampleRect {
+    pub fn overlaps(&self, other: &SampleRect) -> bool {
+        self.min.0 <= other.max.0
+            && self.max.0 >= other.min.0
+            && self.min.1 <= other.max.1
+            && self.max.1 >= other.min.1
+    }
+}
+
+pub struct Terrain {
+    generator: Generator,
+    tiles: TileMap,
+    /// Areas changed since [`Terrain::take_changes`] was last called.
+    changes: Vec<SampleRect>,
+}
+
+fn split(ix: i32, iz: i32) -> ((i32, i32), usize) {
+    (
+        (ix.div_euclid(TILE), iz.div_euclid(TILE)),
+        (iz.rem_euclid(TILE) * TILE + ix.rem_euclid(TILE)) as usize,
+    )
+}
+
+impl Terrain {
+    pub fn new(seed: u32) -> Self {
+        Self {
+            generator: Generator { seed },
+            tiles: TileMap::default(),
+            changes: Vec::new(),
+        }
+    }
+
+    /// The height at a sample, in metres.
+    pub fn sample(&self, ix: i32, iz: i32) -> f32 {
+        let (key, at) = split(ix, iz);
+        match self.tiles.get(&key) {
+            Some(tile) => tile.heights[at],
+            None => self
+                .generator
+                .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL)),
+        }
+    }
+
+    pub fn is_disturbed(&self, ix: i32, iz: i32) -> bool {
+        let (key, at) = split(ix, iz);
+        self.tiles.get(&key).is_some_and(|tile| tile.marks[at] != 0)
+    }
+
+    /// The stored tiles that overlap an area.
+    pub fn stored_in(&self, rect: SampleRect) -> Vec<StoredTile<'_>> {
+        let low = (rect.min.0.div_euclid(TILE), rect.min.1.div_euclid(TILE));
+        let high = (rect.max.0.div_euclid(TILE), rect.max.1.div_euclid(TILE));
+        fn view<'a>(key: &(i32, i32), tile: &'a Tile) -> StoredTile<'a> {
+            StoredTile {
+                first: (key.0 * TILE, key.1 * TILE),
+                heights: &tile.heights,
+                marks: &tile.marks,
+            }
+        }
+        let within = |key: &(i32, i32)| {
+            key.0 >= low.0 && key.0 <= high.0 && key.1 >= low.1 && key.1 <= high.1
+        };
+        // Whichever is less work: asking for each tile in the area, or sifting them all.
+        let asked = (i64::from(high.0 - low.0) + 1) * (i64::from(high.1 - low.1) + 1);
+        if asked < self.tiles.len() as i64 {
+            let mut found = Vec::new();
+            for tz in low.1..=high.1 {
+                for tx in low.0..=high.0 {
+                    if let Some((key, tile)) = self.tiles.get_key_value(&(tx, tz)) {
+                        found.push(view(key, tile));
+                    }
+                }
+            }
+            found
+        } else {
+            self.tiles
+                .iter()
+                .filter(|(key, _)| within(key))
+                .map(|(key, tile)| view(key, tile))
+                .collect()
+        }
+    }
+
+    /// A reader that remembers the last tile it looked in, for loops over many samples.
+    pub fn sampler(&self) -> Sampler<'_> {
+        Sampler {
+            terrain: self,
+            key: (i32::MAX, i32::MAX),
+            tile: None,
+        }
+    }
+
+    fn tile_mut(&mut self, key: (i32, i32)) -> &mut Tile {
+        let generator = self.generator;
+        self.tiles.entry(key).or_insert_with(|| {
+            let mut heights = Vec::with_capacity((TILE * TILE) as usize);
+            for iz in 0..TILE {
+                for ix in 0..TILE {
+                    heights.push(generator.height(
+                        f64::from(key.0 * TILE + ix) * f64::from(CELL),
+                        f64::from(key.1 * TILE + iz) * f64::from(CELL),
+                    ));
+                }
+            }
+            Tile {
+                heights: heights.into_boxed_slice(),
+                marks: vec![Mark::Untouched as u8; (TILE * TILE) as usize].into_boxed_slice(),
+            }
+        })
+    }
+
+    /// Sets a sample's height and marks it as worked ground: raised if it went up,
+    /// lowered otherwise. The caller reports the area with [`Terrain::note_change`] when
+    /// it is done.
+    pub fn set_sample(&mut self, ix: i32, iz: i32, height: f32) {
+        let (key, at) = split(ix, iz);
+        let tile = self.tile_mut(key);
+        let mark = if height > tile.heights[at] + 1e-4 {
+            Mark::Raised
+        } else {
+            Mark::Lowered
+        };
+        tile.heights[at] = height;
+        tile.marks[at] = mark as u8;
+    }
+
+    pub fn note_change(&mut self, rect: SampleRect) {
+        self.changes.push(rect);
+    }
+
+    /// The areas changed since the last call, for whoever draws the ground.
+    pub fn take_changes(&mut self) -> Vec<SampleRect> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// How many tiles have been changed and are held in memory.
+    pub fn stored_tiles(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// The height at any point, interpolated between samples.
+    pub fn height_at(&self, x: f64, z: f64) -> f32 {
+        let (fx, fz) = (x / f64::from(CELL), z / f64::from(CELL));
+        let (ix, iz) = (fx.floor(), fz.floor());
+        let (tx, tz) = ((fx - ix) as f32, (fz - iz) as f32);
+        let (ix, iz) = (ix as i32, iz as i32);
+        let a = self.sample(ix, iz);
+        let b = self.sample(ix + 1, iz);
+        let c = self.sample(ix, iz + 1);
+        let d = self.sample(ix + 1, iz + 1);
+        let top = a + (b - a) * tx;
+        let bottom = c + (d - c) * tx;
+        top + (bottom - top) * tz
+    }
+
+    /// Where a ray first meets the ground, if it does within `reach` metres.
+    pub fn raycast(&self, origin: Vec3, direction: Vec3, reach: f32) -> Option<Vec3> {
+        let direction = direction.normalize_or_zero();
+        if direction == Vec3::ZERO {
+            return None;
+        }
+        let above = |t: f32| {
+            let p = origin + direction * t;
+            p.y - self.height_at(f64::from(p.x), f64::from(p.z))
+        };
+        let mut before = 0.0;
+        let mut clearance = above(0.0);
+        if clearance < 0.0 {
+            return None;
+        }
+        while before < reach {
+            // Stride by the clearance, but never so far that a ridge is stepped over.
+            let step = (clearance * 0.4).clamp(1.0, 4.0 + before * 0.02);
+            let after = before + step;
+            let next = above(after);
+            if next < 0.0 {
+                let (mut low, mut high) = (before, after);
+                for _ in 0..12 {
+                    let mid = 0.5 * (low + high);
+                    if above(mid) < 0.0 {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                return Some(origin + direction * (0.5 * (low + high)));
+            }
+            before = after;
+            clearance = next;
+        }
+        None
+    }
+}
+
+impl Ground for Terrain {
+    fn height(&self, x: f64, z: f64) -> f32 {
+        self.height_at(x, z)
+    }
+}
+
+pub struct Sampler<'a> {
+    terrain: &'a Terrain,
+    key: (i32, i32),
+    tile: Option<&'a Tile>,
+}
+
+impl Sampler<'_> {
+    fn seek(&mut self, key: (i32, i32)) {
+        if key != self.key {
+            self.key = key;
+            self.tile = self.terrain.tiles.get(&key);
+        }
+    }
+
+    pub fn height(&mut self, ix: i32, iz: i32) -> f32 {
+        let (key, at) = split(ix, iz);
+        self.seek(key);
+        match self.tile {
+            Some(tile) => tile.heights[at],
+            None => self
+                .terrain
+                .generator
+                .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL)),
+        }
+    }
+
+    pub fn is_disturbed(&mut self, ix: i32, iz: i32) -> bool {
+        let (key, at) = split(ix, iz);
+        self.seek(key);
+        self.tile.is_some_and(|tile| tile.marks[at] != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untouched_land_is_the_same_every_time() {
+        let a = Terrain::new(7);
+        let b = Terrain::new(7);
+        assert_eq!(a.sample(120, -4000), b.sample(120, -4000));
+        assert_ne!(a.sample(120, -4000), Terrain::new(8).sample(120, -4000));
+    }
+
+    #[test]
+    fn an_edit_changes_one_sample_and_leaves_its_neighbours() {
+        let mut terrain = Terrain::new(7);
+        let beside = terrain.sample(-63, 10);
+        terrain.set_sample(-64, 10, 500.0);
+        assert_eq!(terrain.sample(-64, 10), 500.0);
+        assert_eq!(terrain.sample(-63, 10), beside);
+        assert!(terrain.is_disturbed(-64, 10));
+        assert!(!terrain.is_disturbed(-63, 10));
+        assert_eq!(terrain.stored_tiles(), 1);
+    }
+
+    #[test]
+    fn heights_between_samples_are_interpolated() {
+        let mut terrain = Terrain::new(7);
+        for (ix, iz, h) in [(0, 0, 10.0), (1, 0, 20.0), (0, 1, 10.0), (1, 1, 20.0)] {
+            terrain.set_sample(ix, iz, h);
+        }
+        assert!((terrain.height_at(1.0, 1.0) - 15.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_ray_from_above_lands_on_the_ground() {
+        let terrain = Terrain::new(7);
+        let ground = terrain.height_at(300.0, 300.0);
+        let origin = Vec3::new(300.0, ground + 800.0, 300.0);
+        let hit = terrain.raycast(origin, Vec3::NEG_Y, 5000.0).unwrap();
+        assert!((hit.y - ground).abs() < 0.05);
+        let slanted = terrain
+            .raycast(origin, Vec3::new(0.6, -0.5, 0.3), 20_000.0)
+            .unwrap();
+        let there = terrain.height_at(f64::from(slanted.x), f64::from(slanted.z));
+        assert!((slanted.y - there).abs() < 0.5);
+    }
+}

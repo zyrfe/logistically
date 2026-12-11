@@ -1,0 +1,17 @@
+[package]
+name = "ttudx"
+description = "The game: draws the simulation and takes the player's orders."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy.workspace = true
+ttudx_assets.workspace = true
+ttudx_core.workspace = true
+ttudx_land.workspace = true
+ttudx_rail.workspace = true
+
+[lints]
+workspace = true

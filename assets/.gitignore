@@ -1,0 +1,5 @@
+# Blender backup copies and interrupted exports
+*.blend1
+*.blend2
+*.tmp.glb
+*.ron.tmp
