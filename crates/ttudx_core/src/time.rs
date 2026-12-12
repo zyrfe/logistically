@@ -1,6 +1,7 @@
 //! Game time. One unit is one second of game time; every subsystem is told the time and
 //! decides for itself how finely to step.
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::ops::{Add, AddAssign, Sub};
 
 /// Seconds since midnight on 1 January of the scenario's first year.
@@ -84,6 +85,13 @@ impl Date {
     }
 }
 
+/// The day, as `3 Mar 1870`.
+impl fmt::Display for Date {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.day, self.month_name(), self.year)
+    }
+}
+
 /// Turns game time into dates. The year a scenario starts in is the scenario's choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Calendar {
@@ -108,9 +116,32 @@ impl Calendar {
         }
     }
 
+    /// Midnight on the first day of the month `time` falls in.
+    pub fn month_start(&self, time: GameTime) -> GameTime {
+        let date = self.date(time);
+        let midnight = GameTime(time.0 - time.0.rem_euclid(86_400));
+        midnight + Span::days(1 - i64::from(date.day))
+    }
+
+    /// Midnight on the first day of the month after the one `time` falls in.
+    pub fn next_month_start(&self, time: GameTime) -> GameTime {
+        let date = self.date(time);
+        self.month_start(time) + Span::days(days_in_month(date.year, date.month))
+    }
+
     /// Whole years since the scenario began, with the part-year as a fraction.
     pub fn years_elapsed(&self, time: GameTime) -> f64 {
         time.0 as f64 / (365.2425 * 86_400.0)
+    }
+}
+
+/// Days in a month of the Gregorian calendar; `month` is 1 to 12.
+pub fn days_in_month(year: i32, month: u32) -> i64 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 31,
     }
 }
 
@@ -158,6 +189,23 @@ mod tests {
         let calendar = Calendar::new(1900);
         let date = calendar.date(GameTime(0) + Span::days(59));
         assert_eq!((date.month, date.day), (3, 1));
+    }
+
+    #[test]
+    fn months_start_and_end_on_the_first() {
+        let calendar = Calendar::new(1872);
+        let mid_feb = GameTime(0) + Span::days(40) + Span::hours(7);
+        assert_eq!(calendar.month_start(mid_feb), GameTime(0) + Span::days(31));
+        // 1872 was a leap year, so March begins 29 days after February does.
+        assert_eq!(calendar.next_month_start(mid_feb), GameTime(0) + Span::days(60));
+        assert_eq!(calendar.next_month_start(GameTime(0)), GameTime(0) + Span::days(31));
+        assert_eq!(days_in_month(1900, 2), 28);
+    }
+
+    #[test]
+    fn a_date_prints_day_month_and_year() {
+        let calendar = Calendar::new(1870);
+        assert_eq!(calendar.date(GameTime(0) + Span::days(61)).to_string(), "3 Mar 1870");
     }
 
     #[test]

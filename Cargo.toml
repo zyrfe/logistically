@@ -8,6 +8,7 @@ members = [
     "crates/ttudx_handling",
     "crates/ttudx_economy",
     "crates/ttudx_towns",
+    "crates/ttudx_sim",
     "crates/ttudx_assets",
     "crates/ttudx",
 ]
@@ -33,6 +34,7 @@ ttudx_industry = { path = "crates/ttudx_industry" }
 ttudx_handling = { path = "crates/ttudx_handling" }
 ttudx_economy = { path = "crates/ttudx_economy" }
 ttudx_towns = { path = "crates/ttudx_towns" }
+ttudx_sim = { path = "crates/ttudx_sim" }
 ttudx_assets = { path = "crates/ttudx_assets" }
 
 [workspace.lints.clippy]

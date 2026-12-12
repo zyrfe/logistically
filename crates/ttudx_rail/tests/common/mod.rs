@@ -90,6 +90,17 @@ pub struct Line {
 /// Builds a line whose first and last sections are terminal stubs, with locations at
 /// both ends. Loops get signals at both ends of each track, of the given kind.
 pub fn line(rw: &mut Railway, sections: &[Section], kind: SignalKind) -> Line {
+    build_line(rw, sections, Some(kind))
+}
+
+/// The same line with no signals but those the railway places itself at junctions.
+pub fn auto_line(rw: &mut Railway, sections: &[Section]) -> Line {
+    let line = build_line(rw, sections, None);
+    rw.signal_junctions();
+    line
+}
+
+fn build_line(rw: &mut Railway, sections: &[Section], kind: Option<SignalKind>) -> Line {
     let mut nodes = vec![rw.add_node()];
     let mut edges = Vec::new();
     let mut loop_tracks = Vec::new();
@@ -110,8 +121,10 @@ pub fn line(rw: &mut Railway, sections: &[Section], kind: SignalKind) -> Line {
                 let mut v = Vec::new();
                 for (t, len) in lengths.into_iter().enumerate() {
                     let e = rw.add_edge(spec((a, Side::B), (b, Side::A), len)).unwrap();
-                    rw.add_signal(Signal { edge: e, offset: len - 10.0, facing: Dir::Forward, kind }).unwrap();
-                    rw.add_signal(Signal { edge: e, offset: 10.0, facing: Dir::Backward, kind }).unwrap();
+                    if let Some(kind) = kind {
+                        rw.add_signal(Signal { edge: e, offset: len - 10.0, facing: Dir::Forward, kind }).unwrap();
+                        rw.add_signal(Signal { edge: e, offset: 10.0, facing: Dir::Backward, kind }).unwrap();
+                    }
                     let loc = rw
                         .add_location(Location { name: format!("loop{i}.{t}"), stretches: vec![(e, 20.0, len - 20.0)] })
                         .unwrap();
@@ -142,8 +155,10 @@ pub fn train_at(rw: &mut Railway, head: TrackPos, facing: Dir, wagons: usize) ->
     rw.form_train(cut).expect("cut forms a train")
 }
 
-/// Every train and cut extent, checked pairwise for overlap. Panics on overlap.
+/// Every train and cut extent, checked pairwise for overlap, and every train holding
+/// the track it stands on. Panics on overlap.
 pub fn assert_no_overlap(rw: &Railway) {
+    assert_trains_hold_their_track(rw);
     let mut extents: Vec<(String, Extent)> = Vec::new();
     for t in rw.trains() {
         extents.push((format!("{t:?}"), rw.train_extent(t).unwrap()));
@@ -162,6 +177,29 @@ pub fn assert_no_overlap(rw: &Railway) {
                 extents[i].1,
                 extents[j].1
             );
+        }
+    }
+}
+
+/// Every train holds all the track it stands on, so nothing else can be let onto it.
+pub fn assert_trains_hold_their_track(rw: &Railway) {
+    for t in rw.trains() {
+        let extent = rw.train_extent(t).unwrap();
+        for (edge, lo, hi) in extent.intervals(rw.network()) {
+            // Points four metres apart, kept just inside the piece.
+            let n = ((hi - lo) / 4.0).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let inset = (0.01f64).min((hi - lo) / 2.0);
+                let offset = (lo + (hi - lo) * k as f64 / n as f64).clamp(lo + inset, hi - inset);
+                let holder = rw.holder_at(TrackPos { edge, offset });
+                assert_eq!(
+                    holder,
+                    Some(t),
+                    "{t:?} at {:?} does not hold where it stands, {offset} m along {edge:?}\n{}",
+                    rw.now(),
+                    rw.describe_train(t)
+                );
+            }
         }
     }
 }

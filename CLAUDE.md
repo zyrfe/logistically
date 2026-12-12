@@ -6,10 +6,13 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
 ## Rules
 
 - Rules of the game live in the headless simulation crates (`ttudx_core`, `ttudx_land`,
-  `ttudx_rail`, `ttudx_industry`, `ttudx_handling`, `ttudx_economy`, `ttudx_towns`),
-  each with tests. Only `ttudx` and `ttudx_assets` may depend on Bevy.
-- Simulation crates depend on `ttudx_core`, not on each other, unless the crate table in
-  `docs/DESIGN.md` is changed first.
+  `ttudx_rail`, `ttudx_industry`, `ttudx_handling`, `ttudx_economy`, `ttudx_towns`, and
+  `ttudx_sim`, which joins them), each with tests. Only `ttudx` and `ttudx_assets` may
+  depend on Bevy.
+- Subsystem crates depend on `ttudx_core`, not on each other, unless the crate table in
+  `docs/DESIGN.md` is changed first. Only `ttudx_sim` depends on all of them.
+- The game crate draws a `ttudx_sim::Simulation` and passes it the player's orders. If
+  something should happen whether or not a window is open, it belongs in `ttudx_sim`.
 - Bevy is pinned to the version in the root `Cargo.toml`. Do not upgrade it in passing.
 - macOS is the first target. Avoid anything that would stop a Windows build where that
   is simple.
@@ -24,3 +27,12 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
 - `cargo test --workspace --exclude ttudx --exclude ttudx_assets` tests the simulation
   without building the engine.
 - `cargo run -- --shot shots/name.png` starts the game, saves a screenshot and quits.
+  A `--shot` run keeps its window hidden and does not take the keyboard; add `--show`
+  to watch it. Test runs should always be made this way.
+- `cargo run -- --do "key:T,point:0:0,click,point:600:80,click,days:12" --shot shots/x.png`
+  plays the game through its real inputs before the screenshot: the way to check a tool
+  or panel with nobody at the mouse. Steps are listed in `crates/ttudx/src/script.rs`
+  (`press:WORDS` presses a button by its label, `select:PLACE` picks a place,
+  `line-to:PLACE` and `finish` set a scene by building track at once); `--view`, `--at`
+  and `--speed` set the camera and clock, `--fps` logs the frame rate and
+  `--without woods,places,shadows` leaves parts out to find what is slow (see `main.rs`).

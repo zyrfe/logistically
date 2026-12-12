@@ -550,3 +550,15 @@ fn a_claimed_deposit_carries_its_claim_into_the_works() {
     assert_eq!(colliery.deposit().unwrap().claimed_by, Some(PartyId(7)));
     assert_eq!(colliery.mix(), vec![(w.recipe("mine_coking_coal"), 1.0)]);
 }
+
+#[test]
+fn one_early_logging_camp_keeps_the_first_sawmill_busy_without_a_glut() {
+    let w = World::new();
+    let logs = w.id("logs");
+    let (camp, mill) = (&w.data.works_by_key("logging_camp").unwrap().tiers[0], &w.data.works_by_key("sawmill").unwrap().tiers[0]);
+    let (fell, saw) = (w.data.recipe_by_key("fell_timber").unwrap(), w.data.recipe_by_key("saw_lumber").unwrap());
+    let cut = camp.capacity / fell.work * fell.output_amount(logs);
+    let sawn = mill.capacity / saw.work * saw.input_amount(logs);
+    assert!(sawn <= cut && sawn >= 0.9 * cut, "the camp cuts {cut:.0} m3 of logs a day; the mill saws {sawn:.0}");
+    assert!(mill.workers < camp.workers, "a mill keeps fewer hands than the camp that feeds it");
+}

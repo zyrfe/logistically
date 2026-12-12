@@ -1,0 +1,532 @@
+//! Every tunable number the simulation adds to its subsystems, in one place. The
+//! subsystems keep their own (land, rail, industry, handling, economy and towns each
+//! have a rules or tuning module); what is here is how they are wired together and how
+//! a new map is laid out. First guesses for about 1870; expect them to move.
+use serde::Deserialize;
+use ttudx_core::{Handling, HandlingSet, Money};
+use ttudx_handling::{EquipmentKind, StoreKind};
+use ttudx_rail::{HoldSpec, Traction, VehicleKind};
+
+/// What a commodity fetches in a town's market and what it costs to make, freight
+/// aside. Goods not listed are not traded by any business the map generates.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Price {
+    pub key: &'static str,
+    /// Dollars a unit at the market.
+    pub market: f64,
+    /// Dollars a unit to make, wages aside (they are in the business's monthly costs).
+    pub make: f64,
+    /// Dollars a unit is worth to a works that uses it.
+    pub worth_as_input: f64,
+}
+
+/// A kind of business the map can hold as a prospect: the works it would build and the
+/// recipe it would run.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ProspectKind {
+    /// Works kind key in the industry data.
+    pub works: &'static str,
+    /// The recipe it runs, which decides what it ships and receives.
+    pub recipe: &'static str,
+    /// Name given to the business, after the place.
+    pub suffix: &'static str,
+    /// Share of the capital its promoters put up themselves; below one it looks for a
+    /// railway to finance the rest.
+    pub promoters_share: f64,
+    /// The model the game draws its works with, by key in the asset manifest.
+    pub model: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rules {
+    // ---- The map -------------------------------------------------------------------
+    /// Households in the home town at the start.
+    pub home_households: f64,
+    /// Towns besides home.
+    pub other_towns: usize,
+    /// Households in each of them at the start, drawn from this range.
+    pub town_households: (f64, f64),
+    /// How far other towns lie from home, in metres.
+    pub town_distance: (f64, f64),
+    /// No two towns closer than this, in metres.
+    pub town_spacing: f64,
+    /// The first prospect lies along the line ahead of the starting track, this far
+    /// from home, in metres: the line the player is most likely to build first.
+    pub first_prospect_distance: (f64, f64),
+    /// And this far to the side of the straight line, either way.
+    pub first_prospect_aside: f64,
+    /// The village that works it lies this far from it.
+    pub village_distance: (f64, f64),
+    pub village_households: f64,
+    /// A second town lies off the other end of the starting track, this far from home.
+    pub second_town_distance: (f64, f64),
+    /// Remote deposits lie at least this far from any town, in metres.
+    pub remote_distance: f64,
+    /// And this far from home.
+    pub remote_from_home: (f64, f64),
+    /// Further prospects scattered over the land.
+    pub scattered_prospects: usize,
+    pub scattered_distance: (f64, f64),
+    /// What the generated prospects are: the first along the line, the processing works
+    /// at home, the remote works, then the scattered ones in turn.
+    pub first_prospect: ProspectKind,
+    pub home_prospect: ProspectKind,
+    pub remote_prospect: ProspectKind,
+    pub scattered_kinds: &'static [ProspectKind],
+    /// The processing works at home lies this far from the home station, in metres.
+    pub home_prospect_distance: (f64, f64),
+    /// Footprint of a works, metres along and across.
+    pub works_size: (f64, f64),
+    /// Jobs on the farms and in the trades around a town, per household it starts with,
+    /// paid the least anyone will take. They keep a town steady before the railway
+    /// comes, and hands leave them for better-paid work.
+    pub hinterland_jobs_per_household: f64,
+
+    // ---- Businesses ----------------------------------------------------------------
+    pub prices: &'static [Price],
+    /// A month's wages a worker of each class is offered.
+    pub wage_unskilled: f64,
+    pub wage_skilled: f64,
+    /// Share of a works' hands who are skilled.
+    pub skilled_share: f64,
+    /// Upkeep and overheads a month, as a share of what the works cost to build.
+    pub upkeep_share: f64,
+    /// Months of wages and upkeep a business raises as working capital on top of what
+    /// its works cost, so it can pay its hands before its first goods are sold.
+    pub working_capital_months: f64,
+    /// Share of the workers in towns within reach a prospect counts on hiring, when it
+    /// judges whether it could be staffed.
+    pub hireable_share: f64,
+    /// Days from a business being founded to its works starting up.
+    pub works_build_days: i64,
+    /// Average days in a month, for turning daily rates into monthly needs.
+    pub days_per_month: f64,
+
+    // ---- Terminals -----------------------------------------------------------------
+    /// A terminal is placed on open track no further than this from where it is asked
+    /// for, in metres.
+    pub terminal_snap: f64,
+    /// The stretch of track a terminal takes, and the least it can make do with.
+    pub terminal_length: f64,
+    pub terminal_min_length: f64,
+    /// Wagons that can stand at a terminal's loading spot at once.
+    pub terminal_positions: u16,
+    /// Station building, sidings and yard, in dollars, before stores and equipment.
+    pub terminal_cost: f64,
+    /// Sites within this distance of a terminal are served by it: a works' own store
+    /// is the terminal's, and a town's market buys and sells there.
+    pub serve_reach: f64,
+    /// Footprint of a store a terminal builds for one commodity, in square metres.
+    pub store_area: f64,
+    /// Passenger platforms are smaller.
+    pub platform_area: f64,
+    /// A works' goods go between its own store and its terminal by horse and cart; the
+    /// road is at least this long, in metres.
+    pub cart_road_min: f64,
+
+    // ---- The railway's own costs and staff ------------------------------------------
+    /// Crews (driver, fireman, brakemen) for each train, a month, in dollars.
+    pub crew_wages_per_train: f64,
+    /// Upkeep of each vehicle a month, in dollars, whether it runs or not: inspection,
+    /// paint, oiling.
+    pub upkeep_per_vehicle: f64,
+    /// Fuel and stores (coal or wood, water, oil, waste) for each kilometre a train
+    /// runs, in dollars.
+    pub fuel_per_train_km: f64,
+    /// Running repairs for each kilometre run: a locomotive's, and each other
+    /// vehicle's, in dollars.
+    pub repairs_per_locomotive_km: f64,
+    pub repairs_per_wagon_km: f64,
+    /// Upkeep of each kilometre of open track a month: section gangs, ties and ballast
+    /// replaced, in dollars.
+    pub track_upkeep_per_km: f64,
+    /// Men at the home depot, and more for each train.
+    pub depot_staff: u32,
+    pub depot_staff_per_train: u32,
+    pub railway_wage: f64,
+    /// Where bought vehicles are delivered: their head end stands this far along the
+    /// starting track, facing forward, with the rest behind it.
+    pub exchange_offset: f64,
+    /// Where signals each way divide the exchange siding from the rest of the starting
+    /// track, in metres from its first end, so wagons can be delivered while a train
+    /// stands at home.
+    pub exchange_signal: f64,
+
+    // ---- Towns, people and mail -----------------------------------------------------
+    /// Service a town's station gives it, 0 to 1, with goods trains calling, and more
+    /// with passenger trains.
+    pub freight_service: f64,
+    pub passenger_service: f64,
+    /// Journeys a month each resident of a station town makes to other towns on the
+    /// same passenger service.
+    pub trips_per_person_month: f64,
+    /// Fare for one journey, whatever its length, in dollars.
+    pub fare: f64,
+    /// What a traveller and their baggage weigh, in tonnes, and the room they take in
+    /// cubic metres; and the room a tonne of mail takes.
+    pub passenger_tonnes: f64,
+    pub passenger_cubic_metres: f64,
+    pub mail_cubic_metres_per_tonne: f64,
+    /// Tonnes of mail a month each resident of a station town sends.
+    pub mail_per_person_month: f64,
+    /// The post office pays this much a month for a mail contract between two towns,
+    /// for at least this many tonnes carried.
+    pub mail_subsidy: f64,
+    pub mail_minimum: f64,
+    pub mail_months: u32,
+    /// Share of migration demand a month that makes its own way by road, where no
+    /// passenger train serves it, and the furthest anyone goes that way, in metres.
+    pub road_share: f64,
+    pub road_reach: f64,
+    /// Average speed of a passenger train door to door, metres a second, and the
+    /// minutes lost at each end, for working out commutes.
+    pub commute_speed: f64,
+    pub commute_overhead: f64,
+
+    // ---- Company towns --------------------------------------------------------------
+    /// Rent a month for a company house, in dollars.
+    pub company_rent: f64,
+
+    // ---- Capital, credit and failure ---------------------------------------------------
+    /// What the company's shareholders have paid in at the start, in dollars.
+    pub starting_capital: f64,
+    /// The bank lends on mortgage of the line: up to this share of what the company
+    /// has spent on track, terminals, rolling stock and housing, less what it already
+    /// owes the bank.
+    pub loan_to_value: f64,
+    /// Once this many months have passed from the start, the bank also lends on what
+    /// the line earns: all the company owes the bank may be no more than this many
+    /// times its operating profit (before interest) over the last twelve months.
+    pub loan_grace_months: u32,
+    pub loan_earnings_multiple: f64,
+    /// Yearly interest on a bank loan, and the months over which it is repaid in
+    /// equal instalments.
+    pub loan_rate: f64,
+    pub loan_months: u32,
+    /// The smallest loan the bank will write, in dollars.
+    pub smallest_loan: f64,
+    /// Month ends a company may close overdrawn in a row before its creditors put it
+    /// into receivership.
+    pub months_overdrawn_to_receivership: u32,
+
+    // ---- Aid from towns ---------------------------------------------------------------
+    /// What a town and its county give outright for a line that reaches them in time,
+    /// in dollars: a fixed part and so much for each household.
+    pub aid_gift_base: f64,
+    pub aid_gift_per_household: f64,
+    /// Towns of at least this many households also subscribe for the company's bonds:
+    /// so much face value for each household, at this coupon, for this many years.
+    pub aid_bonds_from_households: f64,
+    pub aid_bonds_per_household: f64,
+    pub aid_bond_coupon: f64,
+    pub aid_bond_years: u32,
+    /// The townsite proprietors deed this share of their unsold lots to the railway that
+    /// brings the depot, but no more than this many.
+    pub aid_lot_share: f64,
+    pub aid_lots_most: u32,
+    /// Months from the start a town gives the railway to arrive: a base, and more for
+    /// each kilometre it lies from home.
+    pub aid_deadline_months: f64,
+    pub aid_deadline_months_per_km: f64,
+
+    // ---- Land ---------------------------------------------------------------------------
+    /// A lot the company sells at once goes at auction to local bidders, with the
+    /// reserve at this share of its assessed value.
+    pub land_sale_reserve: f64,
+
+    // ---- Rolling stock ---------------------------------------------------------------
+    pub stock: Vec<StockKind>,
+    /// The train the company starts with, head first.
+    pub first_train: &'static [&'static str],
+}
+
+/// The prices the generated businesses trade at.
+pub const PRICES: &[Price] = &[
+    // Worth to a sawmill was $6.50: more than the mill could pay once its lumber had
+    // paid for sawing and freight, so a mill fed at the offered rates lost money.
+    Price { key: "logs", market: 4.0, make: 0.8, worth_as_input: 5.5 },
+    Price { key: "lumber", market: 16.0, make: 2.0, worth_as_input: 20.0 },
+    Price { key: "sleepers", market: 0.6, make: 0.15, worth_as_input: 0.9 },
+    Price { key: "pit_props", market: 5.0, make: 1.0, worth_as_input: 8.0 },
+    Price { key: "limestone", market: 2.5, make: 0.5, worth_as_input: 4.0 },
+    Price { key: "steam_coal", market: 3.5, make: 0.9, worth_as_input: 5.0 },
+    Price { key: "iron_ore", market: 4.0, make: 1.2, worth_as_input: 6.0 },
+];
+
+pub const LOGGING: ProspectKind = ProspectKind {
+    works: "logging_camp",
+    recipe: "fell_timber",
+    suffix: "Timber Company",
+    promoters_share: 1.0,
+    model: "works_shed",
+};
+pub const SAWMILL: ProspectKind = ProspectKind {
+    works: "sawmill",
+    recipe: "saw_lumber",
+    suffix: "Sawmill",
+    promoters_share: 0.5,
+    model: "sawmill",
+};
+pub const QUARRY: ProspectKind = ProspectKind {
+    works: "quarry",
+    recipe: "quarry_limestone",
+    suffix: "Quarry",
+    promoters_share: 1.0,
+    model: "works_hall",
+};
+const SCATTERED: &[ProspectKind] = &[LOGGING, QUARRY];
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            home_households: 220.0,
+            other_towns: 4,
+            town_households: (40.0, 140.0),
+            town_distance: (9_000.0, 20_000.0),
+            town_spacing: 5_000.0,
+            first_prospect_distance: (5_000.0, 7_500.0),
+            first_prospect_aside: 250.0,
+            village_distance: (1_200.0, 2_000.0),
+            village_households: 45.0,
+            second_town_distance: (4_500.0, 7_000.0),
+            remote_distance: 6_000.0,
+            remote_from_home: (8_000.0, 14_000.0),
+            scattered_prospects: 3,
+            scattered_distance: (9_000.0, 22_000.0),
+            first_prospect: LOGGING,
+            home_prospect: SAWMILL,
+            remote_prospect: QUARRY,
+            scattered_kinds: SCATTERED,
+            home_prospect_distance: (400.0, 700.0),
+            works_size: (120.0, 80.0),
+            hinterland_jobs_per_household: 0.95,
+
+            prices: PRICES,
+            wage_unskilled: 30.0,
+            wage_skilled: 50.0,
+            skilled_share: 0.15,
+            upkeep_share: 0.005,
+            // Was none: a sawmill opened with its till empty, fell into debt before its
+            // first lumber was sold and failed, though it paid its way once working.
+            working_capital_months: 2.0,
+            hireable_share: 0.75,
+            works_build_days: 20,
+            days_per_month: 30.44,
+
+            terminal_snap: 150.0,
+            terminal_length: 160.0,
+            terminal_min_length: 80.0,
+            terminal_positions: 24,
+            terminal_cost: 2_500.0,
+            serve_reach: 1_500.0,
+            store_area: 1_200.0,
+            platform_area: 300.0,
+            cart_road_min: 50.0,
+
+            // An 1870 engineer earned about $3 a day, a fireman and a brakeman under $2,
+            // a conductor nearly $3: about $240 a month for a train's crew. Was $120.
+            crew_wages_per_train: 250.0,
+            // Was $5 with no other charge for wear; most wear is now by the kilometre.
+            upkeep_per_vehicle: 3.0,
+            // American roads of about 1870 spent 15 to 20 cents a train-mile on fuel
+            // (about 10 to 12 cents a train-kilometre).
+            fuel_per_train_km: 0.12,
+            // Repairs of engines ran near 10 cents a train-mile and of cars a cent or
+            // two a car-mile.
+            repairs_per_locomotive_km: 0.06,
+            repairs_per_wagon_km: 0.008,
+            // Maintenance of way on light lines ran $600 to $900 a mile a year, about
+            // $30 to $45 a kilometre a month.
+            track_upkeep_per_km: 35.0,
+            // Shop, engine house and office men. Were 12 and 6 a train when nothing else
+            // stood for the section gangs; track upkeep is now charged by the kilometre.
+            depot_staff: 6,
+            depot_staff_per_train: 3,
+            railway_wage: 35.0,
+            exchange_offset: 110.0,
+            exchange_signal: 140.0,
+
+            freight_service: 0.3,
+            passenger_service: 0.5,
+            trips_per_person_month: 0.4,
+            fare: 0.6,
+            passenger_tonnes: 0.08,
+            passenger_cubic_metres: 1.5,
+            mail_cubic_metres_per_tonne: 3.0,
+            mail_per_person_month: 0.002,
+            mail_subsidy: 150.0,
+            mail_minimum: 0.5,
+            mail_months: 48,
+            road_share: 0.3,
+            road_reach: 40_000.0,
+            commute_speed: 8.0,
+            commute_overhead: 15.0,
+
+            company_rent: 4.0,
+
+            // The land crate starts every company with $500,000, enough to build three
+            // lines with no help from anyone. Paid-in stock of a new western line of the
+            // 1870s was often a fifth to a third of its cost, the rest coming from bonds
+            // and local aid: this is enough for one good line and the start of a second.
+            starting_capital: 250_000.0,
+            // First-mortgage railroad bonds of the day carried 7% and sold below par;
+            // western bank money cost 8 to 10%. Lent on half the cost of the property.
+            loan_to_value: 0.5,
+            // Lenders financed a line while it was building on its promise; after that
+            // they looked at its net earnings.
+            loan_grace_months: 18,
+            loan_earnings_multiple: 6.0,
+            loan_rate: 0.08,
+            loan_months: 120,
+            smallest_loan: 1_000.0,
+            months_overdrawn_to_receivership: 3,
+
+            // Midwestern towns and counties voted aid of a few thousand to some tens of
+            // thousands of dollars a line, often $5,000 to $7,000 a mile of road built
+            // to them, as bonuses, bond subscriptions or stock. These are scaled to the
+            // small towns here.
+            aid_gift_base: 4_000.0,
+            aid_gift_per_household: 120.0,
+            aid_bonds_from_households: 80.0,
+            aid_bonds_per_household: 150.0,
+            aid_bond_coupon: 0.05,
+            aid_bond_years: 20,
+            // Townsite proprietors commonly gave the railway half the lots of a new town
+            // for siting the depot there.
+            aid_lot_share: 0.5,
+            aid_lots_most: 60,
+            aid_deadline_months: 12.0,
+            aid_deadline_months_per_km: 1.0,
+
+            land_sale_reserve: 0.9,
+
+            stock: rolling_stock(),
+            first_train: &["loco_4_4_0", "tender_4_4_0", "flatcar", "flatcar", "boxcar"],
+        }
+    }
+}
+
+impl Rules {
+    pub fn price(&self, key: &str) -> Option<&Price> {
+        self.prices.iter().find(|p| p.key == key)
+    }
+
+    /// The store a terminal builds for a handling class.
+    pub fn store_for(&self, handling: Handling) -> Option<StoreKind> {
+        Some(match handling {
+            Handling::DryBulk => StoreKind::OpenPile,
+            Handling::LiquidBulk => StoreKind::Tank,
+            Handling::BreakBulk => StoreKind::Shed,
+            Handling::HeavyLong => StoreKind::Yard,
+            Handling::Livestock => StoreKind::StockPens,
+            Handling::Perishable => StoreKind::IceHouse,
+            Handling::Passenger => StoreKind::Platform,
+            Handling::Container => return None,
+        })
+    }
+
+    /// The equipment a terminal installs to work a handling class, and how many.
+    pub fn equipment_for(&self, handling: Handling) -> Option<(EquipmentKind, usize)> {
+        Some(match handling {
+            Handling::DryBulk => (EquipmentKind::ShovelGang, 2),
+            Handling::LiquidBulk => (EquipmentKind::SteamPump, 1),
+            Handling::BreakBulk | Handling::Perishable => (EquipmentKind::PorterGang, 2),
+            Handling::HeavyLong => (EquipmentKind::SteamCrane, 1),
+            Handling::Livestock => (EquipmentKind::CattleRamp, 1),
+            Handling::Passenger => (EquipmentKind::PlatformEdge, 1),
+            Handling::Container => return None,
+        })
+    }
+
+    pub fn stock_kind(&self, key: &str) -> Option<&StockKind> {
+        self.stock.iter().find(|k| k.key == key)
+    }
+
+    pub fn wage(&self) -> [Money; 2] {
+        [Money::dollars(self.wage_unskilled), Money::dollars(self.wage_skilled)]
+    }
+}
+
+/// One kind of rolling stock, as written in `data/rolling_stock.ron`.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+pub struct StockKind {
+    pub key: String,
+    pub name: String,
+    /// First year it can be bought.
+    pub year: i32,
+    /// Dollars, delivered.
+    pub price: f64,
+    pub length: f64,
+    pub tare_tonnes: f64,
+    /// Metres a second.
+    pub max_speed: f64,
+    #[serde(default)]
+    pub power_kw: f64,
+    #[serde(default)]
+    pub tractive_effort_kn: f64,
+    #[serde(default)]
+    pub accepts: Vec<Handling>,
+    #[serde(default)]
+    pub max_tonnes: f64,
+    #[serde(default)]
+    pub max_cubic_metres: f64,
+}
+
+impl StockKind {
+    pub fn is_locomotive(&self) -> bool {
+        self.power_kw > 0.0
+    }
+
+    /// The kind as the rail simulation sees it.
+    pub fn vehicle_kind(&self) -> VehicleKind {
+        VehicleKind {
+            key: self.key.clone(),
+            name: self.name.clone(),
+            length: self.length,
+            tare_tonnes: self.tare_tonnes,
+            max_speed: self.max_speed,
+            traction: self.is_locomotive().then_some(Traction {
+                power_kw: self.power_kw,
+                max_tractive_effort_kn: self.tractive_effort_kn,
+            }),
+            hold: (!self.accepts.is_empty()).then(|| HoldSpec {
+                accepts: HandlingSet::of(&self.accepts),
+                max_tonnes: self.max_tonnes,
+                max_cubic_metres: self.max_cubic_metres,
+            }),
+        }
+    }
+}
+
+/// The rolling stock data shipped with the game.
+pub fn rolling_stock() -> Vec<StockKind> {
+    ron::from_str(include_str!("../data/rolling_stock.ron"))
+        .expect("the rolling stock data shipped with the game parses")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rolling_stock_data_reads_and_every_kind_is_valid() {
+        let rules = Rules::default();
+        assert!(rules.stock.len() >= 6);
+        for key in rules.first_train {
+            assert!(rules.stock_kind(key).is_some(), "{key}");
+        }
+        let loco = rules.stock_kind("loco_4_4_0").unwrap();
+        assert!(loco.vehicle_kind().traction.is_some());
+        let coach = rules.stock_kind("coach").unwrap().vehicle_kind();
+        assert!(coach.hold.unwrap().accepts.contains(Handling::Passenger));
+    }
+
+    #[test]
+    fn every_generated_trade_has_a_price() {
+        let rules = Rules::default();
+        for key in ["logs", "lumber", "limestone"] {
+            let price = rules.price(key).unwrap();
+            assert!(price.market > price.make, "{key}");
+        }
+    }
+}

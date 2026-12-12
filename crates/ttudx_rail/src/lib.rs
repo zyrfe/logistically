@@ -9,8 +9,12 @@
 //! - [`physics`]: tractive effort, resistance and braking.
 //! - [`railway`]: the [`Railway`] itself: its public API, orders, events and queries.
 //! - `interlock`: reservation of track units, blocks and signal aspects; the safety core.
+//! - `dispatch`: who waits where on single track, so trains do not wedge each other.
 //! - `movement`: the event-driven stepping of trains through time.
+//! - `split`: splitting an edge in two, and putting signals in, under running trains.
+//! - [`signalling`]: the signals the railway places itself at junctions.
 //! - [`rules`]: every tunable number.
+mod dispatch;
 pub mod extent;
 mod interlock;
 mod movement;
@@ -19,6 +23,8 @@ pub mod physics;
 pub mod railway;
 pub mod route;
 pub mod rules;
+pub mod signalling;
+mod split;
 pub mod vehicle;
 
 pub use extent::{Extent, Piece};
@@ -32,5 +38,6 @@ pub use railway::{
 };
 pub use route::{Route, Step};
 pub use rules::Rules;
+pub use signalling::SignalState;
 pub use vehicle::{HoldSpec, KindId, Traction, Vehicle, VehicleKind, Whereabouts};
 

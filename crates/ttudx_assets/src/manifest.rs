@@ -152,6 +152,26 @@ mod tests {
     }
 
     #[test]
+    fn tileable_models_are_exactly_one_tile_long() {
+        // Platforms, docks, conveyors, trestle decks, walls and fences are laid end to end
+        // at their manifest length, so that length must be the tile pitch with nothing
+        // sticking out past the ends.
+        let manifest = Manifest::load(&assets().join(crate::MANIFEST_PATH)).unwrap();
+        for (key, pitch) in [
+            ("platform", 20.0),
+            ("loading_dock", 20.0),
+            ("conveyor_segment", 10.0),
+            ("trestle_deck", 10.0),
+            ("retaining_wall", 10.0),
+            ("fence_segment", 10.0),
+        ] {
+            if let Some(entry) = manifest.get(key) {
+                assert!((entry.size.length - pitch).abs() < 0.002, "{key}: {}", entry.size.length);
+            }
+        }
+    }
+
+    #[test]
     fn parses_a_minimal_entry() {
         let text = r#"(models: { "x": (file: "models/x.glb", class: Prop,
             size: (length: 1.0, width: 2.0, height: 3.0), vehicle: None) })"#;

@@ -11,7 +11,7 @@ use crate::extent::{Extent, Piece};
 use crate::interlock::{Blocks, UnitState};
 use crate::network::{
     Dir, DirEdge, EPS, EdgeId, EdgeSpec, Location, LocationId, Network, NetworkError, NodeId,
-    Signal, SignalId, TrackPos, UnitId,
+    SignalId, TrackPos, UnitId,
 };
 use crate::physics::Consist;
 use crate::route::{Router, Step};
@@ -92,7 +92,7 @@ pub enum Aspect {
     Danger,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Event {
     Arrived { train: TrainId, destination: Destination },
     /// Stopped short of track someone else holds. `signal` is the signal it stands at,
@@ -102,9 +102,16 @@ pub enum Event {
     NoRoute { train: TrainId, destination: Destination },
     Coupled { train: TrainId, cut: CutId, vehicles: usize },
     Uncoupled { train: TrainId, cut: CutId, vehicles: usize },
+    /// The dispatcher sent a train out of the way of others it was holding up, to `to`;
+    /// it carries on with its orders from there.
+    GivingWay { train: TrainId, to: TrackPos },
+    /// Trains stuck waiting for each other with nowhere any of them can go to let the
+    /// others by: the track layout (or the orders) make it impossible. `stretch` is the
+    /// track they stand on and want. Reported once, until one of them moves again.
+    Gridlock { trains: Vec<TrainId>, stretch: Vec<EdgeId> },
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Timed {
     pub time: GameTime,
     pub event: Event,
@@ -172,6 +179,9 @@ pub(crate) enum LegEnd {
     Arrive,
     Reverse,
     Couple(CutId),
+    /// Come to a stand, then look at the orders again: a moving train was given orders
+    /// it cannot take on the move.
+    Stop,
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +225,15 @@ pub(crate) struct Train {
     pub wait_until: f64,
     pub last_replan: f64,
     pub reported: bool,
+    /// Who it was last refused track by, while held.
+    pub blocked_by: Option<Holder>,
+    /// Somewhere the dispatcher sent it to get out of others' way, before it carries on
+    /// with its orders.
+    pub detour: Option<Destination>,
+    /// When the dispatcher last looked at a jam this train is in.
+    pub last_untangle: f64,
+    /// Whether a gridlock it is in has been reported, so it is reported once.
+    pub gridlock_reported: bool,
 }
 
 impl Train {
@@ -266,6 +285,11 @@ pub struct Railway {
     pub(crate) queue: BinaryHeap<Wake>,
     pub(crate) now: f64,
     pub(crate) events: Vec<Timed>,
+    /// The network revision junction signals were last placed for.
+    pub(crate) signalled_revision: Option<u64>,
+    /// What the dispatcher last worked out each train needs next, by train index, with
+    /// what it depended on.
+    pub(crate) needs: Vec<Option<crate::dispatch::CachedNeed>>,
 }
 
 impl Railway {
@@ -287,6 +311,8 @@ impl Railway {
             queue: BinaryHeap::new(),
             now: 0.0,
             events: Vec::new(),
+            signalled_revision: None,
+            needs: Vec::new(),
         })
     }
 
@@ -372,15 +398,6 @@ impl Railway {
         }
         self.net.remove_edge_unchecked(id)?;
         Ok(())
-    }
-
-    /// Refused while anything stands on the edge, since its segments change.
-    pub fn add_signal(&mut self, signal: Signal) -> Result<SignalId, RailError> {
-        let edge = self.net.edge(signal.edge).ok_or(NetworkError::NoSuchEdge)?;
-        if self.edge_is_held(edge.segs.iter().copied()) {
-            return Err(NetworkError::InUse.into());
-        }
-        Ok(self.net.add_signal_unchecked(signal)?)
     }
 
     pub fn remove_signal(&mut self, id: SignalId) -> Result<(), RailError> {
@@ -602,6 +619,10 @@ impl Railway {
             wait_until: 0.0,
             last_replan: f64::NEG_INFINITY,
             reported: false,
+            blocked_by: None,
+            detour: None,
+            last_untangle: f64::NEG_INFINITY,
+            gridlock_reported: false,
         }));
         self.refresh_consist(id);
         self.place(id, &extent, 0.0).expect("units were checked free");
@@ -632,6 +653,7 @@ impl Railway {
         train.order_idx = 0;
         train.repeat = repeat;
         train.needs_plan = true;
+        train.detour = None;
         self.schedule(id, now);
         Ok(())
     }

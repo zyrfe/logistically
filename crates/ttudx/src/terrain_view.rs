@@ -8,6 +8,7 @@ use crate::{camera::MainCamera, palette, sim::Sim};
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
+    light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -27,6 +28,8 @@ const SPLIT: f32 = 2.2;
 const KEEP: usize = 700;
 /// Milliseconds a frame may spend building and rebuilding patches.
 const BUDGET_MS: f32 = 5.0;
+/// New patches built in one frame once the game is running, each on its own thread.
+const AT_ONCE: usize = 6;
 /// Patches at this level or finer are rebuilt as soon as the ground changes; coarser
 /// ones wait, since a cutting is invisible from that far away.
 const PROMPT_LEVEL: u8 = 3;
@@ -145,6 +148,7 @@ fn setup(
             ..default()
         })),
         Transform::from_xyz(0.0, ttudx_core::SEA_LEVEL, 0.0),
+        NotShadowCaster,
     ));
 }
 
@@ -214,14 +218,14 @@ fn update(
     let spent = || started.elapsed().as_secs_f32() * 1000.0;
 
     // Ground that was dug or filled since last frame.
-    for change in sim.world.terrain.take_changes() {
+    for change in sim.land.terrain.take_changes() {
         for (key, patch) in view.patches.iter_mut() {
             if patch.stale.is_none() && key.rect().overlaps(&change) {
                 patch.stale = Some(now);
             }
         }
     }
-    let terrain = &sim.world.terrain;
+    let terrain = &sim.land.terrain;
     let eye = camera.translation;
 
     // The first frame builds everything it needs before showing anything; after that,
@@ -238,11 +242,12 @@ fn update(
             break;
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, key) in want {
-            if view.patches.contains_key(&key) {
-                continue;
-            }
-            let (mesh, bounds) = build(terrain, key);
+        let mut keys: Vec<Key> = want.into_iter().map(|(_, key)| key).collect();
+        keys.retain(|key| !view.patches.contains_key(key));
+        if !first {
+            keys.truncate(AT_ONCE);
+        }
+        for (key, (mesh, bounds)) in keys.iter().zip(build_many(terrain, &keys)) {
             let entity = commands
                 .spawn((
                     Mesh3d(meshes.add(mesh)),
@@ -250,19 +255,19 @@ fn update(
                     Transform::from_translation(key.origin()),
                     bounds,
                     Visibility::Hidden,
+                    // The ground takes shadows but casts none: its skirts and coarse
+                    // far patches would throw shadows that are not there.
+                    NotShadowCaster,
                 ))
                 .id();
             view.patches.insert(
-                key,
+                *key,
                 Patch {
                     entity,
                     seen: view.frame,
                     stale: None,
                 },
             );
-            if !first && spent() > BUDGET_MS {
-                break;
-            }
         }
         if !first {
             break;
@@ -343,9 +348,35 @@ fn update(
     }
 }
 
+/// Builds several patches at the same time, on as many threads as the machine has.
+fn build_many(terrain: &Terrain, keys: &[Key]) -> Vec<(Mesh, Aabb)> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let share = keys.len().div_ceil(threads).max(1);
+    let mut built: Vec<Option<(Mesh, Aabb)>> = keys.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for (keys, built) in keys.chunks(share).zip(built.chunks_mut(share)) {
+            scope.spawn(move || {
+                for (key, slot) in keys.iter().zip(built) {
+                    *slot = Some(build(terrain, *key));
+                }
+            });
+        }
+    });
+    built.into_iter().flatten().collect()
+}
+
 fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// How thickly wooded the ground is at a point, 0 to 1: woods lie in broad patches, thin
+/// out with height and keep off steep ground. `steepness` is one less the upward part
+/// of the ground's normal. Trees are planted by the same rule the ground is coloured by.
+pub fn woods(x: f64, z: f64, height: f32, steepness: f32) -> f32 {
+    smoothstep(0.08, 0.3, noise::fbm(x / 2600.0, z / 2600.0, 3, 55))
+        * (1.0 - smoothstep(350.0, 600.0, height))
+        * (1.0 - smoothstep(0.05, 0.15, steepness))
 }
 
 /// What the ground looks like at a point: grass and woods low down, rock where it is
@@ -354,10 +385,7 @@ fn colour(x: f32, z: f32, height: f32, steepness: f32, disturbed: bool) -> [f32;
     let (wx, wz) = (f64::from(x), f64::from(z));
     let patch = noise::fbm(wx / 1300.0, wz / 1300.0, 3, 99) * 0.5 + 0.5;
     let mut c = palette::mix(palette::GRASS, palette::DRY_GRASS, patch);
-    let woods = smoothstep(0.08, 0.3, noise::fbm(wx / 2600.0, wz / 2600.0, 3, 55))
-        * (1.0 - smoothstep(350.0, 600.0, height))
-        * (1.0 - smoothstep(0.05, 0.15, steepness));
-    c = palette::mix(c, palette::WOODS, woods * 0.85);
+    c = palette::mix(c, palette::WOODS, woods(wx, wz, height, steepness) * 0.85);
     c = palette::mix(c, palette::ROCK, smoothstep(0.10, 0.28, steepness));
     let snow = smoothstep(650.0, 820.0, height + patch * 90.0) * (1.0 - smoothstep(0.3, 0.5, steepness));
     c = palette::mix(c, palette::SNOW, snow);

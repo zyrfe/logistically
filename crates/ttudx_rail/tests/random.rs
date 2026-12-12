@@ -1,9 +1,26 @@
-//! Seeded random runs: whatever the trains are told to do, no two trains or cuts ever
-//! stand on the same track, and no vehicle is lost.
+//! Seeded random runs: whatever the trains are told to do, and wherever the track is
+//! split under them, no two trains or cuts ever stand on the same track, and no vehicle
+//! is lost.
 mod common;
 use common::*;
 use ttudx_core::{GameTime, Rng, Span, TrainId};
 use ttudx_rail::*;
+
+/// Splits a random edge at a random point, as the land does when a branch is laid from
+/// part-way along it. Returns whether it split (a split on a signal is refused).
+fn random_split(rw: &mut Railway, rng: &mut Rng) -> bool {
+    let edges: Vec<(EdgeId, f64)> = rw.network().edges().map(|(id, e)| (id, e.length())).collect();
+    let (edge, length) = edges[rng.below(edges.len())];
+    if length < 2.0 {
+        return false;
+    }
+    let at = rng.range(0.5, length - 0.5);
+    match rw.split_edge(edge, at) {
+        Ok(_) => true,
+        Err(RailError::Network(NetworkError::AtSignal)) => false,
+        Err(e) => panic!("splitting {edge:?} at {at} of {length}: {e}"),
+    }
+}
 
 /// Returns how many arrivals there were, so the caller can check the runs did something.
 fn random_run(seed: u64) -> usize {
@@ -76,10 +93,16 @@ fn random_run(seed: u64) -> usize {
     let mut now = GameTime(0);
     let end = GameTime(0) + Span::hours(12);
     let mut arrived = 0;
+    let mut splits = 0;
     while now < end {
         now += Span::seconds(1 + rng.below(240) as i64);
         rw.advance(now);
         assert_no_overlap(&rw);
+        if rng.chance(0.15) && random_split(&mut rw, &mut rng) {
+            splits += 1;
+            assert_no_overlap(&rw);
+            assert_eq!(vehicle_count(&rw), vehicles, "seed {seed}, after a split");
+        }
         let evs: Vec<Timed> = rw.drain_events().collect();
         arrived += evs.iter().filter(|e| matches!(e.event, Event::Arrived { .. })).count();
         if std::env::var("RAIL_DEBUG").is_ok() {
@@ -95,6 +118,7 @@ fn random_run(seed: u64) -> usize {
         }
     }
     assert_eq!(vehicle_count(&rw), vehicles, "seed {seed}");
+    assert!(splits > 5, "seed {seed}: only {splits} splits");
     arrived
 }
 
@@ -109,16 +133,17 @@ fn randomised_runs_never_put_two_trains_on_the_same_track() {
         arrivals.push(random_run(seed));
     }
     // Random orders with wagons left on loop tracks often gridlock for real (each train
-    // sent to where another stands, every loop track taken): that is a dispatching
-    // failure, not a safety one, and this test is about safety. It must still have
-    // exercised plenty of movement.
+    // sent to where another stands, every loop track taken, a loop track blocked by
+    // wagons): no dispatcher can untangle those, and the railway reports them. This
+    // test is about safety. It must still have exercised plenty of movement.
     eprintln!("arrivals per run: {arrivals:?}");
     assert!(only.is_some() || arrivals.iter().sum::<usize>() > 500, "{arrivals:?}");
 }
 
 /// Two trains shuttling end to end over a randomly shaped line with passing loops,
-/// starting from random places: the case the signalling must keep moving. (Three or
-/// more trains chasing one-train terminals can gridlock; see the crate notes.)
+/// starting from random places, with the track split under them now and then: the case
+/// the signalling must keep moving. Signals are placed by hand here; see below for the
+/// same with the railway's own junction signals and more trains.
 #[test]
 fn seeded_shuttles_through_passing_loops_never_gridlock() {
     for seed in 0..24 {
@@ -174,6 +199,11 @@ fn seeded_shuttles_through_passing_loops_never_gridlock() {
             now += Span::seconds(1 + rng.below(120) as i64);
             rw.advance(now);
             assert_no_overlap(&rw);
+            // Splitting track must not change how the trains get on.
+            if rng.chance(0.02) {
+                random_split(&mut rw, &mut rng);
+                assert_no_overlap(&rw);
+            }
             events.extend(rw.drain_events());
         }
         for &t in &trains {
@@ -187,5 +217,91 @@ fn seeded_shuttles_through_passing_loops_never_gridlock() {
             }
             assert!(n >= 8, "seed {seed}: {t:?} made only {n} trips");
         }
+    }
+}
+
+/// Two to four trains shuttling end to end over randomly shaped lines, signalled only by
+/// the railway itself at its junctions, with the track split under them now and then.
+/// With at least one loop fewer than there are trains, the dispatcher must keep every
+/// one of them moving: no gridlock, and nobody left waiting while the others run. (Five
+/// trains on such lines still gridlock now and then; see the notes in `dispatch.rs`.)
+#[test]
+fn seeded_shuttles_on_junction_signals_all_keep_moving() {
+    let only = std::env::var("RAIL_SEED").ok().and_then(|s| s.parse().ok());
+    for seed in 0..40 {
+        if only.is_some_and(|o: u64| o != seed) {
+            continue;
+        }
+        let mut rng = Rng::new(5000 + seed);
+        let mut rw = railway();
+        let count = 2 + rng.below(3);
+        let mut sections = vec![Section::Single(1200.0)];
+        for _ in 0..count - 1 + rng.below(2) {
+            sections.push(Section::Single(rng.range(500.0, 4000.0)));
+            sections.push(if rng.chance(0.7) {
+                Section::Loop(rng.range(300.0, 900.0), rng.range(300.0, 900.0))
+            } else {
+                Section::Loop3(rng.range(300.0, 900.0), rng.range(300.0, 900.0), rng.range(300.0, 900.0))
+            });
+        }
+        sections.push(Section::Single(rng.range(500.0, 4000.0)));
+        sections.push(Section::Single(1200.0));
+        let line = auto_line(&mut rw, &sections);
+        let last = *line.sections.last().unwrap().first().unwrap();
+        let mut spots = vec![
+            (TrackPos { edge: line.sections[0][0], offset: 400.0 }, Dir::Forward),
+            (TrackPos { edge: last, offset: 800.0 }, Dir::Backward),
+        ];
+        for (s, t, _) in &line.loop_tracks {
+            let dir = if rng.chance(0.5) { Dir::Forward } else { Dir::Backward };
+            let e = line.sections[*s][*t];
+            let len = rw.network().edge(e).unwrap().length();
+            let off = if dir == Dir::Forward { len - 20.0 } else { 20.0 };
+            spots.push((TrackPos { edge: e, offset: off }, dir));
+        }
+        let mut trains = Vec::new();
+        while trains.len() < count {
+            let (pos, dir) = spots.swap_remove(rng.below(spots.len()));
+            let mut kinds = vec![LOCO];
+            kinds.extend(std::iter::repeat_n(WAGON, 1 + rng.below(8)));
+            let Ok(cut) = rw.deliver(&kinds, pos, dir) else {
+                continue;
+            };
+            let t = rw.form_train(cut).unwrap();
+            let (a, b) = if dir == Dir::Forward { (line.east, line.west) } else { (line.west, line.east) };
+            let wait = |rng: &mut Rng| Order::Wait(Span::seconds(60 + rng.below(600) as i64));
+            let orders = vec![
+                Order::GoTo(Destination::Location(a)),
+                wait(&mut rng),
+                Order::GoTo(Destination::Location(b)),
+                wait(&mut rng),
+            ];
+            rw.set_orders(t, orders, true).unwrap();
+            trains.push(t);
+        }
+        let mut events = Vec::new();
+        let mut now = GameTime(0);
+        while now < GameTime(0) + Span::days(1) {
+            now += Span::seconds(1 + rng.below(120) as i64);
+            rw.advance(now);
+            assert_no_overlap(&rw);
+            if rng.chance(0.02) {
+                random_split(&mut rw, &mut rng);
+                rw.signal_junctions();
+                assert_no_overlap(&rw);
+            }
+            events.extend(rw.drain_events());
+        }
+        let trips: Vec<usize> = trains.iter().map(|&t| arrivals(&events, t).len()).collect();
+        let gridlocks = events.iter().filter(|e| matches!(e.event, Event::Gridlock { .. })).count();
+        if trips.iter().any(|&n| n < 6) || gridlocks > 0 || only.is_some() {
+            for &u in &trains {
+                eprintln!("{u:?} {:?}\n  {}", rw.train_extent(u), rw.describe_train(u));
+            }
+            let tail: Vec<_> = events.iter().rev().take(12).collect();
+            eprintln!("{sections:?}\n{tail:?}");
+        }
+        assert_eq!(gridlocks, 0, "seed {seed}: trips {trips:?}");
+        assert!(trips.iter().all(|&n| n >= 6), "seed {seed}: trips {trips:?}");
     }
 }

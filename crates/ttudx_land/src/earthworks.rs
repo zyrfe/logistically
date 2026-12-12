@@ -5,11 +5,22 @@
 //!
 //! The work is done for a window of the alignment at a time, so that a railhead can
 //! advance: the part built so far ends in a working face with the same slopes.
+//!
+//! Where new track runs close to track already built (at a junction, or alongside it),
+//! the formation of the existing track is left as it is: new work neither digs into it
+//! nor tips over it.
+//!
+//! Under a trestle and above a tunnel the ground is left alone too. An embankment that
+//! hands over to a trestle ends in a slope like the end of a bank in open ground, running
+//! out under the first bents; a cutting that hands over to a tunnel ends in a face where
+//! the portal stands. Nothing is ever tipped into water.
 use crate::{
     alignment::{Beyond, Segment},
+    structure::{Structure, StructureKind},
     terrain::{CELL, SampleRect, Terrain},
 };
 use glam::DVec2;
+use ttudx_core::SEA_LEVEL;
 
 /// The cross-section the ground is cut and filled to.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,6 +33,9 @@ pub struct Formation {
     pub fill_run: f32,
     /// The furthest from the centreline that any ground is touched.
     pub max_reach: f32,
+    /// Where a bank hands over to a trestle, its end slope runs out under the trestle no
+    /// further than this many metres along the line; a timber bulkhead holds it there.
+    pub abutment_run: f32,
 }
 
 /// Solid cubic metres dug out and filled in.
@@ -59,24 +73,122 @@ pub struct Caps {
     pub end: bool,
 }
 
+/// Track already on the ground, whose formation new work must leave alone.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Existing {
+    pub segment: Segment,
+    /// The stretch of it that is built, as distances along it.
+    pub built: (f64, f64),
+    /// A box round the built stretch, in plan, for a quick test before the exact one.
+    min: DVec2,
+    max: DVec2,
+}
+
+impl Existing {
+    pub fn new(segment: Segment, built: (f64, f64), formation: &Formation) -> Self {
+        let (mut min, mut max) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
+        for s in segment.stations(built.0, built.1, 20.0) {
+            let p = segment.point(s);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let margin = DVec2::splat(f64::from(formation.half_width) + 1.0);
+        Self { segment, built, min: min - margin, max: max + margin }
+    }
+
+    /// Whether a point lies on this track's level formation: within the half width of
+    /// the centreline, alongside the built stretch rather than beyond its ends.
+    pub fn holds(&self, p: DVec2, half_width: f32) -> bool {
+        if p.x < self.min.x || p.y < self.min.y || p.x > self.max.x || p.y > self.max.y {
+            return false;
+        }
+        let (s, beyond) = self.segment.project(p);
+        beyond == Beyond::Within
+            && s >= self.built.0 - 1e-6
+            && s <= self.built.1 + 1e-6
+            && (p - self.segment.point(s)).length() <= f64::from(half_width)
+    }
+
+    /// A box round the built stretch and its formation, in plan: lowest and highest
+    /// corners.
+    pub fn bounds(&self) -> (DVec2, DVec2) {
+        (self.min, self.max)
+    }
+
+    /// Whether its box overlaps the box from `low` to `high`.
+    fn near(&self, low: DVec2, high: DVec2) -> bool {
+        self.min.x <= high.x && self.max.x >= low.x && self.min.y <= high.y && self.max.y >= low.y
+    }
+}
+
 /// How far the ground at the centreline stands above (positive) or below (negative) the
-/// formation, sampled along a stretch.
-fn depths(terrain: &Terrain, segment: &Segment, from: f64, to: f64) -> (f32, f32) {
+/// formation, sampled along a stretch, leaving out what lies on a bridge or in a tunnel
+/// but taking in the ends of those that the stretch reaches.
+fn depths(terrain: &Terrain, segment: &Segment, from: f64, to: f64, structures: &[Structure]) -> (f32, f32) {
     let steps = ((to - from) / 4.0).ceil().max(1.0) as usize;
     let (mut cut, mut fill) = (0.0f32, 0.0f32);
-    for i in 0..=steps {
-        let s = from + (to - from) * i as f64 / steps as f64;
+    let mut look = |s: f64| {
         let p = segment.point(s);
         let over = terrain.height_at(p.x, p.y) - segment.height_at(s);
         cut = cut.max(over);
         fill = fill.max(-over);
+    };
+    for i in 0..=steps {
+        let s = from + (to - from) * i as f64 / steps as f64;
+        if !structures.iter().any(|st| st.covers(s, segment.length)) {
+            look(s);
+        }
+    }
+    for st in structures.iter().filter(|st| st.overlap(from, to) > 0.0) {
+        look(st.from);
+        look(st.to);
     }
     (cut, fill)
 }
 
+/// Where a sample whose nearest point on the alignment is `s` stands relative to the
+/// structures on it: graded as usual, left alone, or within the end slope of an
+/// embankment that runs out under a trestle from the formation at the given distance
+/// along.
+enum Under {
+    Ground,
+    Alone,
+    Spill(f64),
+}
+
+fn under(structures: &[Structure], s: f64, length: f64, formation: &Formation) -> Under {
+    const EPS: f64 = 1e-6;
+    let Some(st) = structures.iter().find(|st| st.covers(s, length)) else {
+        return Under::Ground;
+    };
+    if st.kind == StructureKind::Tunnel {
+        return Under::Alone;
+    }
+    // An end of a trestle hands over to an embankment unless it is the end of the
+    // segment or another structure carries straight on.
+    let ground_at = |b: f64| {
+        b > EPS
+            && b < length - EPS
+            && !structures
+                .iter()
+                .any(|o| !std::ptr::eq(o, st) && ((o.to - b).abs() < EPS || (o.from - b).abs() < EPS))
+    };
+    let ends = [st.from, st.to];
+    let nearest = ends
+        .into_iter()
+        .filter(|&b| ground_at(b))
+        .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()));
+    match nearest {
+        Some(b) if (s - b).abs() <= f64::from(formation.abutment_run) => Under::Spill(b),
+        _ => Under::Alone,
+    }
+}
+
 /// Visits every ground sample whose nearest built point of the alignment lies in
-/// `window`, giving its indices, the formation height there, and its distance from the
-/// centreline.
+/// `window`, giving its indices, the formation height there, its distance from the
+/// centreline, and whether it may only be filled (under the end of a trestle). Samples
+/// on the formation of `keep`, under a trestle or above a tunnel are passed over.
+#[allow(clippy::too_many_arguments)]
 fn sweep(
     terrain: &Terrain,
     segment: &Segment,
@@ -85,9 +197,11 @@ fn sweep(
     window: (f64, f64),
     caps: Caps,
     stride: i32,
-    mut visit: impl FnMut(i32, i32, f32, f32),
+    keep: &[Existing],
+    structures: &[Structure],
+    mut visit: impl FnMut(i32, i32, f32, f32, bool),
 ) -> SampleRect {
-    let (cut, fill) = depths(terrain, segment, window.0, window.1);
+    let (cut, fill) = depths(terrain, segment, window.0, window.1, structures);
     // Enough room for the slopes to run out, with slack for ground that rises to the side.
     let reach = (formation.half_width
         + (cut.max(fill) + 12.0) * formation.cut_run.max(formation.fill_run))
@@ -109,6 +223,10 @@ fn sweep(
         min: (snap_down(low.x - margin), snap_down(low.y - margin)),
         max: (snap_up(high.x + margin), snap_up(high.y + margin)),
     };
+    let near: Vec<&Existing> = keep
+        .iter()
+        .filter(|k| k.near(low - DVec2::splat(margin), high + DVec2::splat(margin)))
+        .collect();
 
     let mut iz = rect.min.1;
     while iz <= rect.max.1 {
@@ -116,16 +234,28 @@ fn sweep(
         while ix <= rect.max.0 {
             let p = DVec2::new(f64::from(ix) * cell, f64::from(iz) * cell);
             let (raw, beyond) = segment.project(p);
+            // An end on a trestle or in a tunnel has no end slope of its own.
             let skip = match beyond {
-                Beyond::Start => !caps.start,
-                Beyond::End => !caps.end,
+                Beyond::Start => !caps.start || structures.iter().any(|st| st.from <= 1e-6),
+                Beyond::End => !caps.end || structures.iter().any(|st| st.to >= segment.length - 1e-6),
                 Beyond::Within => false,
             };
             let s = raw.clamp(built.0, built.1);
-            if !skip && s >= window.0 && s <= window.1 {
-                let distance = (p - segment.point(s)).length() as f32;
-                if distance <= reach {
-                    visit(ix, iz, segment.height_at(s), distance);
+            let kept = || near.iter().any(|k| k.holds(p, formation.half_width));
+            if !skip && s >= window.0 && s <= window.1 && !kept() {
+                // Ground over a tunnel or under a trestle is left alone even by the
+                // working face that stops short of it.
+                let probe = if beyond == Beyond::Within { raw } else { s };
+                let (at, fill_only) = match under(structures, probe, segment.length, formation) {
+                    Under::Ground => (Some(s), false),
+                    Under::Alone => (None, false),
+                    Under::Spill(end) => (Some(end), true),
+                };
+                if let Some(at) = at {
+                    let distance = (p - segment.point(at)).length() as f32;
+                    if distance <= reach {
+                        visit(ix, iz, segment.height_at(at), distance, fill_only);
+                    }
                 }
             }
             ix += stride;
@@ -135,13 +265,17 @@ fn sweep(
     rect
 }
 
-/// The height a sample must end up at, given what it is now.
-fn fitted(current: f32, level: f32, distance: f32, formation: &Formation) -> f32 {
-    if distance <= formation.half_width {
-        return level;
-    }
-    let out = distance - formation.half_width;
-    current.clamp(level - out / formation.fill_run, level + out / formation.cut_run)
+/// The height a sample must end up at, given what it is now. Under the end of a trestle
+/// it may only be filled; and water is never filled.
+fn fitted(current: f32, level: f32, distance: f32, formation: &Formation, fill_only: bool) -> f32 {
+    let target = if distance <= formation.half_width {
+        level
+    } else {
+        let out = distance - formation.half_width;
+        current.clamp(level - out / formation.fill_run, level + out / formation.cut_run)
+    };
+    let target = if fill_only { target.max(current) } else { target };
+    if target > current && current < SEA_LEVEL { current } else { target }
 }
 
 /// Cuts and fills the ground for the part of `segment` in `window`, where `built` is the
@@ -155,14 +289,43 @@ pub fn grade(
     window: (f64, f64),
     caps: Caps,
 ) -> Volumes {
+    grade_keeping(terrain, segment, formation, built, window, caps, &[])
+}
+
+/// As [`grade`], leaving the formation of existing track alone.
+pub fn grade_keeping(
+    terrain: &mut Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    built: (f64, f64),
+    window: (f64, f64),
+    caps: Caps,
+    keep: &[Existing],
+) -> Volumes {
+    grade_around(terrain, segment, formation, built, window, caps, keep, &[])
+}
+
+/// As [`grade_keeping`], leaving the ground alone under the trestles and above the
+/// tunnels in `structures`.
+#[allow(clippy::too_many_arguments)]
+pub fn grade_around(
+    terrain: &mut Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    built: (f64, f64),
+    window: (f64, f64),
+    caps: Caps,
+    keep: &[Existing],
+    structures: &[Structure],
+) -> Volumes {
     let mut edits = Vec::new();
     let mut volumes = Volumes::default();
     let area = f64::from(CELL * CELL);
     let rect = {
         let mut reader = terrain.sampler();
-        sweep(terrain, segment, formation, built, window, caps, 1, |ix, iz, level, distance| {
+        sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, |ix, iz, level, distance, fill_only| {
             let current = reader.height(ix, iz);
-            let target = fitted(current, level, distance, formation);
+            let target = fitted(current, level, distance, formation, fill_only);
             let change = target - current;
             if change.abs() > 1e-4 {
                 if change < 0.0 {
@@ -171,7 +334,7 @@ pub fn grade(
                     volumes.fill += f64::from(change) * area;
                 }
                 edits.push((ix, iz, target));
-            } else if distance <= formation.half_width && !reader.is_disturbed(ix, iz) {
+            } else if distance <= formation.half_width && !fill_only && !reader.is_disturbed(ix, iz) {
                 // Formation that needed no digging is still worked ground: marking it
                 // lets it be drawn as a strip of bare earth, and seen from far off.
                 edits.push((ix, iz, current));
@@ -196,6 +359,33 @@ pub fn survey(
     caps: Caps,
     stride: i32,
 ) -> Survey {
+    survey_keeping(terrain, segment, formation, caps, stride, &[])
+}
+
+/// As [`survey`], leaving the formation of existing track alone.
+pub fn survey_keeping(
+    terrain: &Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    caps: Caps,
+    stride: i32,
+    keep: &[Existing],
+) -> Survey {
+    survey_around(terrain, segment, formation, caps, stride, keep, &[])
+}
+
+/// As [`survey_keeping`], leaving the ground alone under the trestles and above the
+/// tunnels in `structures`. The deepest cut and highest fill are those of the
+/// earthworks, not of the structures.
+pub fn survey_around(
+    terrain: &Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    caps: Caps,
+    stride: i32,
+    keep: &[Existing],
+    structures: &[Structure],
+) -> Survey {
     let mut volumes = Volumes::default();
     let area = f64::from(CELL * CELL) * f64::from(stride * stride);
     let mut reader = terrain.sampler();
@@ -217,9 +407,11 @@ pub fn survey(
             (from, to),
             caps,
             stride,
-            |ix, iz, level, distance| {
+            keep,
+            structures,
+            |ix, iz, level, distance, fill_only| {
                 let current = reader.height(ix, iz);
-                let change = fitted(current, level, distance, formation) - current;
+                let change = fitted(current, level, distance, formation, fill_only) - current;
                 if change < 0.0 {
                     volumes.cut += f64::from(-change) * area;
                 } else {
@@ -228,7 +420,7 @@ pub fn survey(
             },
         );
     }
-    let (max_cut, max_fill) = depths(terrain, segment, 0.0, segment.length);
+    let (max_cut, max_fill) = depths(terrain, segment, 0.0, segment.length, structures);
     Survey {
         volumes,
         max_cut,
@@ -304,6 +496,7 @@ mod tests {
         cut_run: 1.5,
         fill_run: 2.0,
         max_reach: 65.0,
+        abutment_run: 12.0,
     };
     const OPEN: Caps = Caps {
         start: true,
@@ -402,6 +595,27 @@ mod tests {
         );
         assert!((fine.volumes.total() - moved.total()).abs() < 0.01 * moved.total());
         assert!((coarse.volumes.total() - moved.total()).abs() < 0.10 * moved.total());
+    }
+
+    #[test]
+    fn grading_beside_existing_track_leaves_its_formation_alone() {
+        let mut terrain = flat(100.0);
+        let old = line(100.0);
+        grade(&mut terrain, &old, &FORMATION, (0.0, 600.0), (0.0, 600.0), OPEN);
+        // New track alongside, six metres higher: its embankment would bury the old line.
+        let new = Segment::straight(DVec2::new(0.0, 8.0), DVec2::new(600.0, 8.0)).with_heights(106.0, 106.0);
+        let keep = [Existing::new(old, (0.0, 600.0), &FORMATION)];
+        let moved = grade_keeping(&mut terrain, &new, &FORMATION, (0.0, 600.0), (0.0, 600.0), OPEN, &keep);
+        assert!(moved.fill > 0.0);
+        for z in [-4.0, -2.0, 0.0, 2.0, 4.0] {
+            assert!((terrain.height_at(300.0, z) - 100.0).abs() < 1e-4, "{z}");
+        }
+        assert!((terrain.height_at(300.0, 8.0) - 106.0).abs() < 1e-4);
+        // A survey that knows about the old line agrees with the work.
+        let mut fresh = flat(100.0);
+        grade(&mut fresh, &old, &FORMATION, (0.0, 600.0), (0.0, 600.0), OPEN);
+        let surveyed = survey_keeping(&fresh, &new, &FORMATION, OPEN, 1, &keep);
+        assert!((surveyed.volumes.total() - moved.total()).abs() < 0.01 * moved.total());
     }
 
     #[test]

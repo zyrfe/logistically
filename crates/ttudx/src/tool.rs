@@ -1,19 +1,25 @@
-//! The player's tools: surveying and ordering track, and tipping spoil.
+//! The player's tools: surveying and ordering track, tipping spoil, building terminals
+//! and choosing a train's route.
 //!
-//! T takes up the track tool: click a free end of track, then click where the line
-//! should go next. R and F raise and lower the far end. Backspace withdraws the last
-//! order if work has not begun. G takes up the tipping tool. Escape or the right
-//! button puts a tool down.
+//! T takes up the track tool: click a free end of track, or anywhere along track to
+//! branch off it, then click where the line should go next. Aim at other track and the
+//! new line curves in to join it. R and F raise and lower a far end in open ground.
+//! Backspace withdraws the last order if work has not begun. G takes up the tipping
+//! tool. B takes up the terminal tool: click open track to build a terminal there. A
+//! train's panel starts the route tool: click the terminals it should call at, in
+//! order, then Enter. Escape or the right button puts a tool down.
 use crate::{
-    Launch,
     camera::{MainCamera, Rig},
     palette,
     sim::Sim,
     track_view::{centreline, ring},
+    ui::Act,
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use bevy::math::DVec2;
-use ttudx_land::{Anchor, Problem, Proposal, world::AnchorPoint};
+use ttudx_core::TrainId;
+use ttudx_land::{Attach, Problem, Proposal, StructureKind, TrackPoint, World, world::AnchorPoint};
+use ttudx_sim::{TerminalId, TerminalView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
@@ -21,22 +27,112 @@ pub enum Mode {
     Look,
     Track,
     Tip,
+    /// Building terminals on open track.
+    Terminal,
+    /// Choosing the terminals a train calls at.
+    Route,
+}
+
+/// A route being chosen for a train.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Route {
+    pub train: TrainId,
+    pub calls: Vec<TerminalId>,
+}
+
+/// Where new track leaves from, or where it would join: a free end, or a point along
+/// track that is already there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Spot {
+    End(AnchorPoint),
+    Along(TrackPoint),
+}
+
+impl Spot {
+    pub fn position(&self) -> DVec2 {
+        match self {
+            Spot::End(end) => end.position,
+            Spot::Along(point) => point.position,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Spot::End(end) => end.height,
+            Spot::Along(point) => point.height,
+        }
+    }
+
+    /// Whether the track this is on is still there.
+    fn exists(&self, world: &World) -> bool {
+        match self {
+            Spot::End(end) => world.track.node(end.anchor.node).is_some(),
+            Spot::Along(point) => world.track.edge(point.edge).is_some(),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
 pub struct Tool {
     pub mode: Mode,
-    /// The free end the next segment will leave from.
-    pub anchor: Option<Anchor>,
-    /// The free end under the cursor, when choosing one.
-    pub hover: Option<AnchorPoint>,
+    /// Where the next piece of track will leave from.
+    pub start: Option<Spot>,
+    /// What a click would take: a start when choosing one, a place to join when aiming.
+    pub hover: Option<Spot>,
     /// Metres the far end is raised above the ground there.
     pub lift: f32,
     pub proposal: Option<Proposal>,
     surveyed: Option<(DVec2, f32)>,
     /// Something to tell the player, and when to stop.
     pub note: Option<(String, f32)>,
+    /// The route being chosen, while the route tool is in hand.
+    pub route: Option<Route>,
+    /// The terminal a click would add to the route.
+    pub over: Option<TerminalId>,
 }
+
+impl Tool {
+    /// Tells the player something for a few seconds.
+    pub fn say(&mut self, text: impl Into<String>, now: f32) {
+        self.note = Some((text.into(), now + 6.0));
+    }
+
+    /// Takes up a tool, or puts it down if it is the one in hand.
+    pub fn take(&mut self, mode: Mode) {
+        self.mode = if self.mode == mode { Mode::Look } else { mode };
+        self.start = None;
+        if self.mode != Mode::Route {
+            self.route = None;
+        }
+    }
+}
+
+/// The terminal nearest a point on the ground, within `reach` metres.
+fn terminal_near(terminals: &[TerminalView], target: DVec2, reach: f64) -> Option<&TerminalView> {
+    terminals
+        .iter()
+        .map(|t| (t.at.distance(target), t))
+        .filter(|(d, _)| *d <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t)
+}
+
+/// The free end or the point on track nearest to `target` within `snap` metres. A free
+/// end wins over the track beside it, so the end of a line can always be picked.
+fn spot_near(world: &World, target: DVec2, snap: f64) -> Option<Spot> {
+    let end = world
+        .anchors()
+        .into_iter()
+        .map(|a| ((a.position - target).length(), a))
+        .filter(|(d, _)| *d < snap)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, a)| Spot::End(a));
+    end.or_else(|| world.track_near(target, snap).map(Spot::Along))
+}
+
+/// Track nearer than this to where a piece starts is not offered as somewhere to join,
+/// in metres.
+const JOIN_CLEAR: f64 = 40.0;
 
 /// Where the cursor meets the ground.
 #[derive(Resource, Default)]
@@ -58,33 +154,21 @@ fn find_ground(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
     sim: Res<Sim>,
-    launch: Res<Launch>,
-    mut tool: ResMut<Tool>,
+    scripted: Res<crate::script::ScriptedPointer>,
     mut cursor: ResMut<Cursor>,
 ) {
-    // A scripted aim, for checking the tool without a mouse.
-    if let Some((ahead, aside)) = launch.preview {
-        let world = &sim.world;
-        if tool.mode != Mode::Track {
-            tool.mode = Mode::Track;
-            tool.anchor = world.anchors().last().map(|a| a.anchor);
-        }
-        let from = world.anchors().into_iter().find(|a| Some(a.anchor) == tool.anchor);
-        if let Some(from) = from {
-            let forward = DVec2::new(from.heading.cos(), from.heading.sin());
-            let left = DVec2::new(-forward.y, forward.x);
-            let at = from.position + forward * f64::from(ahead) + left * f64::from(aside);
-            let height = world.terrain.height_at(at.x, at.y);
-            cursor.ground = Some(Vec3::new(at.x as f32, height, at.y as f32));
-            return;
-        }
+    // A scripted pointer, for checking the tool without a mouse.
+    if let Some(at) = scripted.0 {
+        let height = sim.land.terrain.height_at(at.x, at.y);
+        cursor.ground = Some(Vec3::new(at.x as f32, height, at.y as f32));
+        return;
     }
     let (camera, pose) = *camera;
     cursor.ground = window
         .cursor_position()
         .and_then(|at| camera.viewport_to_world(pose, at).ok())
         .and_then(|ray| {
-            sim.world
+            sim.land
                 .terrain
                 .raycast(ray.origin, *ray.direction, 80_000.0)
         });
@@ -95,55 +179,64 @@ fn use_tool(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     cursor: Res<Cursor>,
+    on_ui: Res<crate::ui::PointerOnUi>,
     rig: Res<Rig>,
     mut sim: ResMut<Sim>,
     mut tool: ResMut<Tool>,
+    mut acts: MessageWriter<Act>,
 ) {
     let tool = &mut *tool;
     let now = time.elapsed_secs();
-    let world = &mut sim.world;
     if tool.note.as_ref().is_some_and(|(_, until)| now > *until) {
         tool.note = None;
     }
-    let say = |tool: &mut Tool, text: String| tool.note = Some((text, now + 4.0));
+    let say = |tool: &mut Tool, text: String| tool.note = Some((text, now + 6.0));
 
-    if keys.just_pressed(KeyCode::KeyT) {
-        tool.mode = if tool.mode == Mode::Track { Mode::Look } else { Mode::Track };
-        tool.anchor = None;
-    }
-    if keys.just_pressed(KeyCode::KeyG) {
-        tool.mode = if tool.mode == Mode::Tip { Mode::Look } else { Mode::Tip };
-        tool.anchor = None;
-    }
-    if keys.just_pressed(KeyCode::Escape) || buttons.just_pressed(MouseButton::Right) {
-        if tool.anchor.is_some() {
-            tool.anchor = None;
-        } else {
-            tool.mode = Mode::Look;
+    for (key, mode) in [(KeyCode::KeyT, Mode::Track), (KeyCode::KeyG, Mode::Tip), (KeyCode::KeyB, Mode::Terminal)] {
+        if keys.just_pressed(key) {
+            tool.take(mode);
         }
     }
-    if keys.just_pressed(KeyCode::Backspace) {
+    if keys.just_pressed(KeyCode::Escape) || buttons.just_pressed(MouseButton::Right) {
+        if tool.start.is_some() {
+            tool.start = None;
+        } else {
+            tool.take(Mode::Look);
+        }
+    }
+    if tool.mode == Mode::Route {
+        if keys.just_pressed(KeyCode::Enter) {
+            acts.write(Act::RouteDone);
+        }
+        if keys.just_pressed(KeyCode::Backspace) {
+            acts.write(Act::RouteUndo);
+        }
+    }
+    let mut laid = false;
+    let world = &mut sim.land;
+    if keys.just_pressed(KeyCode::Backspace) && tool.mode != Mode::Route {
         match world.cancel_last() {
             Some(_) => say(tool, "Order withdrawn.".into()),
             None => say(tool, "Nothing to withdraw: work has begun, or nothing is on order.".into()),
         }
         tool.surveyed = None;
     }
-    // An anchor can vanish under us when an order is withdrawn.
-    if tool.anchor.is_some_and(|a| world.track.node(a.node).is_none()) {
-        tool.anchor = None;
+    // The track a start is on can vanish under us when an order is withdrawn.
+    if tool.start.is_some_and(|start| !start.exists(world)) {
+        tool.start = None;
     }
-    if tool.anchor.is_none() {
+    if tool.start.is_none() {
         tool.proposal = None;
         tool.surveyed = None;
         tool.lift = 0.0;
     }
     tool.hover = None;
+    tool.over = None;
     let Some(ground) = cursor.ground else {
         return;
     };
     let target = DVec2::new(f64::from(ground.x), f64::from(ground.z));
-    let click = buttons.just_pressed(MouseButton::Left);
+    let click = buttons.just_pressed(MouseButton::Left) && !on_ui.0;
 
     match tool.mode {
         Mode::Look => {}
@@ -157,59 +250,128 @@ fn use_tool(
                 }
             }
         }
-        Mode::Track => match tool.anchor {
-            None => {
-                let snap = f64::from((rig.distance * 0.04).max(15.0));
-                tool.hover = world
-                    .anchors()
-                    .into_iter()
-                    .map(|a| ((a.position - target).length(), a))
-                    .filter(|(d, _)| *d < snap)
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, a)| a);
-                if let (true, Some(point)) = (click, tool.hover) {
-                    tool.anchor = Some(point.anchor);
+        Mode::Track => {
+            let snap = f64::from((rig.distance * 0.04).max(15.0));
+            match tool.start {
+                None => {
+                    tool.hover = spot_near(world, target, snap);
+                    if let (true, Some(spot)) = (click, tool.hover) {
+                        tool.start = Some(spot);
+                    }
                 }
-            }
-            Some(anchor) => {
-                let pace = if keys.pressed(KeyCode::ShiftLeft) { 12.0 } else { 3.0 };
-                if keys.pressed(KeyCode::KeyR) {
-                    tool.lift += pace * time.delta_secs();
-                }
-                if keys.pressed(KeyCode::KeyF) {
-                    tool.lift -= pace * time.delta_secs();
-                }
-                let moved = tool
-                    .surveyed
-                    .is_none_or(|(at, lift)| (at - target).length() > 0.25 || lift != tool.lift);
-                if moved {
-                    tool.proposal = world.propose(anchor, target, tool.lift);
-                    tool.surveyed = Some((target, tool.lift));
-                }
-                if click {
-                    match &tool.proposal {
-                        Some(proposal) if proposal.problems.is_empty() => {
-                            if let Some((_, next)) = world.commit(anchor, proposal) {
-                                tool.anchor = Some(next);
-                                tool.lift = 0.0;
-                                tool.surveyed = None;
-                                tool.proposal = None;
+                Some(start) => {
+                    // Aimed at other track, the new line joins it; anywhere else it ends
+                    // in open ground. Track right beside the start is not somewhere to
+                    // join: the pointer has only just left it.
+                    // Joining takes a closer aim than picking a start, or a line laid
+                    // beside other track would keep leaping onto it.
+                    let reach = (snap * 0.3).max(6.0);
+                    let join = spot_near(world, target, reach)
+                        .filter(|spot| (spot.position() - start.position()).length() > JOIN_CLEAR.max(reach * 2.0));
+                    tool.hover = join;
+                    let from = match start {
+                        Spot::End(end) => Attach::Node(end.anchor),
+                        Spot::Along(point) => point.leaving_towards(join.map_or(target, |j| j.position())),
+                    };
+                    if join.is_none() {
+                        let pace = if keys.pressed(KeyCode::ShiftLeft) { 12.0 } else { 3.0 };
+                        if keys.pressed(KeyCode::KeyR) {
+                            tool.lift += pace * time.delta_secs();
+                        }
+                        if keys.pressed(KeyCode::KeyF) {
+                            tool.lift -= pace * time.delta_secs();
+                        }
+                    }
+                    let aim = join.map_or(target, |j| j.position());
+                    let moved = tool
+                        .surveyed
+                        .is_none_or(|(at, lift)| (at - aim).length() > 0.25 || lift != tool.lift);
+                    if moved {
+                        tool.proposal = match join {
+                            Some(Spot::End(end)) => world.propose_join(from, Attach::Node(end.anchor)),
+                            Some(Spot::Along(point)) => {
+                                world.propose_join(from, point.arriving_from(start.position()))
                             }
+                            None => world.propose_from(from, target, tool.lift),
+                        };
+                        tool.surveyed = Some((aim, tool.lift));
+                    }
+                    if click {
+                        match &tool.proposal {
+                            Some(proposal) if proposal.problems.is_empty() => {
+                                if let Some(built) = world.commit_proposal(proposal) {
+                                    laid = true;
+                                    // Carry on from the new free end; a line that joined
+                                    // other track has none, so choose a start again.
+                                    tool.start = built.end.and_then(|end| {
+                                        world.anchors().into_iter().find(|a| a.anchor == end).map(Spot::End)
+                                    });
+                                    tool.lift = 0.0;
+                                    tool.surveyed = None;
+                                    tool.proposal = None;
+                                    if built.end.is_none() {
+                                        say(tool, "Joined. Pick where the next piece starts.".into());
+                                    }
+                                } else {
+                                    say(tool, "The track there has changed; aim again.".into());
+                                    tool.surveyed = None;
+                                }
+                            }
+                            Some(proposal) => {
+                                let why = describe(&proposal.problems[0], &world.rules);
+                                say(tool, format!("Cannot build that: {why}."));
+                            }
+                            None if join.is_some() => {
+                                say(tool, "No curve from here meets that track in line with it.".into());
+                            }
+                            None => say(tool, "No curve from here reaches that point.".into()),
                         }
-                        Some(proposal) => {
-                            let why = describe(&proposal.problems[0], &world.rules);
-                            say(tool, format!("Cannot build that: {why}."));
-                        }
-                        None => say(tool, "No curve from here reaches that point.".into()),
                     }
                 }
             }
-        },
+        }
+        Mode::Terminal => {
+            let reach = sim.rules.terminal_snap;
+            tool.hover = sim.land.track_near(target, reach).map(Spot::Along);
+            if click {
+                match sim.build_terminal(target) {
+                    Ok(id) => {
+                        let name = sim.terminal_view(id).map_or_else(String::new, |t| t.name);
+                        say(tool, format!("{name} terminal is open."));
+                    }
+                    Err(why) => say(tool, why.0),
+                }
+            }
+        }
+        Mode::Route => {
+            let reach = f64::from((rig.distance * 0.06).max(250.0));
+            let terminals = sim.terminals();
+            tool.over = terminal_near(&terminals, target, reach).map(|t| t.id);
+            if click {
+                let last = tool.route.as_ref().and_then(|route| route.calls.last().copied());
+                match tool.over {
+                    Some(id) if last == Some(id) => {
+                        say(tool, "It is already there; pick where it goes next.".into());
+                    }
+                    Some(id) => {
+                        if let Some(route) = tool.route.as_mut() {
+                            route.calls.push(id);
+                        }
+                    }
+                    None => say(tool, "Click on a terminal.".into()),
+                }
+            }
+        }
+    }
+    // A switch put into open line splits it; the railway follows at once, so nothing
+    // drawn or pointed at is a step behind.
+    if laid {
+        sim.take_up_track();
     }
 }
 
 fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>, rig: Res<Rig>) {
-    let world = &sim.world;
+    let world = &sim.land;
     let mark = (rig.distance * 0.012).clamp(4.0, 400.0);
     match tool.mode {
         Mode::Look => {}
@@ -218,53 +380,88 @@ fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>,
                 ring(&mut gizmos, ground + Vec3::Y, mark * 2.0, palette::RAILHEAD);
             }
         }
+        Mode::Terminal => {
+            // Where it would go, and how far its carts reach.
+            if let Some(spot) = tool.hover {
+                let centre = Vec3::new(spot.position().x as f32, spot.height() + 1.0, spot.position().y as f32);
+                ring(&mut gizmos, centre, mark, palette::LEVEL);
+                ring(&mut gizmos, centre, sim.rules.terminal_length as f32 / 2.0, palette::LEVEL);
+                ring(&mut gizmos, centre, sim.rules.serve_reach as f32, palette::REACH);
+            }
+        }
+        Mode::Route => {
+            let Some(route) = &tool.route else {
+                return;
+            };
+            let place = |id: TerminalId| {
+                sim.terminal_view(id).map(|t| {
+                    let ground = world.terrain.height_at(t.at.x, t.at.y);
+                    Vec3::new(t.at.x as f32, ground + 3.0, t.at.y as f32)
+                })
+            };
+            let calls: Vec<Vec3> = route.calls.iter().filter_map(|id| place(*id)).collect();
+            for at in &calls {
+                ring(&mut gizmos, *at, mark * 1.5, palette::PLAN);
+            }
+            gizmos.linestrip(calls.iter().map(|at| *at + Vec3::Y * mark), palette::PLAN);
+            if let Some(at) = tool.over.and_then(place) {
+                ring(&mut gizmos, at, mark * 2.0, palette::LEVEL);
+            }
+        }
         Mode::Track => {
-            if tool.anchor.is_none() {
+            let at = |position: DVec2, height: f32| Vec3::new(position.x as f32, height + 1.0, position.y as f32);
+            if tool.start.is_none() {
                 for point in world.anchors() {
-                    let at = Vec3::new(
-                        point.position.x as f32,
-                        point.height + 1.0,
-                        point.position.y as f32,
-                    );
-                    let chosen = tool.hover.is_some_and(|h| h.anchor == point.anchor);
-                    let colour = if chosen { palette::LEVEL } else { palette::FREE_END };
-                    ring(&mut gizmos, at, mark, colour);
-                    if chosen {
-                        ring(&mut gizmos, at, mark * 1.5, colour);
-                    }
+                    ring(&mut gizmos, at(point.position, point.height), mark, palette::FREE_END);
                 }
+            }
+            // What a click would take: a start, or a place to join.
+            if let Some(spot) = tool.hover {
+                let centre = at(spot.position(), spot.height());
+                ring(&mut gizmos, centre, mark, palette::LEVEL);
+                ring(&mut gizmos, centre, mark * 1.5, palette::LEVEL);
+            }
+            if let Some(start) = tool.start {
+                ring(&mut gizmos, at(start.position(), start.height()), mark, palette::PLAN);
             }
             let Some(proposal) = &tool.proposal else {
                 return;
             };
-            let segment = &proposal.segment;
-            if !proposal.problems.is_empty() {
-                gizmos.linestrip(centreline(segment, 0.0, segment.length), palette::WRONG);
-                return;
-            }
-            // The line, coloured by whether it cuts, fills or runs on the level, with a
-            // post from the ground to the formation every so often.
-            let stations = segment.stations(0.0, segment.length, 12.0);
-            let mut coloured = Vec::with_capacity(stations.len());
-            for (i, s) in stations.iter().enumerate() {
-                let p = segment.point(*s);
-                let level = segment.height_at(*s);
-                let ground = world.terrain.height_at(p.x, p.y);
-                let over = ground - level;
-                let colour = if over > 0.75 {
-                    palette::CUT
-                } else if over < -0.75 {
-                    palette::FILL
-                } else {
-                    palette::LEVEL
-                };
-                let at = Vec3::new(p.x as f32, level + 0.8, p.y as f32);
-                coloured.push((at, colour));
-                if i % 4 == 0 && over.abs() > 0.75 {
-                    gizmos.line(at, at.with_y(ground), colour.with_alpha(0.6));
+            for piece in &proposal.pieces {
+                let segment = &piece.segment;
+                if !proposal.problems.is_empty() {
+                    gizmos.linestrip(centreline(segment, 0.0, segment.length), palette::WRONG);
+                    continue;
                 }
+                // The line, coloured by whether it cuts, fills or runs on the level,
+                // with a post from the ground to the formation every so often.
+                let stations = segment.stations(0.0, segment.length, 12.0);
+                let mut coloured = Vec::with_capacity(stations.len());
+                for (i, s) in stations.iter().enumerate() {
+                    let p = segment.point(*s);
+                    let level = segment.height_at(*s);
+                    let ground = world.terrain.height_at(p.x, p.y);
+                    let over = ground - level;
+                    let on = piece.structures.iter().find(|st| st.from <= *s && *s <= st.to).map(|st| st.kind);
+                    let colour = if on == Some(StructureKind::Trestle) {
+                        palette::TRESTLE
+                    } else if on == Some(StructureKind::Tunnel) {
+                        palette::TUNNEL
+                    } else if over > 0.75 {
+                        palette::CUT
+                    } else if over < -0.75 {
+                        palette::FILL
+                    } else {
+                        palette::LEVEL
+                    };
+                    let at = Vec3::new(p.x as f32, level + 0.8, p.y as f32);
+                    coloured.push((at, colour));
+                    if i % 4 == 0 && over.abs() > 0.75 && on != Some(StructureKind::Tunnel) {
+                        gizmos.line(at, at.with_y(ground), colour.with_alpha(0.6));
+                    }
+                }
+                gizmos.linestrip_gradient(coloured);
             }
-            gizmos.linestrip_gradient(coloured);
         }
     }
 }
@@ -300,15 +497,33 @@ pub fn describe(problem: &Problem, rules: &ttudx_land::Rules) -> String {
             rules.max_grade * 100.0
         ),
         Problem::CutTooDeep { depth } => format!(
-            "the cutting would be {depth:.0} m deep (at most {:.0} m; tunnels come later)",
+            "the cutting would be {depth:.0} m deep (at most {:.0} m)",
             rules.max_cut
         ),
         Problem::FillTooHigh { height } => format!(
-            "the embankment would be {height:.0} m high (at most {:.0} m; bridges come later)",
+            "the embankment would be {height:.0} m high (at most {:.0} m)",
             rules.max_fill
         ),
-        Problem::UnderWater => "it crosses water (bridges come later)".into(),
+        Problem::UnderWater => "it runs through water, or too little above it for a trestle".into(),
+        Problem::TrestleTooHigh { height } => format!(
+            "the trestle would stand {height:.0} m high (at most {:.0} m)",
+            rules.max_trestle_height
+        ),
+        Problem::TrestleTooLong { length } => format!(
+            "the trestle would be {length:.0} m long (at most {:.0} m)",
+            rules.max_trestle_length
+        ),
+        Problem::TunnelTooLong { length } => format!(
+            "the tunnel would be {length:.0} m long (at most {:.0} m)",
+            rules.max_tunnel_length
+        ),
+        Problem::OnStructure => "a switch cannot go on a trestle or in a tunnel".into(),
         Problem::OffTheMap => "it runs off the map".into(),
+        Problem::SideFull => "a switch there already has both its roads".into(),
+        Problem::NoSeparation => "it never draws clear of the track it leaves or meets".into(),
+        Problem::Crosses => {
+            "it crosses or crowds other track without joining it (aim at that track to join)".into()
+        }
     }
 }
 

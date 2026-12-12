@@ -3,8 +3,12 @@
 //!
 //! A node has a heading and two sides. Track leaving along the heading is on its forward
 //! side; track leaving the other way is on its back side. A side with more than one edge
-//! will be a switch.
-use crate::{alignment::Segment, earthworks::{Survey, Volumes}};
+//! is a switch: trains pass through a node from one side to the other.
+use crate::{
+    alignment::Segment,
+    earthworks::{Survey, Volumes},
+    structure::{Structure, StructureKind},
+};
 use glam::DVec2;
 use std::f64::consts::PI;
 
@@ -51,6 +55,28 @@ impl Node {
             Side::Back => self.heading + PI,
         }
     }
+
+    /// The side that track leaving this node along `heading` is on.
+    pub fn side_leaving(&self, heading: f64) -> Side {
+        if (heading - self.heading).cos() >= 0.0 {
+            Side::Forward
+        } else {
+            Side::Back
+        }
+    }
+
+    pub fn edge_count(&self) -> usize {
+        self.forward.len() + self.back.len()
+    }
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Forward => Side::Back,
+            Side::Back => Side::Forward,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -72,6 +98,11 @@ pub struct Edge {
     /// What the survey expected to move, and what has been moved so far.
     pub survey: Survey,
     pub moved: Volumes,
+    /// The bridges and tunnels on it, in order from its A end. Elsewhere the track lies
+    /// on graded formation.
+    pub structures: Vec<Structure>,
+    /// Cubic metres of spoil bored out of its tunnels so far.
+    pub bored: f64,
 }
 
 impl Edge {
@@ -90,6 +121,62 @@ impl Edge {
 
     pub fn is_open(&self) -> bool {
         self.state == EdgeState::Open
+    }
+
+    /// The bridge or tunnel at a distance from the A end, if the track is not on the
+    /// ground there. Where it meets a bank or a cutting part-way along the edge counts as
+    /// on the ground; an end of the edge on it counts as on it.
+    pub fn structure_at(&self, s: f64) -> Option<&Structure> {
+        self.structures.iter().find(|st| st.covers(s, self.segment.length))
+    }
+
+    /// Whether the track lies on graded formation at a distance from the A end.
+    pub fn on_ground(&self, s: f64) -> bool {
+        self.structure_at(s).is_none()
+    }
+
+    /// The structure of a kind that reaches one end of the edge, if there is one.
+    pub fn structure_at_end(&self, end: End, kind: StructureKind) -> Option<&Structure> {
+        const EPS: f64 = 1e-6;
+        self.structures.iter().find(|st| {
+            st.kind == kind
+                && match end {
+                    End::A => st.from <= EPS,
+                    End::B => st.to >= self.segment.length - EPS,
+                }
+        })
+    }
+
+    /// The node at one end.
+    pub fn node(&self, end: End) -> NodeId {
+        match end {
+            End::A => self.a,
+            End::B => self.b,
+        }
+    }
+}
+
+/// The states of the two parts of an edge of length `length` split `at` metres from its
+/// A end. A crew working from one end is on whichever part holds its railhead; ground
+/// it has finished is open, ground ahead of it planned.
+pub fn split_state(state: EdgeState, at: f64, length: f64) -> (EdgeState, EdgeState) {
+    match state {
+        EdgeState::Planned | EdgeState::Open => (state, state),
+        EdgeState::Building { from: End::A, progress } => {
+            if at <= progress {
+                (EdgeState::Open, EdgeState::Building { from: End::A, progress: progress - at })
+            } else {
+                (state, EdgeState::Planned)
+            }
+        }
+        EdgeState::Building { from: End::B, progress } => {
+            let rest = length - at;
+            if rest <= progress {
+                (EdgeState::Building { from: End::B, progress: progress - rest }, EdgeState::Open)
+            } else {
+                (EdgeState::Planned, state)
+            }
+        }
     }
 }
 
@@ -157,6 +244,8 @@ impl TrackGraph {
             state,
             survey,
             moved: Volumes::default(),
+            structures: Vec::new(),
+            bored: 0.0,
         }));
         let start = self.nodes[from.0 as usize].as_mut()?;
         match side {
@@ -165,6 +254,140 @@ impl TrackGraph {
         }
         self.nodes[to.0 as usize].as_mut()?.back.push(id);
         Some((id, to))
+    }
+
+    /// Adds an edge along `segment` from `from` on `from_side` to an existing node `to` on
+    /// `to_side`. The caller has made sure the segment meets that node. None if either
+    /// node does not exist.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect(
+        &mut self,
+        from: NodeId,
+        from_side: Side,
+        to: NodeId,
+        to_side: Side,
+        segment: Segment,
+        survey: Survey,
+        state: EdgeState,
+    ) -> Option<EdgeId> {
+        self.node(from)?;
+        self.node(to)?;
+        let id = EdgeId(self.edges.len() as u32);
+        self.edges.push(Some(Edge {
+            segment,
+            a: from,
+            b: to,
+            state,
+            survey,
+            moved: Volumes::default(),
+            structures: Vec::new(),
+            bored: 0.0,
+        }));
+        for (node, side) in [(from, from_side), (to, to_side)] {
+            let node = self.nodes[node.0 as usize].as_mut()?;
+            match side {
+                Side::Forward => node.forward.push(id),
+                Side::Back => node.back.push(id),
+            }
+        }
+        Some(id)
+    }
+
+    /// Splits an edge `at` metres from its A end into two joined by a new node, without
+    /// changing the track on the ground. The edge keeps its id and the part from its A end;
+    /// the new edge runs on from the new node to the old B end, and takes the old edge's
+    /// place at that node. What was surveyed is shared out by length, what was moved by
+    /// the length built in each part, and the bridges and tunnels go with the part they
+    /// are on. Returns the new edge and node, or None if the edge does not exist, `at` is
+    /// not inside it, or it falls inside a bridge or tunnel.
+    pub fn split(&mut self, id: EdgeId, at: f64) -> Option<(EdgeId, NodeId)> {
+        let edge = self.edge(id)?.clone();
+        let length = edge.segment.length;
+        if !(at > 0.0 && at < length) || edge.structure_at(at).is_some() {
+            return None;
+        }
+        let segment = edge.segment;
+        let (first_state, second_state) = split_state(edge.state, at, length);
+        let share = at / length;
+        let survey = |part: f64| Survey {
+            volumes: Volumes {
+                cut: edge.survey.volumes.cut * part,
+                fill: edge.survey.volumes.fill * part,
+            },
+            ..edge.survey
+        };
+        // Built length in the first part, over built length in all.
+        let moved_share = match edge.built() {
+            Some((from, to)) if to > from => (to.min(at) - from.min(at)) / (to - from),
+            _ => share,
+        };
+        let moved = |part: f64| Volumes {
+            cut: edge.moved.cut * part,
+            fill: edge.moved.fill * part,
+        };
+        let (first_structures, rest_structures): (Vec<Structure>, Vec<Structure>) =
+            edge.structures.iter().partition(|st| st.to <= at);
+        let rest_structures: Vec<Structure> = rest_structures.iter().map(|st| st.shifted(at)).collect();
+        // Spoil bored, by the length of tunnel each part holds within what is built.
+        let bored_in = |structures: &[Structure], offset: f64| -> f64 {
+            let Some((from, to)) = edge.built() else { return 0.0 };
+            structures
+                .iter()
+                .filter(|st| st.kind == StructureKind::Tunnel)
+                .map(|st| st.overlap(from - offset, to - offset))
+                .sum()
+        };
+        let (bored_first, bored_rest) = (bored_in(&first_structures, 0.0), bored_in(&rest_structures, at));
+        let bored_share = if bored_first + bored_rest > 0.0 {
+            bored_first / (bored_first + bored_rest)
+        } else {
+            moved_share
+        };
+        let far_side = self.node(edge.b)?.side_leaving(segment.heading_at(length) + PI);
+
+        let node = self.add_node(segment.point(at), segment.height_at(at), segment.heading_at(at));
+        let rest = EdgeId(self.edges.len() as u32);
+        self.edges.push(Some(Edge {
+            segment: segment.slice(at, length),
+            a: node,
+            b: edge.b,
+            state: second_state,
+            survey: survey(1.0 - share),
+            moved: moved(1.0 - moved_share),
+            structures: rest_structures,
+            bored: edge.bored * (1.0 - bored_share),
+        }));
+        let first = self.edge_mut(id)?;
+        first.segment = segment.slice(0.0, at);
+        first.b = node;
+        first.state = first_state;
+        first.survey = survey(share);
+        first.moved = moved(moved_share);
+        first.structures = first_structures;
+        first.bored = edge.bored * bored_share;
+
+        let far = self.nodes[edge.b.0 as usize].as_mut()?;
+        let list = match far_side {
+            Side::Forward => &mut far.forward,
+            Side::Back => &mut far.back,
+        };
+        match list.iter_mut().find(|e| **e == id) {
+            Some(slot) => *slot = rest,
+            // Rounding put it on the other side: look there.
+            None => {
+                let other = match far_side {
+                    Side::Forward => &mut far.back,
+                    Side::Back => &mut far.forward,
+                };
+                if let Some(slot) = other.iter_mut().rev().find(|e| **e == id) {
+                    *slot = rest;
+                }
+            }
+        }
+        let middle = self.nodes[node.0 as usize].as_mut()?;
+        middle.back.push(id);
+        middle.forward.push(rest);
+        Some((rest, node))
     }
 
     /// Removes an edge that has not been started, and its far node if nothing else uses

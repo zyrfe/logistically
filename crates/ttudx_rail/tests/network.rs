@@ -50,13 +50,30 @@ fn removing_an_edge_a_train_is_routed_over_is_refused_until_it_has_passed() {
 }
 
 #[test]
-fn a_signal_cannot_be_put_under_a_train() {
+fn a_signal_put_under_trains_and_wagons_leaves_them_holding_their_track() {
     let mut rw = railway();
-    let [a, b, _] = three(&mut rw);
-    train_at(&mut rw, TrackPos { edge: a, offset: 500.0 }, Dir::Forward, 2);
-    let s = Signal { edge: a, offset: 800.0, facing: Dir::Forward, kind: SignalKind::Block };
-    assert!(rw.add_signal(s.clone()).is_err());
-    assert!(rw.add_signal(Signal { edge: b, ..s }).is_ok());
+    let [a, b, c] = three(&mut rw);
+    let t = train_at(&mut rw, TrackPos { edge: a, offset: 500.0 }, Dir::Forward, 2);
+    let wagons = rw.deliver(&[WAGON, WAGON], TrackPos { edge: c, offset: 520.0 }, Dir::Forward).unwrap();
+    // Under the standing train, and under the wagons.
+    rw.add_signal(Signal { edge: a, offset: 480.0, facing: Dir::Forward, kind: SignalKind::Block }).unwrap();
+    rw.add_signal(Signal { edge: c, offset: 505.0, facing: Dir::Backward, kind: SignalKind::Path }).unwrap();
+    assert_no_overlap(&rw);
+    assert_eq!(rw.deliver(&[WAGON], TrackPos { edge: c, offset: 510.0 }, Dir::Forward), Err(RailError::Occupied));
+    // Under the train's reservation as it runs, ahead of it and behind it.
+    rw.set_orders(t, vec![Order::GoTo(Destination::Track(TrackPos { edge: b, offset: 900.0 }))], false).unwrap();
+    rw.advance(GameTime(30));
+    for (edge, offset) in [(b, 700.0), (a, 900.0), (a, 100.0)] {
+        rw.add_signal(Signal { edge, offset, facing: Dir::Forward, kind: SignalKind::Path }).unwrap();
+        assert_no_overlap(&rw);
+    }
+    for s in 31..=3600 {
+        rw.advance(GameTime(s));
+        assert_no_overlap(&rw);
+    }
+    let events: Vec<Timed> = rw.drain_events().collect();
+    assert_eq!(arrivals(&events, t).len(), 1, "{events:?}");
+    let _ = wagons;
 }
 
 #[test]

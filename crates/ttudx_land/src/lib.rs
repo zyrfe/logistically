@@ -12,18 +12,27 @@
 //! - [`earthworks`]: fitting the ground to an alignment, and measuring what that moves.
 //! - [`track`]: nodes and edges, and what state each edge is in.
 //! - [`world`]: the company, its crews and spoil, and the clock that drives construction.
+//! - [`structure`]: trestles and tunnels, where the track leaves the ground.
+//! - [`materials`]: the supplies construction draws on at the railhead.
 //! - [`rules`]: every tunable number.
 pub mod alignment;
 pub mod earthworks;
+pub mod materials;
 pub mod noise;
 pub mod rules;
+pub mod structure;
 pub mod terrain;
 pub mod track;
 pub mod world;
 
 pub use alignment::Segment;
-pub use earthworks::{Formation, Survey, Volumes};
-pub use rules::Rules;
+pub use earthworks::{Existing, Formation, Survey, Volumes};
+pub use materials::{Material, Materials};
+pub use rules::{Rules, StructureRates};
+pub use structure::{Bent, Portal, Structure, StructureKind};
 pub use terrain::{CELL, Mark, SampleRect, Sampler, StoredTile, TILE, Terrain, WORLD_HALF};
 pub use track::{Edge, EdgeId, EdgeState, End, Node, NodeId, Side, TrackGraph};
-pub use world::{Anchor, Company, Event, Job, JobStatus, Problem, Proposal, World};
+pub use world::{
+    Anchor, Attach, Built, Company, Event, Job, JobStatus, Piece, Pose, Problem, Proposal,
+    Quote, Railhead, TrackPoint, World,
+};

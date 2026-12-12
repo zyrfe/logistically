@@ -1,0 +1,31 @@
+// Rolling stock the company can own. Each key is also the name of the model that draws
+// it, and each length is that model's. First guesses for about 1870; prices are in
+// dollars of the day, delivered to the exchange siding at home.
+//
+// `accepts` lists the handling classes a vehicle's hold takes; a vehicle without one
+// has no hold. Power and tractive effort make a locomotive.
+[
+    // Tractive effort: a typical American 4-4-0 of about 1870 (16 x 24 in cylinders,
+    // 60 in drivers, 130 psi) starts with roughly 11,000 lbf, about 50 kN; the 36 kN
+    // first guessed could not lift a mixed train up a 3% grade.
+    (key: "loco_4_4_0", name: "4-4-0 locomotive", year: 1850, price: 9500,
+     length: 10.2, tare_tonnes: 30.0, max_speed: 25.0,
+     power_kw: 300.0, tractive_effort_kn: 50.0),
+    (key: "tender_4_4_0", name: "Tender", year: 1850, price: 1500,
+     length: 7.0, tare_tonnes: 20.0, max_speed: 25.0),
+    (key: "flatcar", name: "Flatcar", year: 1850, price: 550,
+     length: 10.0, tare_tonnes: 7.5, max_speed: 20.0,
+     accepts: [BreakBulk, HeavyLong], max_tonnes: 18.0, max_cubic_metres: 40.0),
+    (key: "log_car", name: "Log car", year: 1850, price: 500,
+     length: 10.0, tare_tonnes: 7.0, max_speed: 20.0,
+     accepts: [HeavyLong], max_tonnes: 20.0, max_cubic_metres: 45.0),
+    (key: "boxcar", name: "Boxcar", year: 1850, price: 700,
+     length: 9.6, tare_tonnes: 9.0, max_speed: 20.0,
+     accepts: [BreakBulk, Perishable], max_tonnes: 15.0, max_cubic_metres: 45.0),
+    (key: "gondola", name: "Gondola", year: 1850, price: 600,
+     length: 9.6, tare_tonnes: 8.0, max_speed: 20.0,
+     accepts: [DryBulk, HeavyLong], max_tonnes: 18.0, max_cubic_metres: 22.0),
+    (key: "coach", name: "Coach", year: 1850, price: 3200,
+     length: 18.0, tare_tonnes: 22.0, max_speed: 25.0,
+     accepts: [Passenger], max_tonnes: 5.0, max_cubic_metres: 90.0),
+]

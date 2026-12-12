@@ -19,9 +19,11 @@
 mod library;
 mod manifest;
 mod paths;
+mod scatter;
 
 pub use library::{
     MISSING_COLOUR, Model, ModelLibrary, ModelStatus, ModelsPlugin, StandIn, UNKNOWN_COLOUR,
 };
 pub use manifest::{Manifest, ManifestError, ModelClass, ModelEntry, Size, VehicleSpec};
+pub use scatter::{Part, Parts};
 pub use paths::{ASSETS_ENV, MANIFEST_PATH, asset_plugin, assets_dir, find_assets_dir};

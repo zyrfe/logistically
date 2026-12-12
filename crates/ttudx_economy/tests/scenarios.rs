@@ -651,3 +651,24 @@ fn hundreds_of_businesses_and_thousands_of_deals_settle_a_month_quickly() {
     println!("one month of 300 businesses and 3000 deals: {took:?}");
     assert!(took.as_millis() < 200, "{took:?}");
 }
+
+#[test]
+fn a_works_keeps_its_working_capital_in_hand_when_it_opens() {
+    let mut e = world();
+    let mut teams = AltTable::new();
+    const MILL: SiteId = SiteId(20);
+    teams.set(MILL, CITY, STONE, Money::dollars(0.5));
+    let need = Need::output(STONE, CITY, 500.0, Money::dollars(6.0), Money::dollars(2.0));
+    // $10,000 to raise, of which $4,000 is to pay hands and bills before the first
+    // stone is sold.
+    let works = e
+        .add_business(spec(300, MILL, need, 800.0, 10_000.0, 10_000.0, false))
+        .unwrap();
+    e.set_working_capital(works, Money::dollars(4_000.0)).unwrap();
+    assert!(e.set_working_capital(works, Money::dollars(20_000.0)).is_err(), "no more than the capital");
+    e.report_site(SiteStatus::new(MILL, 0.9)).unwrap();
+    assert!(month(&mut e, &teams, &[]).contains(&Event::BusinessFounded(works)));
+    let b = e.business(works).unwrap();
+    assert_eq!(b.invested, Money::dollars(6_000.0), "only the works is sunk");
+    assert_eq!(total_cost(&e, b.party, Category::Capital), Money::dollars(6_000.0));
+}

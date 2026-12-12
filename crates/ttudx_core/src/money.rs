@@ -25,6 +25,14 @@ impl Money {
     pub fn scaled(self, factor: f64) -> Money {
         Money((self.0 as f64 * factor).round() as i64)
     }
+
+    /// Dollars and cents, for rates and prices too small for whole dollars: `$1.42`,
+    /// `-$0.05`, `$1,234.50`.
+    pub fn with_cents(self) -> String {
+        let cents = self.0.unsigned_abs();
+        let whole = Money::dollars((cents / 100) as f64).to_string();
+        format!("{}{whole}.{:02}", if self.0 < 0 { "-" } else { "" }, cents % 100)
+    }
 }
 
 impl Add for Money {
@@ -91,5 +99,13 @@ mod tests {
         assert_eq!(Money::dollars(1_234_567.4).to_string(), "$1,234,567");
         assert_eq!(Money::dollars(-52.0).to_string(), "-$52");
         assert_eq!(Money::ZERO.to_string(), "$0");
+    }
+
+    #[test]
+    fn money_prints_with_cents_when_asked() {
+        assert_eq!(Money::dollars(1.42).with_cents(), "$1.42");
+        assert_eq!(Money::dollars(0.05).with_cents(), "$0.05");
+        assert_eq!(Money::dollars(-0.3).with_cents(), "-$0.30");
+        assert_eq!(Money::dollars(1234.5).with_cents(), "$1,234.50");
     }
 }

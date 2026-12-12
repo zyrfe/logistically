@@ -42,8 +42,9 @@ pub(crate) struct Start {
 struct Item {
     cost: f64,
     state: usize,
-    /// Set when this item is reaching a target on `state`'s edge.
-    goal: Option<(usize, f64)>,
+    /// Set when this item is reaching a target on `state`'s edge: the target, and how
+    /// the edge was entered (the state before it, and whether by turning back).
+    goal: Option<(usize, u32, bool)>,
 }
 
 impl Eq for Item {}
@@ -91,7 +92,21 @@ impl Router {
         self.touched.clear();
     }
 
-    fn relax(&mut self, heap: &mut BinaryHeap<Item>, i: usize, cost: f64, entry: f64, pred: u32, rev: bool) {
+    /// Offers a way onto directed edge `i`. One way is kept per directed edge, the
+    /// cheapest; but a dearer way that enters the edge further back can still reach
+    /// targets on it that the kept way has already passed (a place just behind a train
+    /// that must run on to turn back), so those are offered as goals directly.
+    #[allow(clippy::too_many_arguments)]
+    fn relax(
+        &mut self,
+        heap: &mut BinaryHeap<Item>,
+        offer: Offer<'_>,
+        i: usize,
+        cost: f64,
+        entry: f64,
+        pred: u32,
+        rev: bool,
+    ) {
         if cost < self.dist[i] {
             if self.dist[i].is_infinite() {
                 self.touched.push(i);
@@ -101,6 +116,15 @@ impl Router {
             self.pred[i] = pred;
             self.via_reverse[i] = rev;
             heap.push(Item { cost, state: i, goal: None });
+        } else if entry < self.entry[i] - EPS {
+            let de = DirEdge::from_index(i);
+            for (t, &(tde, stop)) in offer.targets.iter().enumerate() {
+                if tde == de && stop >= entry - EPS && stop < self.entry[i] - EPS {
+                    let per_metre = seconds_per_metre(offer.net, de, offer.max_speed, offer.rules);
+                    let cost = cost + (stop - entry).max(0.0) * per_metre + (offer.extra)(de);
+                    heap.push(Item { cost, state: i, goal: Some((t, pred, rev)) });
+                }
+            }
         }
     }
 
@@ -119,14 +143,15 @@ impl Router {
     ) -> Option<Route> {
         self.reset(net.edge_slots() * 2);
         let mut heap = BinaryHeap::new();
+        let offer = Offer { net, rules, targets, max_speed, extra };
         for s in starts {
             if net.edge(s.de.edge).is_some() {
-                self.relax(&mut heap, s.de.index(), s.cost, s.pos, NONE, s.reversed);
+                self.relax(&mut heap, offer, s.de.index(), s.cost, s.pos, NONE, s.reversed);
             }
         }
         while let Some(item) = heap.pop() {
-            if let Some((target, _)) = item.goal {
-                return Some(self.rebuild(item.state, targets[target].1, item.cost));
+            if let Some((target, pred, rev)) = item.goal {
+                return Some(self.rebuild(item.state, pred, rev, targets[target].1, item.cost));
             }
             let i = item.state;
             if item.cost > self.dist[i] {
@@ -141,47 +166,60 @@ impl Router {
             for (t, &(tde, stop)) in targets.iter().enumerate() {
                 if tde == de && stop >= entry - EPS {
                     let cost = item.cost + (stop - entry).max(0.0) * per_metre + extra_here;
-                    heap.push(Item { cost, state: i, goal: Some((t, stop)) });
+                    let goal = Some((t, self.pred[i], self.via_reverse[i]));
+                    heap.push(Item { cost, state: i, goal });
                 }
             }
             let out = item.cost + (len - entry).max(0.0) * per_metre + extra_here;
             let (_, next) = net.next(de);
             for n in next {
-                self.relax(&mut heap, n.index(), out, 0.0, i as u32, false);
+                self.relax(&mut heap, offer, n.index(), out, 0.0, i as u32, false);
             }
             if edge.spec.reversible && len >= train_length - EPS {
                 let back = de.reverse();
                 let cost = out + rules.reversal_cost;
-                self.relax(&mut heap, back.index(), cost, train_length.min(len), i as u32, true);
+                self.relax(&mut heap, offer, back.index(), cost, train_length.min(len), i as u32, true);
             }
         }
         None
     }
 
-    fn rebuild(&self, last: usize, stop: f64, cost: f64) -> Route {
+    /// The route ending on directed edge `last`, entered from `pred` (turning back if
+    /// `rev`).
+    fn rebuild(&self, last: usize, pred: u32, rev: bool, stop: f64, cost: f64) -> Route {
         let mut chain = Vec::new();
-        let mut i = last;
-        loop {
-            chain.push(i);
-            let p = self.pred[i];
-            if p == NONE {
-                break;
-            }
-            i = p as usize;
+        let mut p = pred;
+        while p != NONE {
+            chain.push(p as usize);
+            p = self.pred[p as usize];
             if chain.len() > self.touched.len() + 1 {
                 break; // Defensive: a corrupt chain must not loop forever.
             }
         }
         chain.reverse();
-        let mut steps = Vec::with_capacity(chain.len() + 1);
+        let mut steps = Vec::with_capacity(chain.len() + 2);
         for &i in &chain {
             if self.via_reverse[i] {
                 steps.push(Step::Reverse);
             }
             steps.push(Step::Edge(DirEdge::from_index(i)));
         }
+        if rev {
+            steps.push(Step::Reverse);
+        }
+        steps.push(Step::Edge(DirEdge::from_index(last)));
         Route { steps, stop, cost }
     }
+}
+
+/// What every offer of a way onto an edge needs to see, to price targets on it.
+#[derive(Clone, Copy)]
+struct Offer<'a> {
+    net: &'a Network,
+    rules: &'a Rules,
+    targets: &'a [(DirEdge, f64)],
+    max_speed: f64,
+    extra: &'a dyn Fn(DirEdge) -> f64,
 }
 
 /// Routing cost of a metre: time at the edge's limit (or the train's), scaled up when the

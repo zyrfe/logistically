@@ -30,7 +30,7 @@ pub use deal::{
 };
 pub use economy::{Delivery, Economy, Event, Negotiation};
 pub use judge::{Objection, Reason, Verdict};
-pub use ledger::{Category, Entry, Ledger, Statement};
+pub use ledger::{Bond, BondId, Category, Entry, Ledger, Loan, LoanId, Statement, Totals};
 pub use pricing::{AltTable, AltTransport, Offer};
 
 /// A finite, non-negative number: a quantity, a length, a factor.

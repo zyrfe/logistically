@@ -447,6 +447,10 @@ impl Economy {
                     | Clause::Bond {
                         on: Condition::LineArrives { by, .. },
                         ..
+                    }
+                    | Clause::TownLots {
+                        on: Condition::LineArrives { by, .. },
+                        ..
                     } if !deal.settled[ci] && end > by => {
                         self.deals[k].settled[ci] = true;
                         self.events.push(Event::ConditionLapsed {
@@ -572,7 +576,7 @@ impl Economy {
         let missing = self.requirements(id);
         let b = &mut self.businesses[id.index()];
         if missing.is_empty() {
-            let (party, capital) = (b.party, b.capital_required);
+            let (party, capital) = (b.party, b.capital_required - b.working_capital.min(b.capital_required));
             b.stage = Stage::Operating;
             b.invested += capital;
             b.months_waiting = 0;
@@ -729,7 +733,8 @@ impl Economy {
     fn lapse_proposals(&mut self, end: GameTime) {
         let life = Span::days(30 * tuning::PROPOSAL_LIFETIME_MONTHS);
         for p in &mut self.proposals {
-            if p.status == crate::deal::ProposalStatus::Open && p.made + life <= end {
+            let due = p.expires.unwrap_or(p.made + life);
+            if p.status == crate::deal::ProposalStatus::Open && due <= end {
                 p.status = crate::deal::ProposalStatus::Withdrawn;
                 self.events.push(Event::ProposalWithdrawn(p.id));
             }

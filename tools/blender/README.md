@@ -29,7 +29,8 @@ arguments are the same.
 | `tools/blender/run.sh export assets/blender/boxcar.blend` | Exports one file |
 | `tools/blender/run.sh generate [key ...]` | Builds first-pass models procedurally into `assets/blender/`; skips files that already exist |
 | `tools/blender/run.sh generate --force boxcar` | Rebuilds one from its generator, **throwing away hand edits** |
-| `cargo run -p ttudx_assets --example viewer` | Shows every model; add `-- --model boxcar` for one |
+| `tools/blender/run.sh preview [--yaw DEG] [key ...]` | Renders quick Workbench images of the `.blend` sources (front and rear quarter, back faces culled) into `target/previews/` |
+| `cargo run -p ttudx_assets --example viewer` | Shows every model; add `-- --model boxcar` for one, or `-- --models boxcar,depot,hotel --per-row 4` for a chosen set |
 | `cargo run -p ttudx_assets --example viewer --features hot_reload` | Same, reloading `.glb` files as they are re-exported |
 
 Without the launchers: `blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_all.py -- --force`.
@@ -57,7 +58,10 @@ Without the launchers: `blender -b --factory-startup --python-exit-code 1 -P too
 
 For a whole family of models, a generator in `tools/blender/generators/` is often
 quicker: a Python file with `KEY`, `CLASS` and `build(collection, materials)`, using
-the helpers in `ttudx_blender.py` and `ttudx_kit.py`. Generators only make first passes;
+the helpers in `ttudx_blender.py`, `ttudx_kit.py` (rolling stock) and `ttudx_build.py`
+(walls, roofs, windows, doors, porches, fences, trestle bents). Generators are loaded
+from their files under private module names, so a key may share a name with a Python
+standard module (`platform`). Generators only make first passes;
 once the `.blend` exists, it is the source and the generator will not overwrite it
 without `--force`.
 
@@ -85,10 +89,16 @@ What "front" means:
 - locomotives: the smokebox end; tenders: the end that couples to the engine;
 - cars: the A end (the end without the hand brake);
 - buildings and structures: the side that faces the track (depot platform, water
-  tower spout);
+  tower spout), or for town buildings the street (the front door);
+- tileable pieces (platforms, docks, conveyors): along their length, with the track
+  on their +X side (see Tileable pieces); buffer stops: towards the approaching train;
+- cabooses: the end without the stove and marker lamps; road wagons, ropeway buckets:
+  the way they travel;
 - signals: the face the approaching driver sees; turn the signal to look at the
   trains it governs. Arms extend to the driver's right (Blender -X);
-- tents: the door.
+- tents: the door;
+- tunnel portals and culverts: out of the hill or embankment (the bore runs back
+  along -Y); level crossings and trestles: along the track, either way.
 
 The exporter refuses a vehicle whose `coupler_front` is not ahead of `coupler_rear`.
 The viewer draws a yellow arrow beside each model pointing at Bevy's forward; the
@@ -99,7 +109,16 @@ model's front should be at the arrow's head.
 - **Vehicles:** on the track centreline, at **top of rail** (z = 0), midway between the
   coupler faces. Wheels touch z = 0 (flanges dip a few centimetres below).
 - **Everything else:** at **ground level** (z = 0), in the middle of the footprint, or
-  at a meaningful point named in the generator (a signal's mast foot).
+  at a meaningful point named in the generator (a signal's mast foot, a yard crane's
+  slewing axis, the bottom of a ropeway bucket).
+- **Track furniture that sits on the rails** (`buffer_stop`): like a vehicle, on the
+  centreline at top of rail, under the face that trains stop against.
+- **Pieces the track runs on or through** (`trestle_deck`, `tunnel_portal`,
+  `level_crossing`): on the track centreline at **top of rail**, with the track along Y.
+  Top of rail is 0.42 m above the formation. `trestle_deck` is mid-length,
+  `tunnel_portal` is in the plane of the portal's face with +Y out of the hill.
+- **Vegetation and rocks:** on the ground at the trunk (or the middle). They have no
+  front; turn copies at random. Rocks and bushes are sunk a little into the ground.
 
 Leave object transforms unrotated and unscaled where you can; the exporter measures in
 world space, so it is not fatal, but the game will animate bogies and wheels about
@@ -118,6 +137,20 @@ parts by these names. Empties mark points:
 | `lamp_front`, `lamp_rear`, `lamp` | lens centre, facing out | when there is a lamp |
 | `track_centre` | where the nearest track's centreline should run | buildings and structures beside track |
 | `door` | doorway at floor level | buildings, tents |
+| `buffer_face` | face of the buffer beam at coupler height | buffer stops |
+| `chute_mouth` | where a chute or spout lets the load go (child of the moving `spout`) | chutes, elevators, headframes |
+| `outlet`, `inlet` | where dry bulk leaves and enters a bin | bins |
+| `ramp_top`, `gate`, `team_door`, `barn_door` | loading ramp top at car-floor height, gateways, other doors | pens, sheds, farms |
+| `hook` | crane hook | cranes |
+| `rope_left`, `rope_right`; `rope` | rope centre in each tower saddle; rope centre under a bucket's wheels | aerial ropeways |
+| `belt_front`, `belt_rear` | top of the belt on the centreline at each end | conveyors |
+| `load`, `wagon_front`, `wagon_rear` | bed floor centre and axle centres on the ground | road wagons |
+| `shaft`, `stack`, `charging`, `casting`, `log_deck`, `lumber`, `larry_track` | working points named in each generator's docstring | industry |
+| `lamp_rear_left` | the second rear marker lamp (`lamp_rear` is the right-hand one) | cabooses |
+| `top` | top of the cap (`trestle_bent`, 6.0 m up: the underside of the deck's stringers, 0.85 m below top of rail); top of the coping (`culvert`) | civil works |
+| `wire_1` ... `wire_4` | top of each insulator, from -X to +X, where a wire rests | telegraph poles |
+| `road_left`, `road_right` | the road's centreline where a crossing's approaches meet the ground | level crossings |
+| `bucket` | bottom of the hanging bucket | wells |
 
 Moving parts are separate objects with their origin on the axis they turn about:
 
@@ -128,10 +161,27 @@ Moving parts are separate objects with their origin on the axis they turn about:
   about local X. The origin's height above rail is the wheel radius, so the game can
   spin them at `speed / height`.
 - `arm` (signal): turns about its local Y (Bevy -Z) at its origin; `spout` (water
-  tower): turns about its local X at its hinge.
+  tower, coal chute, grain elevator): turns about its local X at its hinge, positive
+  raising it; `target` (switch stand) and `jib` (yard crane): turn about local Z at
+  their origin; `sheave` (headframe): spins about local X at its axle.
 
 Everything else on a vehicle can be one `body` mesh. Fewer objects is better for the
 game: each object becomes an entity, each material on it a draw.
+
+### Tileable pieces
+
+Platforms, docks, conveyors, trestle decks, retaining walls and fences are laid end to
+end. They run along Blender Y, their
+ends are flat, and their cross-section is constant (posts and idlers repeat at a pitch
+that divides the length, inset half a pitch from each end), so copies placed every
+manifest `length` butt together with no gap or overlap. A tileable piece beside a
+track has the track along its +X side; turn it 180 degrees for the other side. A `trestle_deck` carries the track on itself
+instead, centred on it; it wants a `trestle_bent` under every tile joint and every
+tile's middle (every 5 m), each standing on the ground with its `top` at the
+stringers' underside: scale the bent along Z only by (height wanted / 6.0), or stack
+bents for very tall bridges. A `retaining_wall` faces +X, towards the track, and can
+also be scaled along Z. The `ttudx_assets` tests check that every tileable model is
+exactly one tile long.
 
 ### Not exported
 
@@ -192,6 +242,8 @@ z = 0, when a model is over budget, or when a material uses an image.
 | `run.sh`, `run.cmd` | launchers that find Blender |
 | `export.py`, `export_all.py` | exporters (logic in `ttudx_export.py`) |
 | `generate.py`, `generators/*.py` | first-pass model generators |
+| `preview.py` | quick Workbench renders of the `.blend` sources, for checking by eye |
 | `ttudx_blender.py` | shared constants (gauge, budgets, classes), materials, mesh builder |
-| `ttudx_kit.py` | railway parts: wheelsets, trucks, couplers, underframes, reference track |
+| `ttudx_kit.py` | the shared palette, railway parts: wheelsets, trucks, couplers, underframes, reference track |
+| `ttudx_build.py` | building parts: walls and gables, roofs, windows, doors, porches, steps, fences, trestle bents, `recentre` |
 | `ttudx_manifest.py` | reads and writes `manifest.ron` |

@@ -199,6 +199,10 @@ pub struct Business {
     pub needs: Vec<Need>,
     pub fixed_per_month: Money,
     pub capital_required: Money,
+    /// The part of `capital_required` kept in hand as working capital when it opens,
+    /// rather than sunk into the works.
+    #[serde(default)]
+    pub working_capital: Money,
     /// Capital sunk into it so far; sets what it sells for if it fails.
     pub invested: Money,
     pub owners: Vec<Holding>,
@@ -228,6 +232,7 @@ impl Business {
             needs: spec.needs,
             fixed_per_month: spec.fixed_per_month,
             capital_required: spec.capital_required,
+            working_capital: Money::ZERO,
             invested: if spec.operating {
                 spec.capital_required
             } else {
@@ -355,6 +360,29 @@ impl Business {
         let short = 1.0 - self.planned_staffing();
         need.own_value
             .scaled(1.0 + tuning::UNDERSTAFFED_COST_PENALTY * short)
+    }
+
+    /// What the inputs it buys cost, at their prices at source, for each unit of output
+    /// it ships: a mill cannot pay more to have its lumber carried than the lumber is
+    /// worth after paying for the logs. Spread evenly over every output unit, whatever
+    /// its kind; zero for a business that buys nothing in.
+    pub fn input_cost_per_output(&self) -> Money {
+        let out: f64 = self
+            .needs
+            .iter()
+            .filter(|n| n.direction == Direction::Out)
+            .map(|n| n.per_month)
+            .sum();
+        if out <= 0.0 {
+            return Money::ZERO;
+        }
+        let bought: f64 = self
+            .needs
+            .iter()
+            .filter(|n| n.direction == Direction::In)
+            .map(|n| n.counterpart_price.as_dollars() * n.per_month)
+            .sum();
+        Money::dollars(bought / out)
     }
 
     /// The (from, to) sites of a need.

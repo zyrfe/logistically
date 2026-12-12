@@ -149,6 +149,73 @@ impl Towns {
         Ok(sales)
     }
 
+    /// Puts a vacant lot its owner holds on the price list: settlers buy it at the
+    /// asking price when they want a lot, as they buy the townsite company's.
+    pub fn list_plot(&mut self, plot: PlotId, owner: PartyId) -> Result<Money, TownError> {
+        let p = self.plot(plot).ok_or(TownError::UnknownPlot(plot))?;
+        if p.owner != owner || p.zone == Zone::Railway {
+            return Err(TownError::NotForSale(plot));
+        }
+        if p.building.is_some() {
+            return Err(TownError::NotVacant(plot));
+        }
+        let asking = p.assessed.scaled(t::PRICE_LIST_MARKUP);
+        self.listed.insert(plot);
+        Ok(asking)
+    }
+
+    /// Takes a lot off the price list: its owner holds it.
+    pub fn unlist_plot(&mut self, plot: PlotId) -> bool {
+        self.listed.remove(&plot)
+    }
+
+    pub fn is_listed(&self, plot: PlotId) -> bool {
+        self.listed.contains(&plot)
+    }
+
+    /// Auctions a vacant lot its owner holds to local bidders, whatever the townsite
+    /// company's own sale policy: a railway selling lots it was given. The lot stays
+    /// the owner's if no bid meets the reserve.
+    pub fn auction_own_plot(&mut self, plot: PlotId, owner: PartyId, reserve: Money) -> Result<Sale, TownError> {
+        let p = self.plot(plot).ok_or(TownError::UnknownPlot(plot))?;
+        if p.owner != owner || p.zone == Zone::Railway {
+            return Err(TownError::NotForSale(plot));
+        }
+        if p.building.is_some() {
+            return Err(TownError::NotVacant(plot));
+        }
+        let bids = self.local_bids(plot)?;
+        let (winner, price) = run_auction(reserve, &bids)?;
+        self.complete_sale(plot, owner, bids[winner].bidder, price, SaleMethod::Auction)
+    }
+
+    /// Deeds up to `count` vacant town lots from one party to another, as townsite
+    /// proprietors gave a railway part of their plat for bringing the depot. Alternate
+    /// lots are deeded in the order they were surveyed, so the railway gets a share of
+    /// every street, good and poor, as the proprietors kept the rest. Returns the lots
+    /// deeded.
+    pub fn deed_lots(
+        &mut self,
+        town: ttudx_core::TownId,
+        from: PartyId,
+        to: PartyId,
+        count: u32,
+    ) -> Result<Vec<PlotId>, TownError> {
+        self.town(town).ok_or(TownError::UnknownTown(town))?;
+        let mut lots: Vec<PlotId> = self
+            .plots_of(town)
+            .filter(|p| p.owner == from && p.building.is_none())
+            .filter(|p| matches!(p.zone, Zone::Residential | Zone::Commercial))
+            .map(|p| p.id)
+            .collect();
+        lots.sort();
+        let chosen: Vec<PlotId> = lots.iter().copied().step_by(2).take(count as usize).collect();
+        for &plot in &chosen {
+            self.complete_sale(plot, from, to, Money::ZERO, SaleMethod::Gift)?;
+        }
+        Ok(chosen)
+    }
+
     pub(crate) fn complete_sale(
         &mut self,
         plot: PlotId,
@@ -160,6 +227,7 @@ impl Towns {
         let p = self.plot_mut(plot)?;
         p.owner = buyer;
         let town = p.town;
+        self.listed.remove(&plot);
         self.events.push(TownEvent::PlotSold {
             town,
             plot,

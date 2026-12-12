@@ -347,6 +347,59 @@ fn a_plot_auction_pays_the_townsite_company() {
 }
 
 #[test]
+fn lots_deeded_to_the_railway_are_its_own_and_settlers_buy_those_it_lists() {
+    let mut towns = Towns::new(9, GameTime(0));
+    towns.migration_mode = MigrationMode::SettleDirectlyWithoutTransport;
+    let town = towns.found_town(&site("Giftford", P2::new(0.0, 0.0), PlatPlan::TTown), &flat, GameTime(0)).unwrap();
+    towns.take_events();
+    let deeded = towns.deed_lots(town, LAND_CO, RAILWAY, 20).unwrap();
+    assert_eq!(deeded.len(), 20);
+    assert!(deeded.iter().all(|p| towns.plot(*p).unwrap().owner == RAILWAY));
+    let gifts = towns.take_events();
+    assert!(gifts.iter().all(|e| matches!(e, TownEvent::PlotSold { method: SaleMethod::Gift, price, .. } if *price == Money::ZERO)));
+    // Alternate lots, so the railway has some of each kind and the proprietors keep
+    // the rest.
+    let zone = |p: &PlotId| towns.plot(*p).unwrap().zone;
+    assert!(deeded.iter().any(|p| zone(p) == Zone::Residential) && deeded.iter().any(|p| zone(p) == Zone::Commercial));
+    assert!(towns.plots_of(town).any(|p| p.owner == LAND_CO && p.zone == Zone::Commercial));
+
+    // Held lots are not sold; listed ones are, to settlers, and the money is the
+    // railway's. The townsite company sells nothing of its own here.
+    towns.set_sale_policy(town, SalePolicy::Withheld).unwrap();
+    let residential: Vec<PlotId> = deeded.iter().copied().filter(|p| towns.plot(*p).unwrap().zone == Zone::Residential).collect();
+    for &p in &residential {
+        towns.list_plot(p, RAILWAY).unwrap();
+    }
+    assert!(towns.list_plot(deeded[0], LAND_CO).is_err(), "only the owner lists a lot");
+    let jobs = [posting(1, P2::new(400.0, 300.0), 120, 45.0)];
+    let conditions = [TownConditions { town, service: 0.8, goods: 0.9 }];
+    let inputs = Inputs { jobs: &jobs, conditions: &conditions, ..Inputs::default() };
+    towns.advance(month(6), &inputs, &flat).unwrap();
+    let events = towns.take_events();
+    let sold: Vec<(PartyId, Money)> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            TownEvent::PlotSold { seller, buyer, price, method: SaleMethod::PriceList, .. } if buyer == SETTLERS => Some((seller, price)),
+            _ => None,
+        })
+        .collect();
+    assert!(!sold.is_empty(), "settlers bought listed lots");
+    assert!(sold.iter().all(|(seller, price)| *seller == RAILWAY && *price > Money::ZERO));
+    assert!(residential.iter().any(|p| towns.plot(*p).unwrap().owner == SETTLERS && !towns.is_listed(*p)));
+
+    // The railway may also put one of its lots under the hammer, though the
+    // proprietors sell nothing: a reserve no local bid meets keeps it the railway's.
+    let held = *deeded.iter().find(|p| towns.plot(**p).unwrap().owner == RAILWAY).unwrap();
+    let assessed = towns.plot(held).unwrap().assessed;
+    assert!(matches!(towns.auction_own_plot(held, RAILWAY, assessed.scaled(10.0)), Err(TownError::ReserveNotMet { .. })));
+    assert_eq!(towns.plot(held).unwrap().owner, RAILWAY);
+    assert!(towns.auction_own_plot(held, LAND_CO, Money::ZERO).is_err(), "only the owner auctions a lot");
+    let sale = towns.auction_own_plot(held, RAILWAY, assessed.scaled(0.5)).unwrap();
+    assert_eq!((sale.seller, sale.buyer, sale.method), (RAILWAY, SETTLERS, SaleMethod::Auction));
+    assert!(sale.price >= assessed.scaled(0.5));
+}
+
+#[test]
 fn gouging_rent_and_store_prices_bring_a_strike() {
     let run = |rent: f64, markup: f64| -> bool {
         let mut towns = Towns::new(9, GameTime(0));

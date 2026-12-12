@@ -7,6 +7,7 @@ never overwritten unless --force is given, because hand edits live there.
 """
 
 import importlib
+import importlib.util
 import os
 import sys
 
@@ -19,11 +20,20 @@ GENERATOR_DIR = os.path.join(tb.TOOLS_DIR, "generators")
 
 
 def generator_modules():
-    sys.path.insert(0, GENERATOR_DIR)
+    """Every generator, loaded from its file under a private module name, so a key that
+    happens to match a standard module (`platform`) still finds its own generator."""
     names = sorted(
         f[:-3] for f in os.listdir(GENERATOR_DIR) if f.endswith(".py") and not f.startswith("_")
     )
-    return {name: importlib.import_module(name) for name in names}
+    modules = {}
+    for name in names:
+        spec = importlib.util.spec_from_file_location(
+            f"ttudx_generator_{name}", os.path.join(GENERATOR_DIR, f"{name}.py")
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        modules[name] = mod
+    return modules
 
 
 def main():

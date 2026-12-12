@@ -5,6 +5,8 @@
 //! ```text
 //! cargo run -p ttudx_assets --example viewer [--features hot_reload] -- [options]
 //!   --model <key>     show only this model (an unknown key shows the unknown stand-in)
+//!   --models <a,b,c>  show only these models, in this order (for contact sheets)
+//!   --per-row <n>     models per row (default 6)
 //!   --shot <file.png> wait for the models to load, save a screenshot and exit
 //!   --yaw <degrees>   camera bearing (0 looks from behind the models, 180 from the front)
 //!   --pitch <degrees> camera elevation
@@ -31,6 +33,8 @@ const PER_ROW: usize = 6;
 #[derive(Resource, Clone, Default)]
 struct Args {
     model: Option<String>,
+    models: Vec<String>,
+    per_row: Option<usize>,
     shot: Option<PathBuf>,
     yaw: Option<f32>,
     pitch: Option<f32>,
@@ -51,6 +55,17 @@ fn parse_args() -> Args {
         };
         match a.as_str() {
             "--model" => args.model = it.next(),
+            "--models" => {
+                args.models = it
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            }
+            "--per-row" => args.per_row = num("--per-row").map(|n| n.max(1.0) as usize),
             "--shot" => args.shot = it.next().map(PathBuf::from),
             "--yaw" => args.yaw = num("--yaw"),
             "--pitch" => args.pitch = num("--pitch"),
@@ -119,6 +134,7 @@ fn setup(
 ) {
     let keys: Vec<String> = match &args.model {
         Some(k) => vec![k.clone()],
+        None if !args.models.is_empty() => args.models.clone(),
         None => {
             let mut keys: Vec<String> = library.keys().map(str::to_owned).collect();
             // Vehicles first, in manifest order, then everything else.
@@ -129,10 +145,11 @@ fn setup(
     let is_vehicle = |k: &str| library.entry(k).is_some_and(|e| e.class.is_vehicle());
 
     // Rows of up to PER_ROW models; vehicles and the rest never share a row.
+    let per_row = args.per_row.unwrap_or(PER_ROW);
     let mut rows: Vec<Vec<String>> = Vec::new();
     for key in &keys {
         match rows.last_mut() {
-            Some(row) if row.len() < PER_ROW && is_vehicle(&row[0]) == is_vehicle(key) => {
+            Some(row) if row.len() < per_row && is_vehicle(&row[0]) == is_vehicle(key) => {
                 row.push(key.clone())
             }
             _ => rows.push(vec![key.clone()]),

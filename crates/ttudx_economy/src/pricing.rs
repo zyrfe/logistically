@@ -3,7 +3,8 @@
 //!
 //! - the *headroom*: what a unit is worth to it less what it costs at the other end (an
 //!   input's value in production less its purchase price; an output's market price less
-//!   its cost of making). Pay more than this and moving the unit loses money.
+//!   its cost of making and of the inputs bought to make it). Pay more than this and
+//!   moving the unit loses money.
 //! - the *alternative*: its next-best way to move a unit, such as a wagon team. Nobody
 //!   pays the railway more than that. With no alternative it can only do without, so
 //!   the headroom alone is the ceiling.
@@ -94,7 +95,9 @@ pub fn headroom(business: &Business, need_index: usize, counterpart_price: Money
     let need = business.needs.get(need_index)?;
     Some(match need.direction {
         Direction::In => need.own_value - counterpart_price,
-        Direction::Out => counterpart_price - business.unit_cost(need),
+        Direction::Out => {
+            counterpart_price - business.unit_cost(need) - business.input_cost_per_output()
+        }
     })
 }
 
@@ -233,6 +236,20 @@ mod tests {
         let mill = mill();
         assert!(price_offer(&mill, 0, Money::dollars(9.0), &AltTable::new()).is_none());
         assert!(price_offer(&mill, 7, Money::dollars(2.0), &AltTable::new()).is_none());
+    }
+
+    #[test]
+    fn a_works_that_buys_its_inputs_offers_only_what_is_left_after_paying_for_them() {
+        // Lumber sells at $16 and costs $2 to saw, but each unit takes $7.20 of logs.
+        let mut mill = mill();
+        mill.needs = vec![
+            Need::input(COAL, SiteId(2), 180.0, Money::dollars(4.0), Money::dollars(6.0)),
+            Need::output(CommodityId(1), SiteId(3), 100.0, Money::dollars(16.0), Money::dollars(2.0)),
+        ];
+        assert_eq!(mill.input_cost_per_output(), Money::dollars(7.2));
+        assert_eq!(headroom(&mill, 1, Money::dollars(16.0)), Some(Money::dollars(6.8)));
+        // The input's own headroom is unchanged.
+        assert_eq!(headroom(&mill, 0, Money::dollars(4.0)), Some(Money::dollars(2.0)));
     }
 
     #[test]

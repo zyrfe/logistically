@@ -15,7 +15,7 @@ use crate::value::Market;
 use crate::world::Towns;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use ttudx_core::{GameTime, Ground, Money, SiteId, Span, TownId};
+use ttudx_core::{GameTime, Ground, Money, PartyId, SiteId, Span, TownId};
 
 /// Conditions at a town this month, from other subsystems.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -457,7 +457,7 @@ impl Towns {
         let (mut units, mut shops, mut civic) = (0.0, 0.0, 0usize);
         let (mut residential, mut vacant) = (0usize, 0usize);
         let mut owned: Vec<(PlotId, Money)> = Vec::new();
-        let mut buyable: Vec<(PlotId, Money, Money)> = Vec::new();
+        let mut buyable: Vec<(PlotId, Money, Money, PartyId)> = Vec::new();
         for p in self.plots_of(town) {
             match p.building.map(|b| b.kind) {
                 Some(BuildingKind::House) => units += 1.0,
@@ -468,15 +468,18 @@ impl Towns {
                 Some(BuildingKind::Church | BuildingKind::School | BuildingKind::Hall) => civic += 1,
                 Some(_) => {}
                 None if p.zone == Zone::Residential => {
+                    let listed = self.listed.contains(&p.id);
                     if p.owner == residents {
                         owned.push((p.id, p.assessed));
                         vacant += 1;
-                    } else if p.owner == company {
+                    } else if (p.owner == company && selling) || listed {
                         vacant += 1;
                         let asking = p.assessed.scaled(t::PRICE_LIST_MARKUP);
-                        if selling && asking <= budget {
-                            buyable.push((p.id, p.assessed, asking));
+                        if asking <= budget {
+                            buyable.push((p.id, p.assessed, asking, p.owner));
                         }
+                    } else if p.owner == company {
+                        vacant += 1;
                     }
                 }
                 None => {}
@@ -504,8 +507,8 @@ impl Towns {
             for _ in 0..to_build {
                 let plot = if let Some((id, _)) = owned.next() {
                     id
-                } else if let Some((id, _, asking)) = buyable.next()
-                    && self.complete_sale(id, company, residents, asking, SaleMethod::PriceList).is_ok()
+                } else if let Some((id, _, asking, seller)) = buyable.next()
+                    && self.complete_sale(id, seller, residents, asking, SaleMethod::PriceList).is_ok()
                 {
                     id
                 } else {
@@ -538,28 +541,29 @@ impl Towns {
         let tw = self.town(town)?;
         let (residents, company, policy) = (tw.residents, tw.townsite_company, tw.sale_policy);
         let mut owned: Option<(PlotId, Money)> = None;
-        let mut buyable: Option<(PlotId, Money)> = None;
+        let mut buyable: Option<(PlotId, Money, Money, PartyId)> = None;
         for p in self.plots_of(town) {
             if p.zone != zone || p.building.is_some() {
                 continue;
             }
+            let listed = self.listed.contains(&p.id) && zone != Zone::Civic;
             if p.owner == residents {
                 if owned.is_none_or(|o| p.assessed > o.1) {
                     owned = Some((p.id, p.assessed));
                 }
-            } else if p.owner == company && policy == SalePolicy::PriceList {
+            } else if (p.owner == company && policy == SalePolicy::PriceList) || listed {
                 let asking = if zone == Zone::Civic { Money::ZERO } else { p.assessed.scaled(t::PRICE_LIST_MARKUP) };
                 if asking <= budget && buyable.is_none_or(|b| p.assessed > b.1) {
-                    buyable = Some((p.id, asking));
+                    buyable = Some((p.id, p.assessed, asking, p.owner));
                 }
             }
         }
         if let Some((id, _)) = owned {
             return Some(id);
         }
-        let (id, price) = buyable?;
+        let (id, _, price, seller) = buyable?;
         let method = if zone == Zone::Civic { SaleMethod::Offer } else { SaleMethod::PriceList };
-        self.complete_sale(id, company, residents, price, method).ok()?;
+        self.complete_sale(id, seller, residents, price, method).ok()?;
         Some(id)
     }
 

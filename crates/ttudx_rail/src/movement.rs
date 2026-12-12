@@ -52,6 +52,9 @@ impl Railway {
             self.update(id, time);
         }
         self.now = self.now.max(end);
+        // So that signals can be shown without changing anything.
+        self.ensure_units();
+        self.ensure_blocks();
     }
 
     /// Asks for the train to be looked at at time `t`, replacing any earlier request.
@@ -164,6 +167,25 @@ impl Railway {
 
     /// Starts the train's current order, skipping past orders that are already done.
     fn start_order(&mut self, id: TrainId, t: f64) {
+        if self.trains[id.index()].as_ref().expect("live").v > 0.0 {
+            self.start_order_moving(id);
+            return;
+        }
+        if let Some(dest) = self.trains[id.index()].as_ref().expect("live").detour {
+            let train = self.trains[id.index()].as_mut().expect("live");
+            train.needs_plan = false;
+            train.reported = false;
+            match self.plan(id, dest, false, false) {
+                Some(false) => {
+                    let train = self.trains[id.index()].as_mut().expect("live");
+                    train.status = TrainStatus::Running;
+                    train.at_location = None;
+                    return;
+                }
+                // Already there, or it cannot get there after all: on with the orders.
+                _ => self.trains[id.index()].as_mut().expect("live").detour = None,
+            }
+        }
         let n = self.trains[id.index()].as_ref().expect("live").orders.len();
         for _ in 0..=n {
             let train = self.trains[id.index()].as_mut().expect("live");
@@ -197,7 +219,7 @@ impl Railway {
                         self.trains[id.index()].as_mut().expect("live").needs_plan = false;
                         continue;
                     }
-                    match self.plan(id, dest, false) {
+                    match self.plan(id, dest, false, false) {
                         Some(true) => {
                             self.arrive(id, dest);
                             continue;
@@ -220,8 +242,114 @@ impl Railway {
         }
     }
 
+    /// A moving train given new orders. If they send it on ahead and it can have track
+    /// at least as far as it would need to stop, it runs straight on; otherwise (they
+    /// turn it back, stop it, or the way on is taken) it brakes to a stand within the
+    /// track it already holds, and takes them from there. A train is never stopped
+    /// dead or turned round at speed.
+    fn start_order_moving(&mut self, id: TrainId) {
+        let train = self.trains[id.index()].as_mut().expect("live");
+        train.needs_plan = false;
+        train.reported = false;
+        if train.order_idx >= train.orders.len() && train.repeat {
+            train.order_idx = 0;
+        }
+        let dest = match (train.detour, train.orders.get(train.order_idx)) {
+            (Some(detour), _) => Some(detour),
+            (None, Some(crate::Order::GoTo(dest))) => Some(*dest),
+            _ => None,
+        };
+        if let Some(dest) = dest
+            && self.plan_on_the_move(id, dest)
+        {
+            let train = self.trains[id.index()].as_mut().expect("live");
+            train.status = TrainStatus::Running;
+            train.at_location = None;
+            return;
+        }
+        self.stop_then_replan(id);
+    }
+
+    /// Where a moving train would come to a stand braking normally from now, as an
+    /// odometer reading, never beyond its limit.
+    fn stopping_point(&self, id: TrainId) -> f64 {
+        let train = self.trains[id.index()].as_ref().expect("live");
+        let b = physics::braking(&self.track_under(train), &self.rules);
+        (train.odo + physics::braking_distance(train.v, b)).min(train.limit)
+    }
+
+    /// Sets a new route for a moving train and takes track along it as far as the train
+    /// would need to stop. If that cannot be had, puts everything back as it was and
+    /// returns false.
+    fn plan_on_the_move(&mut self, id: TrainId, dest: Destination) -> bool {
+        let stop = self.stopping_point(id);
+        let train = self.trains[id.index()].as_ref().expect("live");
+        let before = Reservation {
+            held: train.held.clone(),
+            limit: train.limit,
+            route: train.route.clone(),
+            route_idx: train.route_idx,
+            route_stop: train.route_stop,
+            destination: train.destination,
+            walk: train.walk,
+            walk_switch: train.walk_switch,
+            walk_done: train.walk_done,
+        };
+        if self.plan(id, dest, false, true) != Some(false) {
+            // Nothing was changed.
+            return false;
+        }
+        for _ in 0..64 {
+            let train = self.trains[id.index()].as_ref().expect("live");
+            if train.limit >= stop - EPS {
+                return true;
+            }
+            if train.walk_done.is_some() || self.try_extend(id).is_err() {
+                break;
+            }
+        }
+        // Let go of what the new route took, and take back the old reservation. Nothing
+        // else has run meanwhile, so it is all still free.
+        self.release_ahead(id);
+        for h in &before.held {
+            let state = &mut self.units[h.unit.index()];
+            debug_assert!(state.train.is_none_or(|t| t == id));
+            state.train = Some(id);
+        }
+        let train = self.trains[id.index()].as_mut().expect("live");
+        train.held = before.held;
+        train.limit = before.limit;
+        train.route = before.route;
+        train.route_idx = before.route_idx;
+        train.route_stop = before.route_stop;
+        train.destination = before.destination;
+        train.walk = before.walk;
+        train.walk_switch = before.walk_switch;
+        train.walk_done = before.walk_done;
+        false
+    }
+
+    /// Has a moving train brake to a stand where it normally would, letting go of the
+    /// track beyond, and look at its orders again once it stands.
+    fn stop_then_replan(&mut self, id: TrainId) {
+        let stop = self.stopping_point(id);
+        self.release_beyond(id, stop);
+        let train = self.trains[id.index()].as_mut().expect("live");
+        train.walk_done = Some(LegEnd::Stop);
+        train.status = TrainStatus::Running;
+        train.at_location = None;
+    }
+
     fn arrive(&mut self, id: TrainId, dest: Destination) {
         let train = self.trains[id.index()].as_mut().expect("live");
+        if train.detour == Some(dest) {
+            // Out of the way: on with its orders from here.
+            train.detour = None;
+            train.route.clear();
+            train.route_idx = 0;
+            train.walk_done = None;
+            return;
+        }
         train.at_location = match dest {
             Destination::Location(l) => Some(l),
             _ => None,
@@ -234,15 +362,44 @@ impl Railway {
     }
 
     /// Where a destination can be reached: (directed edge, stop position) pairs.
-    fn targets(&self, dest: Destination) -> Vec<(DirEdge, f64)> {
+    pub(crate) fn targets(&self, dest: Destination) -> Vec<(DirEdge, f64)> {
         let mut out = Vec::new();
         match dest {
             Destination::Location(l) => {
                 if let Some(loc) = self.net.location(l) {
-                    for &(e, a, b) in &loc.stretches {
-                        let len = self.net.edge(e).map_or(0.0, |e| e.length());
-                        out.push((DirEdge::new(e, crate::Dir::Forward), b));
-                        out.push((DirEdge::new(e, crate::Dir::Backward), len - a));
+                    // A stretch that runs to the end of its edge and is carried on by
+                    // another stretch beyond a plain node is one stretch with it, so a
+                    // train stops at the far end of both (as after an edge is split).
+                    let continued = |de: DirEdge| -> bool {
+                        let (_, next) = self.net.next(de);
+                        let next: Vec<DirEdge> = next.collect();
+                        let [n] = next.as_slice() else { return false };
+                        n.edge != de.edge
+                            && loc.stretches.iter().any(|&(e, a, b)| {
+                                e == n.edge
+                                    && match n.dir {
+                                        crate::Dir::Forward => a <= EPS,
+                                        crate::Dir::Backward => b >= self.net.length(*n) - EPS,
+                                    }
+                            })
+                    };
+                    for skip in [true, false] {
+                        for &(e, a, b) in &loc.stretches {
+                            let len = self.net.edge(e).map_or(0.0, |e| e.length());
+                            let forward = DirEdge::new(e, crate::Dir::Forward);
+                            let backward = DirEdge::new(e, crate::Dir::Backward);
+                            if !(skip && b >= len - EPS && continued(forward)) {
+                                out.push((forward, b));
+                            }
+                            if !(skip && a <= EPS && continued(backward)) {
+                                out.push((backward, len - a));
+                            }
+                        }
+                        // A location that runs all the way round a circuit has no far end;
+                        // then every stretch end will do.
+                        if !out.is_empty() {
+                            break;
+                        }
                     }
                 }
             }
@@ -267,8 +424,9 @@ impl Railway {
     }
 
     /// Finds and sets a route from where the train stands. `Some(true)` if it is already
-    /// there; `None` if there is no way. With `avoid`, track others hold costs extra.
-    fn plan(&mut self, id: TrainId, dest: Destination, avoid: bool) -> Option<bool> {
+    /// there; `None` if there is no way. Neither changes anything. With `avoid`, track
+    /// others hold costs extra. A `moving` train may not turn back where it is.
+    fn plan(&mut self, id: TrainId, dest: Destination, avoid: bool, moving: bool) -> Option<bool> {
         let targets = self.targets(dest);
         if targets.is_empty() {
             return None;
@@ -278,7 +436,8 @@ impl Railway {
         let &(tde, ts) = train.trail.back()?;
         let hpos = train.odo - hs;
         let tpos = (train.odo - train.consist.length - ts).max(0.0);
-        if !matches!(dest, Destination::Couple(_))
+        if !moving
+            && !matches!(dest, Destination::Couple(_))
             && targets.iter().any(|&(de, stop)| de == hde && (stop - hpos).abs() < 0.5)
         {
             return Some(true);
@@ -292,6 +451,7 @@ impl Railway {
                 reversed: true,
             },
         ];
+        let starts = if moving { &starts[..1] } else { &starts[..] };
         let (length, vmax) = (train.consist.length, train.consist.max_speed);
         let Railway { router, net, units, rules, .. } = self;
         // Standing cuts always count against a route (they rarely move); other trains
@@ -310,7 +470,7 @@ impl Railway {
             });
             if taken { rules.blocked_cost } else { 0.0 }
         };
-        let route = router.find(net, rules, &starts, &targets, length, vmax, &extra)?;
+        let route = router.find(net, rules, starts, &targets, length, vmax, &extra)?;
         self.release_ahead(id);
         let switch = self.last_switch_under(id);
         let train = self.trains[id.index()].as_mut().expect("live");
@@ -429,6 +589,11 @@ impl Railway {
                         self.reverse(id);
                         continue;
                     }
+                    Some(LegEnd::Stop) => {
+                        self.trains[id.index()].as_mut().expect("live").needs_plan = true;
+                        self.schedule(id, t);
+                        return;
+                    }
                     Some(LegEnd::Couple(c)) => {
                         if self.couple(id, c).is_err() {
                             let train = self.trains[id.index()].as_mut().expect("live");
@@ -449,6 +614,8 @@ impl Railway {
                 train.status = TrainStatus::Running;
                 train.reported = false;
             }
+            train.blocked_by = None;
+            train.gridlock_reported = false;
             self.set_phase(id, t, track);
             return;
         }
@@ -462,6 +629,9 @@ impl Railway {
             train.status = TrainStatus::Held;
             train.held_since = t;
             train.reported = false;
+        }
+        if let Some(r) = refusal {
+            train.blocked_by = Some(r.by);
         }
         if !train.reported
             && let Some(r) = refusal
@@ -478,10 +648,18 @@ impl Railway {
             && let Some(dest) = train.destination
         {
             self.trains[id.index()].as_mut().expect("live").last_replan = t;
-            if self.plan(id, dest, true) == Some(false) && self.try_extend(id).is_ok() {
+            if self.plan(id, dest, true, false) == Some(false) && self.try_extend(id).is_ok() {
                 let train = self.trains[id.index()].as_mut().expect("live");
                 train.status = TrainStatus::Running;
                 self.schedule(id, t);
+                return;
+            }
+        }
+        let train = self.trains[id.index()].as_ref().expect("live");
+        if waited >= self.rules.gridlock_after && t - train.last_untangle >= self.rules.gridlock_after {
+            self.trains[id.index()].as_mut().expect("live").last_untangle = t;
+            self.untangle(id, t);
+            if self.trains[id.index()].as_ref().expect("live").needs_plan {
                 return;
             }
         }
@@ -649,6 +827,19 @@ impl Railway {
         train.t1 = t + dt;
         self.schedule(id, t + dt);
     }
+}
+
+/// A train's reservation and route, kept while a new one is tried.
+struct Reservation {
+    held: std::collections::VecDeque<crate::railway::Held>,
+    limit: f64,
+    route: Vec<Step>,
+    route_idx: usize,
+    route_stop: f64,
+    destination: Option<Destination>,
+    walk: (usize, f64, f64),
+    walk_switch: f64,
+    walk_done: Option<LegEnd>,
 }
 
 /// Speed targets ahead considered at once: the end of authority and the nearest

@@ -10,21 +10,37 @@
 //!   --at railhead     look at the first railhead under construction
 //!   --at end          look at the last free end of track
 //!   --at train        follow the company's first train
+//!   --at line:A:S     look A metres along the starting track from its middle, S to its left
 //!   --speed NAME      start paused, or at watch, slow, normal or fast speed
+//!   --do STEP,STEP    play the game from here: see `script.rs` for the steps
+//!   --fps             log the frame rate every second
+//!   --without A,B     leave parts of the game out, to find what is slow: woods, places,
+//!                     shadows
 //!   --preview A,S     hold the track tool on the last free end, aimed A metres ahead
 //!                     and S metres to the side, as if the cursor were there
 mod camera;
+mod directory;
 mod hud;
+mod inspect;
 mod palette;
+mod places;
 mod scenery;
+mod script;
 mod shot;
+mod signals;
 mod sim;
+mod structures;
 mod terrain_view;
 mod tool;
 mod track_view;
 mod trains;
+mod ui;
+mod woods;
 
 use bevy::prelude::*;
+
+/// The size the game's window opens at, in points.
+pub const WINDOW: (u32, u32) = (1600, 900);
 
 /// What the command line asked for.
 #[derive(Resource, Clone, Debug)]
@@ -35,8 +51,27 @@ pub struct Launch {
     pub shot: Option<std::path::PathBuf>,
     pub view: Option<(f32, f32, f32)>,
     pub at: Option<LookAt>,
-    pub preview: Option<(f32, f32)>,
     pub speed: Option<sim::Speed>,
+    /// Acts to carry out once the game has started, as if the player had asked.
+    pub acts: Vec<String>,
+    /// Whether to log the frame rate.
+    pub fps: bool,
+    /// Parts of the game left out, by name.
+    pub without: Vec<String>,
+    /// Whether to open a window to watch even when only a screenshot was asked for.
+    pub show: bool,
+}
+
+impl Launch {
+    pub fn has(&self, part: &str) -> bool {
+        !self.without.iter().any(|name| name == part)
+    }
+
+    /// A run that only takes a screenshot and quits has nobody watching it: it keeps
+    /// its window off the screen and does not take the keyboard from whatever has it.
+    pub fn hidden(&self) -> bool {
+        self.shot.is_some() && !self.show
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,10 +82,12 @@ pub enum LookAt {
     End,
     /// Follow the company's first train.
     Train,
+    /// Metres along the starting track from its middle, and to its left.
+    Line(f32, f32),
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: ttudx [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train] [--preview AHEAD,ASIDE] [--speed paused|watch|slow|normal|fast]";
+    let usage = "usage: ttudx [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|watch|slow|normal|fast] [--do ACT,ACT...] [--fps] [--without PART,PART...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -58,8 +95,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
         shot: None,
         view: None,
         at: None,
-        preview: None,
         speed: None,
+        acts: Vec::new(),
+        fps: false,
+        without: Vec::new(),
+        show: false,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -73,6 +113,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                     .map_err(|_| format!("--seed takes a whole number\n{usage}"))?;
             }
             "--demo" => launch.demo = true,
+            "--fps" => launch.fps = true,
+            "--show" => launch.show = true,
+            "--without" => launch.without.extend(value("--without")?.split(',').map(str::to_owned)),
             "--days" => {
                 launch.days = value("--days")?
                     .parse()
@@ -95,6 +138,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                     LookAt::End
                 } else if text == "train" {
                     LookAt::Train
+                } else if let Some(rest) = text.strip_prefix("line:") {
+                    let parts: Vec<f32> = rest.split(':').filter_map(|p| p.parse().ok()).collect();
+                    let [ahead, aside] = parts[..] else {
+                        return Err(format!("--at line takes line:AHEAD:ASIDE\n{usage}"));
+                    };
+                    LookAt::Line(ahead, aside)
                 } else {
                     let parts: Vec<f32> = text.split(',').filter_map(|p| p.parse().ok()).collect();
                     let [x, z] = parts[..] else {
@@ -109,7 +158,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                 let [ahead, aside] = parts[..] else {
                     return Err(format!("--preview takes AHEAD,ASIDE\n{usage}"));
                 };
-                launch.preview = Some((ahead, aside));
+                launch.acts.extend(["key:T".into(), "point:0:0".into(), "click".into(), format!("point:{ahead}:{aside}")]);
             }
             "--speed" => {
                 launch.speed = Some(match value("--speed")?.as_str() {
@@ -121,12 +170,29 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                     _ => return Err(format!("--speed takes paused, watch, slow, normal or fast\n{usage}")),
                 });
             }
+            "--do" => launch.acts.extend(value("--do")?.split(',').map(str::to_owned)),
             "-h" | "--help" => return Err(usage.to_string()),
             other => return Err(format!("unknown argument {other:?}\n{usage}")),
         }
     }
     Ok(launch)
 }
+
+/// macOS slows a program nobody can see to a crawl. A run whose window is hidden still
+/// has work to finish, so it says so; elsewhere there is nothing to do.
+#[cfg(target_os = "macos")]
+fn stay_awake() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    let working = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &NSString::from_str("Playing a scripted run with its window hidden"),
+    );
+    // It holds for as long as this is kept, which is until the program ends.
+    std::mem::forget(working);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stay_awake() {}
 
 fn main() -> AppExit {
     let launch = match parse_args(std::env::args().skip(1)) {
@@ -136,13 +202,21 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     };
-    App::new()
-        .add_plugins(
+    let fps = launch.fps;
+    let hidden = launch.hidden();
+    if hidden {
+        stay_awake();
+    }
+    let (woods, places) = (launch.has("woods"), launch.has("places"));
+    let mut app = App::new();
+    app.add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "TTUDX".into(),
-                        resolution: (1600, 900).into(),
+                        resolution: WINDOW.into(),
+                        visible: !hidden,
+                        focused: !hidden,
                         ..default()
                     }),
                     ..default()
@@ -152,17 +226,42 @@ fn main() -> AppExit {
         .insert_resource(launch)
         .add_plugins((
             ttudx_assets::ModelsPlugin::default(),
+            ui::UiPlugin,
             sim::SimPlugin,
+            script::ScriptPlugin,
             camera::CameraPlugin,
             terrain_view::TerrainViewPlugin,
             track_view::TrackViewPlugin,
             tool::ToolPlugin,
             hud::HudPlugin,
             scenery::SceneryPlugin,
+            structures::StructuresPlugin,
             trains::TrainsPlugin,
+            inspect::InspectPlugin,
+            directory::DirectoryPlugin,
             shot::ShotPlugin,
         ))
-        .run()
+        .add_plugins(signals::SignalsPlugin);
+    if hidden {
+        // An unfocused window is otherwise updated only now and then.
+        app.insert_resource(bevy::winit::WinitSettings {
+            focused_mode: bevy::winit::UpdateMode::Continuous,
+            unfocused_mode: bevy::winit::UpdateMode::Continuous,
+        });
+    }
+    if places {
+        app.add_plugins(places::PlacesPlugin);
+    }
+    if woods {
+        app.add_plugins(woods::WoodsPlugin);
+    }
+    if fps {
+        app.add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::diagnostic::LogDiagnosticsPlugin::default(),
+        ));
+    }
+    app.run()
 }
 
 #[cfg(test)]
@@ -182,5 +281,8 @@ mod tests {
         assert!(args(&["--seed"]).is_err());
         assert!(args(&["--view", "1,2"]).is_err());
         assert!(args(&["--frobnicate"]).is_err());
+        assert!(args(&["--shot", "a.png"]).unwrap().hidden());
+        assert!(!args(&["--shot", "a.png", "--show"]).unwrap().hidden());
+        assert!(!args(&["--demo"]).unwrap().hidden());
     }
 }

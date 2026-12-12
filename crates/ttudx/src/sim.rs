@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::math::DVec2;
 use ttudx_core::{GameTime, Span};
 use ttudx_land::{World, alignment::direction};
+use ttudx_sim::Simulation;
 
 /// The most game hours simulated in one frame, so a slow frame cannot snowball.
 const MOST_HOURS_PER_FRAME: f64 = 12.0;
@@ -41,19 +42,25 @@ impl Speed {
     }
 }
 
+/// The simulation and the speed it is run at. Reads as the [`Simulation`] it holds.
 #[derive(Resource)]
 pub struct Sim {
-    pub world: World,
+    game: Simulation,
     pub speed: Speed,
     resume: Speed,
-    /// Game seconds, with the fraction the world has not been given yet.
-    clock: f64,
 }
 
-impl Sim {
-    /// Game seconds since the start, with the fraction.
-    pub fn seconds(&self) -> f64 {
-        self.clock
+impl std::ops::Deref for Sim {
+    type Target = Simulation;
+
+    fn deref(&self) -> &Simulation {
+        &self.game
+    }
+}
+
+impl std::ops::DerefMut for Sim {
+    fn deref_mut(&mut self) -> &mut Simulation {
+        &mut self.game
     }
 }
 
@@ -66,13 +73,11 @@ impl Plugin for SimPlugin {
         if launch.demo {
             demo(&mut world, launch.days);
         }
-        let clock = world.now.0 as f64;
         let speed = launch.speed.unwrap_or(Speed::Slow);
         app.insert_resource(Sim {
-            world,
+            game: Simulation::on(world, launch.seed),
             speed,
             resume: if speed == Speed::Paused { Speed::Slow } else { speed },
-            clock,
         })
         .add_systems(Update, (speed_keys, tick).chain());
     }
@@ -105,9 +110,8 @@ pub fn tick(time: Res<Time>, mut sim: ResMut<Sim>) {
     if hours <= 0.0 {
         return;
     }
-    sim.clock += hours * 3600.0;
-    let until = GameTime(sim.clock as i64);
-    sim.world.advance(until);
+    let until = sim.seconds() + hours * 3600.0;
+    sim.advance(until);
 }
 
 /// Orders a winding few kilometres from one end of the starting track, then runs the

@@ -162,6 +162,45 @@ impl Economy {
         self.railways.contains(&party)
     }
 
+    /// Books a payment made outside any deal, at the economy's current time: track
+    /// built, wagons bought, a company town put up, wages of the railway's own crews.
+    /// `None` on either side is the world outside the simulation.
+    pub fn book(
+        &mut self,
+        from: Option<PartyId>,
+        to: Option<PartyId>,
+        amount: Money,
+        category: Category,
+    ) -> Result<(), EconomyError> {
+        self.ledger
+            .transfer(self.now, from, to, amount, category, None)
+    }
+
+    /// Lends money outside any deal: a bank's mortgage loan to a railway, repaid in
+    /// equal monthly instalments from the next month's end.
+    pub fn lend(
+        &mut self,
+        lender: PartyId,
+        borrower: PartyId,
+        principal: Money,
+        annual_rate: f64,
+        months: u32,
+    ) -> Result<crate::ledger::LoanId, EconomyError> {
+        self.ledger
+            .lend(self.now, lender, borrower, principal, annual_rate, months, None)
+    }
+
+    /// A railway's creditors take it over: its loans and bonds are settled out of its
+    /// property and nothing more is paid on them. Returns the debt taken over.
+    pub fn foreclose(&mut self, borrower: PartyId) -> Money {
+        self.ledger.foreclose(borrower)
+    }
+
+    /// Pays off a loan ahead of its term.
+    pub fn repay_loan(&mut self, loan: crate::ledger::LoanId) -> Result<Money, EconomyError> {
+        self.ledger.repay(self.now, loan)
+    }
+
     /// Adds a business whose starting cash comes from outside the simulation.
     pub fn add_business(&mut self, spec: BusinessSpec) -> Result<BusinessId, EconomyError> {
         if spec.cash < Money::ZERO
@@ -190,6 +229,17 @@ impl Economy {
         self.alternatives.push(vec![None; business.needs.len()]);
         self.businesses.push(business);
         Ok(id)
+    }
+
+    /// Sets how much of a prospect's capital it keeps in hand as working capital when it
+    /// opens, rather than sinking into its works.
+    pub fn set_working_capital(&mut self, business: BusinessId, amount: Money) -> Result<(), EconomyError> {
+        let b = self.businesses.get_mut(business.index()).ok_or(EconomyError::UnknownBusiness)?;
+        if amount < Money::ZERO || amount > b.capital_required {
+            return Err(EconomyError::BadTerms("working capital must be part of the capital required"));
+        }
+        b.working_capital = amount;
+        Ok(())
     }
 
     /// A party founds a business with its own money: `paid_in` moves from the founder's
@@ -455,6 +505,7 @@ impl Economy {
         if p.status != ProposalStatus::Open
             || !p.from_counterparty
             || p.railway.is_some_and(|r| r != railway)
+            || p.expires.is_some_and(|t| t <= self.now)
         {
             return Err(EconomyError::ProposalClosed);
         }
@@ -510,8 +561,38 @@ impl Economy {
             made: self.now,
             status: ProposalStatus::Open,
             objections,
+            expires: None,
         });
         id
+    }
+
+    /// A public body puts standing terms of its own on the table: a town's offer of
+    /// aid to whichever railway (or to `railway` alone) takes it up. It stands until
+    /// `expires` rather than the usual few months.
+    pub fn post_offer(
+        &mut self,
+        body: PartyId,
+        railway: Option<PartyId>,
+        terms: Terms,
+        expires: GameTime,
+    ) -> Result<ProposalId, EconomyError> {
+        if self.public_body(body).is_none() {
+            return Err(EconomyError::UnknownParty);
+        }
+        terms.validate()?;
+        let id = self.push_proposal(railway, Counterparty::Public(body), true, terms, Vec::new());
+        self.proposals[id.0 as usize].expires = Some(expires);
+        self.events.push(Event::ProposalPosted(id));
+        Ok(id)
+    }
+
+    /// The category money paid under a capital clause is booked as: a gift from a
+    /// public body is aid; anything else is capital.
+    fn capital_category(&self, deal: &Deal, from: Side) -> Category {
+        match (deal.counterparty, from) {
+            (Counterparty::Public(_), Side::Counterparty) => Category::Aid,
+            _ => Category::Capital,
+        }
     }
 
     /// A business posts terms of its own, open to any railway.
@@ -625,12 +706,13 @@ impl Economy {
                     on: Condition::AtSigning,
                 } => {
                     let to_party = to.map(|s| deal.party(s));
+                    let category = self.capital_category(&deal, from);
                     self.ledger.transfer(
                         now,
                         Some(deal.party(from)),
                         to_party,
                         amount,
-                        Category::Capital,
+                        category,
                         Some(id),
                     )?;
                     deal.settled[i] = true;
@@ -698,6 +780,13 @@ impl Economy {
                     )?;
                     deal.settled[i] = true;
                 }
+                Clause::TownLots {
+                    on: Condition::AtSigning,
+                    ..
+                } => {
+                    deal.settled[i] = true;
+                    self.events.push(Event::ConditionMet { deal: id, clause: i });
+                }
                 _ => {}
             }
         }
@@ -752,16 +841,14 @@ impl Economy {
                     amount,
                     on: Condition::LineArrives { site: s, by },
                 } if s == site && at <= by => {
+                    let category = self.capital_category(deal, from);
                     let (from, to) = (deal.party(from), to.map(|t| deal.party(t)));
-                    self.ledger.transfer(
-                        now,
-                        Some(from),
-                        to,
-                        amount,
-                        Category::Capital,
-                        Some(id),
-                    )?;
+                    self.ledger.transfer(now, Some(from), to, amount, category, Some(id))?;
                 }
+                Clause::TownLots {
+                    on: Condition::LineArrives { site: s, by },
+                    ..
+                } if s == site && at <= by => {}
                 Clause::Bond {
                     issuer,
                     holder,
@@ -1027,6 +1114,101 @@ pub(crate) fn next_month_start(calendar: &Calendar, t: GameTime) -> GameTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payment_outside_any_deal_is_booked_against_the_payer() {
+        let mut economy = Economy::new(Calendar::new(1870), GameTime(0), Negotiation::Negotiable);
+        let railway = PartyId(1);
+        economy.add_railway(railway, Money::dollars(1000.0)).unwrap();
+        economy
+            .book(Some(railway), None, Money::dollars(250.0), Category::Capital)
+            .unwrap();
+        assert_eq!(economy.cash(railway), Money::dollars(750.0));
+        assert_eq!(
+            economy.ledger().current(railway).cost(Category::Capital),
+            Money::dollars(250.0)
+        );
+        assert!(economy
+            .book(Some(railway), None, Money::dollars(-1.0), Category::Capital)
+            .is_err());
+    }
+
+    fn town_offer(economy: &mut Economy, town: PartyId, site: SiteId, by: GameTime) -> ProposalId {
+        let terms = Terms::new(12)
+            .with(Clause::Capital {
+                from: Side::Counterparty,
+                to: Some(Side::Railway),
+                amount: Money::dollars(5_000.0),
+                on: Condition::LineArrives { site, by },
+            })
+            .with(Clause::TownLots {
+                grantor: Side::Counterparty,
+                grantee: Side::Railway,
+                lots: 20,
+                on: Condition::LineArrives { site, by },
+            });
+        economy.post_offer(town, None, terms, by).unwrap()
+    }
+
+    fn town(economy: &mut Economy, party: PartyId, site: SiteId) {
+        economy
+            .add_public_body(PublicBody {
+                party,
+                name: "Hope".into(),
+                site: Some(site),
+                budget: Money::dollars(10_000.0),
+                pays_on_arrival_only: true,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_towns_aid_is_paid_as_aid_when_the_line_arrives_in_time() {
+        let mut economy = Economy::new(Calendar::new(1870), GameTime(0), Negotiation::Negotiable);
+        let (railway, hope, site) = (PartyId(1), PartyId(5), SiteId(3));
+        economy.add_railway(railway, Money::ZERO).unwrap();
+        town(&mut economy, hope, site);
+        let by = GameTime(0) + Span::days(200);
+        let offer = town_offer(&mut economy, hope, site, by);
+        // It stands past the usual few months.
+        economy.advance(GameTime(0) + Span::days(150), &|_: SiteId, _: SiteId, _: CommodityId| None);
+        assert!(economy.proposal(offer).unwrap().status == ProposalStatus::Open);
+        let deal = economy.accept(railway, offer).unwrap();
+        assert_eq!(economy.cash(railway), Money::ZERO, "nothing is paid on a promise");
+        economy.take_events();
+        economy.report_line_arrival(railway, site, GameTime(0) + Span::days(160)).unwrap();
+        assert_eq!(economy.cash(railway), Money::dollars(5_000.0));
+        assert_eq!(economy.ledger().current(railway).income(Category::Aid), Money::dollars(5_000.0));
+        let met: Vec<usize> = economy
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ConditionMet { deal: d, clause } if d == deal => Some(clause),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(met, vec![0, 1], "the money and the lots both fall due");
+    }
+
+    #[test]
+    fn a_towns_aid_lapses_when_the_line_is_late_and_its_offer_expires() {
+        let alt = |_: SiteId, _: SiteId, _: CommodityId| None;
+        let mut economy = Economy::new(Calendar::new(1870), GameTime(0), Negotiation::Negotiable);
+        let (railway, hope, site) = (PartyId(1), PartyId(5), SiteId(3));
+        economy.add_railway(railway, Money::ZERO).unwrap();
+        town(&mut economy, hope, site);
+        let by = GameTime(0) + Span::days(60);
+        let offer = town_offer(&mut economy, hope, site, by);
+        economy.accept(railway, offer).unwrap();
+        let events = economy.advance(GameTime(0) + Span::days(100), &alt);
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ConditionLapsed { .. })).count(), 2);
+        economy.report_line_arrival(railway, site, GameTime(0) + Span::days(100)).unwrap();
+        assert_eq!(economy.cash(railway), Money::ZERO, "late is too late");
+
+        let unanswered = town_offer(&mut economy, hope, site, GameTime(0) + Span::days(120));
+        economy.advance(GameTime(0) + Span::days(130), &alt);
+        assert!(economy.accept(railway, unanswered).is_err(), "an expired offer cannot be taken");
+    }
 
     #[test]
     fn months_close_on_the_first_of_each_month() {

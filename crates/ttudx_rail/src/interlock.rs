@@ -35,7 +35,7 @@
 //! dispatcher to resolve.
 use crate::extent::Extent;
 use crate::network::{DirEdge, EPS, SignalId, SignalKind, UnitId, UnitKind};
-use crate::railway::{Aspect, CutId, Destination, Held, Holder, LegEnd, Railway};
+use crate::railway::{Aspect, CutId, Destination, Held, Holder, LegEnd, Railway, TrainStatus};
 use crate::route::Step;
 use ttudx_core::TrainId;
 
@@ -45,6 +45,10 @@ pub(crate) struct UnitState {
     pub cuts: Vec<CutId>,
     /// Trains to wake when this unit is let go.
     pub waiters: Vec<TrainId>,
+    /// The waiter held longest when the unit was last let go, and when: at that moment
+    /// it has first claim, so that trains looked at in a fixed order do not always beat
+    /// it to track it has waited for.
+    pub promised: Option<(TrainId, f64)>,
 }
 
 /// Blocks: groups of units not separated by any signal.
@@ -81,7 +85,7 @@ impl Railway {
         }
     }
 
-    fn ensure_blocks(&mut self) {
+    pub(crate) fn ensure_blocks(&mut self) {
         if self.blocks.built && self.blocks.revision == self.net.revision {
             return;
         }
@@ -149,11 +153,42 @@ impl Railway {
     pub(crate) fn wake_waiters(&mut self, unit: UnitId) {
         let waiters = std::mem::take(&mut self.units[unit.index()].waiters);
         let now = self.now;
+        let mut first: Option<(TrainId, f64)> = None;
         for t in waiters {
-            if self.trains.get(t.index()).is_some_and(Option::is_some) {
+            if let Some(Some(train)) = self.trains.get(t.index()) {
+                if train.status == TrainStatus::Held && first.is_none_or(|(_, since)| train.held_since < since) {
+                    first = Some((t, train.held_since));
+                }
                 self.schedule(t, now);
             }
         }
+        self.units[unit.index()].promised = first.map(|(t, _)| (t, now));
+    }
+
+    /// Refuses a free unit to `me` while another has first claim on it.
+    fn first_claim(&mut self, unit: UnitId, me: TrainId) -> Result<(), Refusal> {
+        if self.units[unit.index()].train == Some(me) {
+            return Ok(());
+        }
+        let Some(w) = self.promised_to_other(unit, me) else { return Ok(()) };
+        self.wait_on(unit, me);
+        Err(Refusal { signal: None, by: Holder::Train(w), retry: Some(self.now + 1.0) })
+    }
+
+    /// Whether another train has first claim on a free unit, having waited longer for it
+    /// when it was let go at this very moment.
+    fn promised_to_other(&self, unit: UnitId, me: TrainId) -> Option<TrainId> {
+        let (w, at) = self.units[unit.index()].promised?;
+        if w == me || at < self.now - EPS {
+            return None;
+        }
+        let theirs = self.trains.get(w.index())?.as_ref()?;
+        if theirs.status != TrainStatus::Held {
+            return None;
+        }
+        let mine = self.trains[me.index()].as_ref()?;
+        let waited_longer = mine.status != TrainStatus::Held || theirs.held_since < mine.held_since;
+        waited_longer.then_some(w)
     }
 
     fn let_go(&mut self, id: TrainId, unit: UnitId) {
@@ -199,10 +234,17 @@ impl Railway {
 
     /// Lets go of units wholly ahead of the head, ending the reservation at the head.
     pub(crate) fn release_ahead(&mut self, id: TrainId) {
+        let odo = self.trains[id.index()].as_ref().expect("live").odo;
+        self.release_beyond(id, odo);
+    }
+
+    /// Lets go of units wholly beyond odometer reading `mark`, ending the reservation
+    /// there.
+    pub(crate) fn release_beyond(&mut self, id: TrainId, mark: f64) {
         loop {
             let train = self.trains[id.index()].as_mut().expect("live");
             match train.held.back() {
-                Some(h) if h.start >= train.odo - EPS && train.held.len() > 1 => {
+                Some(h) if h.start >= mark - EPS && train.held.len() > 1 => {
                     let unit = h.unit;
                     train.held.pop_back();
                     if !train.held.iter().any(|x| x.unit == unit) {
@@ -213,7 +255,7 @@ impl Railway {
             }
         }
         let train = self.trains[id.index()].as_mut().expect("live");
-        train.limit = train.odo;
+        train.limit = mark;
         train.walk_done = None;
     }
 
@@ -332,6 +374,11 @@ impl Railway {
         let train = self.trains[id.index()].as_mut().expect("live");
         train.route = route;
         let (new, limit, done) = result?;
+        if done.is_none() {
+            // It would stand at a signal: not if that would leave it waiting for trains
+            // that are waiting for it.
+            self.safe_to_stand(id, &new, limit, (j, pos, odo), switch)?;
+        }
         for h in &new {
             self.units[h.unit.index()].train = Some(id);
         }
@@ -406,21 +453,22 @@ impl Railway {
                         obstacle = Some((p, c));
                     }
                 }
-                let held_already = holder == Some(id);
+                // Even a unit the train already holds (the one its head stands in, when a
+                // new reservation starts) gets an entry for this stretch of it, so the
+                // train keeps it until its tail has run right through. Without one, the
+                // old entry, which ends where the head stood, lets the unit go while the
+                // train is still on it.
+                let entry = Held { unit, start: *odo, end: *odo + (seg_end - *pos) };
                 if let Some((p, c)) = obstacle {
                     if Some(c) != target {
                         self.wait_on(unit, id);
                         return Err(Refusal { signal: gate, by: Holder::Cut(c), retry: None });
                     }
-                    if !held_already {
-                        new.push(Held { unit, start: *odo, end: *odo + (seg_end - *pos) });
-                    }
+                    new.push(entry);
                     let limit = (*odo + (p - *pos) - gap).max(*odo);
                     return Ok((new, limit, Some(LegEnd::Couple(c))));
                 }
-                if !held_already {
-                    new.push(Held { unit, start: *odo, end: *odo + (seg_end - *pos) });
-                }
+                new.push(entry);
                 first_unit = false;
                 if final_step && stop <= seg_end + EPS {
                     let limit = *odo + (stop - *pos).max(0.0);
@@ -510,14 +558,14 @@ impl Railway {
     /// already left; if the unit is still held, say when it should clear.
     fn held_by_other(&mut self, unit: UnitId, me: TrainId) -> Result<(), Refusal> {
         let Some(other) = self.units[unit.index()].train.filter(|&t| t != me) else {
-            return Ok(());
+            return self.first_claim(unit, me);
         };
         let train = self.trains[other.index()].as_ref().expect("holders are live");
         let (odo, _) = train.state_at(self.now);
         let length = train.consist.length;
         self.release_to(other, odo - length);
         if self.units[unit.index()].train != Some(other) {
-            return Ok(());
+            return self.first_claim(unit, me);
         }
         self.wait_on(unit, me);
         let train = self.trains[other.index()].as_ref().expect("live");
@@ -533,26 +581,81 @@ impl Railway {
     }
 
     /// What a signal shows: clear when a train's reservation runs through it, or (for a
-    /// block signal with no train approaching) when the block beyond is empty.
-    pub fn aspect(&mut self, signal: SignalId) -> Option<Aspect> {
-        self.ensure_units();
-        let s = self.net.signal(signal)?.clone();
+    /// block signal with no train approaching) when the block beyond is empty. Until the
+    /// railway next runs after the track changes, a block signal shows clear only for a
+    /// train reserved through it.
+    pub fn aspect(&self, signal: SignalId) -> Option<Aspect> {
+        let s = self.net.signal(signal)?;
         let edge = self.net.edge(s.edge)?;
         let de = DirEdge::new(s.edge, s.facing);
         let pos = edge.offset(s.facing, s.offset);
         let (beyond, _) = edge.segment_ahead(de.dir, pos);
         let (behind, _) = edge.segment_ahead(de.dir.reverse(), edge.length() - pos);
-        let tb = self.units[beyond.index()].train;
-        if tb.is_some() && tb == self.units[behind.index()].train {
+        let train = |u: UnitId| self.units.get(u.index()).and_then(|s| s.train);
+        let tb = train(beyond);
+        if tb.is_some() && tb == train(behind) {
             return Some(Aspect::Clear);
         }
-        if s.kind == SignalKind::Block && tb.is_none() {
-            let me = TrainId(u32::MAX);
-            if self.block_holder(beyond, me, None).is_none() {
-                return Some(Aspect::Clear);
-            }
+        if s.kind == SignalKind::Block && tb.is_none() && self.block_is_empty(beyond) {
+            return Some(Aspect::Clear);
         }
         Some(Aspect::Danger)
+    }
+
+    /// Whether nothing holds or stands on any unit of the block containing `unit`.
+    fn block_is_empty(&self, unit: UnitId) -> bool {
+        let empty = |u: UnitId| self.units.get(u.index()).is_none_or(|s| s.train.is_none() && s.cuts.is_empty());
+        if self.blocks.built && self.blocks.revision == self.net.revision {
+            let b = self.blocks.of_unit.get(unit.index()).copied().unwrap_or(u32::MAX);
+            return b != u32::MAX && self.blocks.members[b as usize].iter().all(|u| empty(*u));
+        }
+        // The table is out of date: search the block from this unit instead. Segments of
+        // an edge are parted by signals, so a block only runs on past an edge's end
+        // segments, through the nodes there.
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![unit];
+        while let Some(u) = stack.pop() {
+            if !seen.insert(u) {
+                continue;
+            }
+            if !empty(u) {
+                return false;
+            }
+            match self.net.units.get(u.index()) {
+                Some(UnitKind::Node(n)) => {
+                    let Some(node) = self.net.node(*n) else { continue };
+                    for side in [crate::Side::A, crate::Side::B] {
+                        for &(e, end) in node.side(side) {
+                            let Some(edge) = self.net.edge(e) else { continue };
+                            stack.push(match end {
+                                crate::End::Start => edge.segs[0],
+                                crate::End::End => *edge.segs.last().expect("an edge has a segment"),
+                            });
+                        }
+                    }
+                }
+                Some(UnitKind::Segment(e)) => {
+                    let Some(edge) = self.net.edge(*e) else { continue };
+                    if edge.segs.first() == Some(&u) {
+                        stack.push(self.net.node(edge.spec.from.0).expect("live node").unit);
+                    }
+                    if edge.segs.last() == Some(&u) {
+                        stack.push(self.net.node(edge.spec.to.0).expect("live node").unit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The train holding the track at a point, if any: standing on it, or with it
+    /// reserved ahead.
+    pub fn holder_at(&self, pos: crate::TrackPos) -> Option<TrainId> {
+        let e = self.net.edge(pos.edge)?;
+        let mut buf = Vec::new();
+        e.segments_in(pos.offset, pos.offset, &mut buf);
+        buf.iter().find_map(|(u, ..)| self.units.get(u.index()).and_then(|s| s.train))
     }
 
     /// Who holds the units a piece of track stands on, for the game to show.

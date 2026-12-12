@@ -16,6 +16,8 @@ pub enum SaleMethod {
     Auction,
     /// A private offer the seller accepted.
     Offer,
+    /// Given, not sold: lots deeded to a railway for bringing the depot.
+    Gift,
 }
 
 /// Something that happened in a town. Money is never moved here: amounts are reported

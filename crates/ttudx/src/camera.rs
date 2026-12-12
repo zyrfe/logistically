@@ -5,6 +5,7 @@
 use crate::{Launch, LookAt, palette, sim::Sim};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
     prelude::*,
 };
 use bevy::math::DVec2;
@@ -12,6 +13,8 @@ use ttudx_land::{EdgeState, End, WORLD_HALF};
 
 const NEAREST: f32 = 12.0;
 const FARTHEST: f32 = 60_000.0;
+/// Shadows are not drawn farther from the camera than this, in metres.
+const SHADOWS_TO: f32 = 5_000.0;
 
 #[derive(Component)]
 pub struct MainCamera;
@@ -38,16 +41,20 @@ impl Plugin for CameraPlugin {
                 ..default()
             })
             .add_systems(Startup, spawn)
-            .add_systems(Update, steer);
+            .add_systems(Update, (steer, fit_shadows).chain());
     }
 }
 
-fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>) {
-    let mut home = sim.world.home;
+/// The picture the game is drawn to when its window is kept hidden.
+#[derive(Resource)]
+pub struct Offscreen(pub Handle<Image>);
+
+fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images: ResMut<Assets<Image>>) {
+    let mut home = sim.land.home;
     match launch.at {
         Some(LookAt::Offset(x, z)) => home += DVec2::new(f64::from(x), f64::from(z)),
         Some(LookAt::Railhead) => {
-            let face = sim.world.track.edges().find_map(|(_, edge)| match edge.state {
+            let face = sim.land.track.edges().find_map(|(_, edge)| match edge.state {
                 EdgeState::Building { from: End::A, progress } => Some(edge.segment.point(progress)),
                 EdgeState::Building { from: End::B, progress } => {
                     Some(edge.segment.point(edge.segment.length - progress))
@@ -57,12 +64,19 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>) {
             home = face.unwrap_or(home);
         }
         Some(LookAt::End) => {
-            home = sim.world.anchors().last().map_or(home, |a| a.position);
+            home = sim.land.anchors().last().map_or(home, |a| a.position);
         }
-        // The trains module moves the camera once there is a train to follow.
+        Some(LookAt::Line(ahead, aside)) => {
+            if let Some((_, edge)) = sim.land.track.edges().next() {
+                let forward = DVec2::new(edge.segment.heading.cos(), edge.segment.heading.sin());
+                let left = DVec2::new(-forward.y, forward.x);
+                home += forward * f64::from(ahead) + left * f64::from(aside);
+            }
+        }
+        // The inspector moves the camera once there is a train to follow.
         Some(LookAt::Train) | None => {}
     }
-    let ground = sim.world.terrain.height_at(home.x, home.y);
+    let ground = sim.land.terrain.height_at(home.x, home.y);
     let (distance, yaw, pitch) = launch.view.unwrap_or((1400.0, 35.0, 32.0));
     let rig = Rig {
         focus: Vec3::new(home.x as f32, ground, home.y as f32),
@@ -70,30 +84,71 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>) {
         pitch: pitch.to_radians(),
         distance,
     };
-    commands.spawn((
-        Name::new("Camera"),
-        MainCamera,
-        Camera3d::default(),
-        pose(&rig),
-        DistanceFog {
-            color: palette::HAZE,
-            falloff: FogFalloff::Linear {
-                start: 6_000.0,
-                end: 70_000.0,
+    let camera = commands
+        .spawn((
+            Name::new("Camera"),
+            MainCamera,
+            Camera3d::default(),
+            pose(&rig),
+            DistanceFog {
+                color: palette::HAZE,
+                falloff: FogFalloff::Linear {
+                    start: 6_000.0,
+                    end: 70_000.0,
+                },
+                ..default()
             },
-            ..default()
-        },
-    ));
+        ))
+        .id();
+    if launch.hidden() {
+        // Nothing is drawn to a window that is not shown, so the game is drawn to a
+        // picture of the window's size instead, and the screenshot is taken of that.
+        let (width, height) = crate::WINDOW;
+        let picture = images.add(Image::new_target_texture(
+            width,
+            height,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        commands.entity(camera).insert((
+            bevy::camera::RenderTarget::Image(picture.clone().into()),
+            bevy::ui::IsDefaultUiCamera,
+        ));
+        commands.insert_resource(Offscreen(picture));
+    }
     commands.insert_resource(rig);
     commands.spawn((
         Name::new("Sun"),
         DirectionalLight {
             illuminance: 13_000.0,
-            shadow_maps_enabled: false,
+            shadow_maps_enabled: launch.has("shadows"),
             ..default()
         },
+        shadow_reach(distance),
         Transform::from_xyz(0.6, 0.55, 0.4).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+}
+
+/// Shadows are drawn out to a few times the camera's distance from what it looks at:
+/// crisp under a train seen close, and not wasted on a view of the whole country.
+fn shadow_reach(distance: f32) -> CascadeShadowConfig {
+    let far = (distance * 5.0).clamp(250.0, SHADOWS_TO);
+    CascadeShadowConfigBuilder {
+        num_cascades: 4,
+        minimum_distance: 1.0,
+        first_cascade_far_bound: (far * 0.08).max(30.0),
+        maximum_distance: far,
+        overlap_proportion: 0.15,
+    }
+    .build()
+}
+
+/// Keeps the reach of the shadows in step with the zoom.
+fn fit_shadows(rig: Res<Rig>, mut sun: Single<&mut CascadeShadowConfig, With<DirectionalLight>>, mut last: Local<f32>) {
+    if (rig.distance - *last).abs() > *last * 0.1 {
+        *last = rig.distance;
+        **sun = shadow_reach(rig.distance);
+    }
 }
 
 fn pose(rig: &Rig) -> Transform {
@@ -160,7 +215,7 @@ fn steer(
     rig.focus.x = rig.focus.x.clamp(-edge, edge);
     rig.focus.z = rig.focus.z.clamp(-edge, edge);
 
-    let terrain = &sim.world.terrain;
+    let terrain = &sim.land.terrain;
     let ground = terrain
         .height_at(f64::from(rig.focus.x), f64::from(rig.focus.z))
         .max(0.0);

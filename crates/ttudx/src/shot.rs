@@ -1,5 +1,5 @@
 //! Screenshots: F2 at any time, or `--shot PATH` to take one and quit.
-use crate::Launch;
+use crate::{Launch, camera::Offscreen};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
@@ -20,7 +20,7 @@ impl Plugin for ShotPlugin {
     }
 }
 
-fn save(commands: &mut Commands, path: PathBuf) {
+fn save(commands: &mut Commands, path: PathBuf, offscreen: Option<&Offscreen>) {
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(err) = std::fs::create_dir_all(folder)
     {
@@ -28,21 +28,29 @@ fn save(commands: &mut Commands, path: PathBuf) {
         return;
     }
     info!("Screenshot: {}", path.display());
-    commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path));
+    let shot = match offscreen {
+        Some(picture) => Screenshot::image(picture.0.clone()),
+        None => Screenshot::primary_window(),
+    };
+    commands.spawn(shot).observe(save_to_disk(path));
 }
 
-fn on_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, mut count: Local<u32>) {
+fn on_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut commands: Commands,
+    offscreen: Option<Res<Offscreen>>,
+    mut count: Local<u32>,
+) {
     if keys.just_pressed(KeyCode::F2) {
         *count += 1;
-        save(&mut commands, format!("shots/ttudx-{:03}.png", *count).into());
+        save(&mut commands, format!("shots/ttudx-{:03}.png", *count).into(), offscreen.as_deref());
     }
 }
 
 fn on_launch(
     launch: Res<Launch>,
     mut commands: Commands,
+    offscreen: Option<Res<Offscreen>>,
     mut frame: Local<u32>,
     mut exits: MessageWriter<AppExit>,
 ) {
@@ -50,10 +58,11 @@ fn on_launch(
         return;
     };
     *frame += 1;
-    if *frame == SETTLE {
-        save(&mut commands, path.clone());
+    let settle = SETTLE.max(crate::script::length(&launch) + 10);
+    if *frame == settle {
+        save(&mut commands, path.clone(), offscreen.as_deref());
     }
-    if *frame == SETTLE + LINGER {
+    if *frame == settle + LINGER {
         exits.write(AppExit::Success);
     }
 }

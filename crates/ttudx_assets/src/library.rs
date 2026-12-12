@@ -29,7 +29,8 @@ impl Plugin for ModelsPlugin {
             .clone()
             .unwrap_or_else(|| assets_dir().to_path_buf());
         app.insert_resource(ModelLibrary::load(&dir))
-            .add_systems(Update, (requeue_reloaded, resolve_models).chain())
+            .init_resource::<crate::scatter::Parts>()
+            .add_systems(Update, (requeue_reloaded, resolve_models, crate::scatter::collect_parts).chain())
             .add_observer(mark_ready);
     }
 }

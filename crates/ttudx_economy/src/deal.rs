@@ -166,6 +166,15 @@ pub enum Clause {
     },
     /// What a party pays to walk away early, or owes when it is in breach.
     Termination { exit_fee: Money },
+    /// Town lots deeded to the grantee when the condition is met: the townsite
+    /// proprietors' share of their plat given to the railway that brings the depot.
+    /// The game chooses the lots; the economy only says when they fall due.
+    TownLots {
+        grantor: Side,
+        grantee: Side,
+        lots: u32,
+        on: Condition,
+    },
 }
 
 /// A deal's terms.
@@ -264,6 +273,7 @@ impl Terms {
                     ..
                 } => money_ok(per_month) && min_per_month >= 0.0,
                 Clause::Termination { exit_fee } => money_ok(exit_fee),
+                Clause::TownLots { .. } => true,
             };
             if !ok {
                 return Err(EconomyError::BadTerms(
@@ -321,6 +331,8 @@ pub struct Proposal {
     pub status: ProposalStatus,
     /// For a counter: what the counterparty objected to.
     pub objections: Vec<crate::judge::Objection>,
+    /// When it is withdrawn if nobody has taken it up. `None` for the usual few months.
+    pub expires: Option<GameTime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

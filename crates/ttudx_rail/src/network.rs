@@ -298,6 +298,53 @@ pub enum NetworkError {
     NodeInUse,
     /// A train or a standing cut is on it, or a train is routed over it.
     InUse,
+    /// An edge cannot be split where a signal stands.
+    AtSignal,
+}
+
+/// Closer than this to an end of an edge, or to a signal, an edge is not split, metres.
+pub(crate) const SPLIT_CLEARANCE: f64 = 1e-3;
+
+/// What splitting an edge made, for the railway to carry its holders across.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Split {
+    /// The edge that was split; it keeps the part from its start end to the split.
+    pub edge: EdgeId,
+    /// Where it was split, as an offset on the edge before the split.
+    pub at: f64,
+    /// Its length before the split.
+    pub length: f64,
+    pub node: NodeId,
+    /// The new edge: the part from the split to the old end end.
+    pub rest: EdgeId,
+    /// The segment the split fell in: it keeps the part on `edge`.
+    pub unit: UnitId,
+    /// The new node's unit, and the segment on `rest` cut from `unit`.
+    pub node_unit: UnitId,
+    pub rest_unit: UnitId,
+}
+
+impl Split {
+    /// The two halves of the old edge taken in `dir`, in the order a train meets them,
+    /// with the length of the first.
+    pub fn halves(&self, dir: Dir) -> (DirEdge, f64, DirEdge) {
+        match dir {
+            Dir::Forward => (DirEdge::new(self.edge, dir), self.at, DirEdge::new(self.rest, dir)),
+            Dir::Backward => {
+                (DirEdge::new(self.rest, dir), self.length - self.at, DirEdge::new(self.edge, dir))
+            }
+        }
+    }
+
+    /// Where a point given as an offset on the old edge now lies. A point exactly at the
+    /// split stays on the first part.
+    pub fn place(&self, offset: f64) -> (EdgeId, f64) {
+        if offset <= self.at {
+            (self.edge, offset)
+        } else {
+            (self.rest, offset - self.at)
+        }
+    }
 }
 
 impl std::fmt::Display for NetworkError {
@@ -336,6 +383,8 @@ pub struct Network {
     /// Indexed like `edges`; zero length for removed edges.
     pub(crate) fast: Vec<EdgeFast>,
     signals: Vec<Option<Signal>>,
+    /// Indexed like `signals`: placed by the railway at a junction.
+    automatic: Vec<bool>,
     locations: Vec<Option<Location>>,
     pub(crate) units: Vec<UnitKind>,
     /// Bumped whenever units or their connections change, so derived tables (blocks)
@@ -456,8 +505,16 @@ impl Network {
         Ok(())
     }
 
-    /// Unchecked: the simulation checks that the edge's segments are free first.
-    pub(crate) fn add_signal_unchecked(&mut self, signal: Signal) -> Result<SignalId, NetworkError> {
+    /// Adds a signal without disturbing any other unit: if no segment boundary stands at
+    /// its offset yet, the segment it falls in keeps its id for the part below the
+    /// offset and a new unit is made for the part above. Returns the signal, and that
+    /// (old unit, new unit, offset) if a segment was divided. Unchecked: the railway
+    /// carries holders across.
+    pub(crate) fn insert_signal_unchecked(
+        &mut self,
+        signal: Signal,
+        automatic: bool,
+    ) -> Result<(SignalId, Option<(UnitId, UnitId, f64)>), NetworkError> {
         if !signal.offset.is_finite() {
             return Err(NetworkError::BadMeasure);
         }
@@ -472,12 +529,39 @@ impl Network {
         if clash {
             return Err(NetworkError::SignalExists);
         }
-        let id = SignalId(self.signals.len() as u32);
+        let offset = signal.offset;
         let edge = signal.edge;
+        let id = SignalId(self.signals.len() as u32);
         self.signals.push(Some(signal));
-        self.edge_mut(edge).signals.push(id);
-        self.resplit(edge);
-        Ok(id)
+        self.automatic.resize(self.signals.len(), false);
+        self.automatic[id.index()] = automatic;
+        let at = {
+            let signals = &self.signals;
+            let e = self.edges[edge.index()].as_ref().expect("checked live edge");
+            e.signals
+                .iter()
+                .take_while(|s| signals[s.index()].as_ref().expect("live signal").offset <= offset)
+                .count()
+        };
+        self.edge_mut(edge).signals.insert(at, id);
+        let e = self.edge(edge).expect("checked live edge");
+        if e.bounds.iter().any(|b| (b - offset).abs() < EPS) {
+            return Ok((id, None));
+        }
+        let i = e.bounds.iter().filter(|&&b| b < offset).count();
+        let old = e.segs[i];
+        let new = self.new_unit(UnitKind::Segment(edge));
+        let e = self.edge_mut(edge);
+        e.bounds.insert(i, offset);
+        e.segs.insert(i + 1, new);
+        self.revision += 1;
+        Ok((id, Some((old, new, offset))))
+    }
+
+    /// Whether a signal was placed by the railway itself (at a junction) rather than by
+    /// hand.
+    pub fn is_automatic(&self, id: SignalId) -> bool {
+        self.automatic.get(id.index()).copied().unwrap_or(false)
     }
 
     pub(crate) fn remove_signal_unchecked(&mut self, id: SignalId) -> Result<(), NetworkError> {
@@ -489,6 +573,102 @@ impl Network {
         self.edge_mut(signal.edge).signals.retain(|s| *s != id);
         self.resplit(signal.edge);
         Ok(())
+    }
+
+    /// Splits an edge in two at `at`, joined by a new node. The edge keeps its id and the
+    /// part from its start end, which ends on the new node's B side; the new edge leaves
+    /// its A side (as the land crate splits track, with forward taken as A). Signals,
+    /// segments and locations beyond the split move to the new edge without moving on
+    /// the ground. Every unit keeps its id except the segment the split falls in, which
+    /// keeps only its first part. Unchecked: the railway carries trains and cuts across.
+    pub(crate) fn split_edge_unchecked(&mut self, id: EdgeId, at: f64) -> Result<Split, NetworkError> {
+        let edge = self.edge(id).ok_or(NetworkError::NoSuchEdge)?;
+        let length = edge.length();
+        if !at.is_finite() {
+            return Err(NetworkError::BadMeasure);
+        }
+        if at <= SPLIT_CLEARANCE || at >= length - SPLIT_CLEARANCE {
+            return Err(NetworkError::OffEdge);
+        }
+        if edge.bounds.iter().any(|b| (b - at).abs() < SPLIT_CLEARANCE) {
+            return Err(NetworkError::AtSignal);
+        }
+        let i = edge.bounds.iter().filter(|&&b| b < at).count();
+        let unit = edge.segs[i];
+        let old = edge.spec.clone();
+        let height = old.height_from + (old.height_to - old.height_from) * at / length;
+
+        let node = self.add_node();
+        let node_unit = self.node(node).expect("just added").unit;
+        let rest = EdgeId(self.edges.len() as u32);
+        let rest_unit = self.new_unit(UnitKind::Segment(rest));
+        let spec = EdgeSpec {
+            from: (node, Side::A),
+            to: old.to,
+            length: length - at,
+            height_from: height,
+            ..old.clone()
+        };
+        let e = self.edge_mut(id);
+        let mut keep = std::mem::take(&mut e.signals);
+        let rest_bounds: Vec<f64> = e.bounds.split_off(i).into_iter().map(|b| b - at).collect();
+        let rest_segs: Vec<UnitId> =
+            std::iter::once(rest_unit).chain(e.segs.split_off(i + 1)).collect();
+        e.spec.to = (node, Side::B);
+        e.spec.length = at;
+        e.spec.height_to = height;
+        let mut rest_signals = Vec::new();
+        keep.retain(|s| {
+            let signal = self.signals[s.index()].as_mut().expect("edges list live signals");
+            if signal.offset > at {
+                signal.edge = rest;
+                signal.offset -= at;
+                rest_signals.push(*s);
+                false
+            } else {
+                true
+            }
+        });
+        self.edge_mut(id).signals = keep;
+        for u in &rest_segs[1..] {
+            self.units[u.index()] = UnitKind::Segment(rest);
+        }
+        self.fast[id.index()].length = at;
+        self.fast.push(EdgeFast {
+            length: spec.length,
+            grade: (spec.height_to - spec.height_from) / spec.length,
+            curvature: 1.0 / spec.min_radius,
+            speed_limit: spec.speed_limit,
+        });
+        self.edges.push(Some(Edge { spec, signals: rest_signals, bounds: rest_bounds, segs: rest_segs }));
+
+        let far = self.node_mut(old.to.0);
+        if let Some(entry) = far.sides[old.to.1.index()]
+            .iter_mut()
+            .find(|(e, end)| *e == id && *end == End::End)
+        {
+            entry.0 = rest;
+        }
+        let middle = self.node_mut(node);
+        middle.sides[Side::B.index()].push((id, End::End));
+        middle.sides[Side::A.index()].push((rest, End::Start));
+
+        for loc in self.locations.iter_mut().flatten() {
+            let mut stretches = Vec::with_capacity(loc.stretches.len());
+            for &(e, a, b) in &loc.stretches {
+                if e != id || b <= at {
+                    stretches.push((e, a, b));
+                } else if a >= at {
+                    stretches.push((rest, a - at, b - at));
+                } else {
+                    stretches.push((id, a, at));
+                    stretches.push((rest, 0.0, b - at));
+                }
+            }
+            loc.stretches = stretches;
+        }
+        self.revision += 1;
+        Ok(Split { edge: id, at, length, node, rest, unit, node_unit, rest_unit })
     }
 
     /// Rebuilds an edge's segments after its signals changed.
@@ -624,14 +804,15 @@ impl Network {
         })
     }
 
-    /// Whether any signal on the edge faces `dir`, and whether any faces the other way.
+    /// Whether any signal placed by hand on the edge faces forward, and whether any
+    /// faces backward. (Junction signals say nothing about which way a line is worked.)
     pub(crate) fn signal_facings(&self, edge: EdgeId) -> (bool, bool) {
         let Some(e) = self.edge(edge) else {
             return (false, false);
         };
         let mut fwd = false;
         let mut bwd = false;
-        for s in &e.signals {
+        for s in e.signals.iter().filter(|s| !self.is_automatic(**s)) {
             match self.signals[s.index()].as_ref().map(|s| s.facing) {
                 Some(Dir::Forward) => fwd = true,
                 Some(Dir::Backward) => bwd = true,

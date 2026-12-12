@@ -101,8 +101,11 @@
         ]),
 
         (key: "sawmill", name: "Sawmill", tiers: [
+            // Was capacity 40, workers 40: more than one camp could feed, and twice the
+            // hands a circular-saw mill of the day kept (fifteen to twenty-five men
+            // cutting ten to twenty thousand board feet, 24 to 47 m3, a day).
             (name: "Circular-saw mill", year: 1850, recipes: ["saw_lumber", "saw_sleepers"],
-             capacity: 40, workers: 40, cost: 8_000,
+             capacity: 33, workers: 22, cost: 8_000,
              materials: [("lumber", 60), ("machinery", 10)]),
             (name: "Band-saw mill", year: 1885, recipes: ["saw_lumber", "saw_sleepers"],
              capacity: 250, workers: 120, cost: 80_000,

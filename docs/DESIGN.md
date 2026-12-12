@@ -75,12 +75,15 @@ distributed. Multi-modal flows follow from it.
 | `ttudx_handling` | Stores (pile, silo, bin, tank, shed, yard), loading and unloading equipment, terminals, and fixed links such as conveyors and aerial ropeways. |
 | `ttudx_economy` | Businesses and their needs and rates, proposals and contracts, ownership, the ledger. |
 | `ttudx_towns` | Plots, land value, growth around stations, population, labour and company towns. |
+| `ttudx_sim` | The whole simulation in one headless value: owns one of each subsystem above, advances them together and carries goods, people and money between them. The only simulation crate that depends on the others. |
 | `ttudx_assets` | The Blender pipeline's game side: models loaded by name with stand-ins when missing. |
 | `ttudx` | The Bevy game: terrain and track drawing, camera, tools, HUD. |
 
-Simulation crates depend on `ttudx_core` and not on each other unless this table is
+Subsystem crates depend on `ttudx_core` and not on each other unless this table is
 changed first. Where two of them must meet, the meeting point is a type in `ttudx_core`
-(`Stocks`, `CargoHold`, `Catalog`, ids) or the game crate wires them together.
+(`Stocks`, `CargoHold`, `Catalog`, ids), and `ttudx_sim` wires them together. The game
+crate draws a `ttudx_sim::Simulation` and gives it the player's orders; it holds no
+rules of its own.
 
 ## Conventions in the simulation
 
@@ -137,3 +140,52 @@ owner; each stands until confirmed or changed.
   toward the wagon's load.
 - **Models** (`ttudx_assets`): front is Blender +Y, which is Bevy -Z; a vehicle's
   origin is at the top of the rail, midway between its couplers.
+- **Junctions** (`ttudx_land`, `ttudx_rail`): track may leave from, or join, any point
+  along other track; the edge is split there and a turnout charged ($1,800, 48 crew
+  hours) when the crew arrives. A switch has at most two roads on each side. Splits
+  nearer than 5 m to an end are refused, and new track must draw 3.5 m clear of the
+  track it leaves within 200 m. Withdrawing an order takes back only the last new
+  piece, not the split it made.
+- **The whole game** (`ttudx_sim`): bought rolling stock is delivered to an exchange
+  siding on the starting track. A terminal takes 160 m of open track, costs $2,500, and
+  serves towns and works within 1.5 km; goods go between a works and its terminal by
+  cart, at the works' cost. A terminal gets a store for each thing the first train to
+  call there handles. Passenger fares are booked with freight. Nothing moves between
+  sites except by the player's railway: no wagon roads, no rival lines.
+- **The game's panels** (`ttudx`): a rate agreed from a works' panel runs 36 months; the
+  panel can also ask 15% more. A company town ordered from the panel is 20 houses. A
+  route is set by clicking terminals in order; what the train loads at each is worked
+  out from who along the route wants what (`Simulation::plan_service`).
+- **Trestles and tunnels** (`ttudx_land`): track is carried on a timber trestle where
+  the formation would stand more than 15 m above the ground, or over water, and goes
+  into a tunnel where it would lie more than 24 m below; both are below the old limits
+  on earthworks, so a line that was allowed before is still allowed. A trestle may be
+  40 m high and 450 m long, a tunnel 1,200 m. Bents stand every 10 m. Fill is never
+  tipped into water. A cutting ends 12 m short of a tunnel in an upright face, and an
+  embankment 12 m short of a trestle. New track may end on a trestle or in a tunnel but
+  may not branch there.
+- **Construction supplies** (`ttudx_land`): a job can be made to wait for rail, sleepers
+  and timber delivered to its railhead, each job keeping its own stock. This is switched
+  off until a train carries them there.
+- **Scenery** (`ttudx`): trees are drawn within about 2.8 km of where the camera looks,
+  and not at all from far above; they are felled where ground is cleared for track, works
+  or building plots. A buffer stop stands at each dead end and a stand beside each switch.
+- **Money** (`ttudx_sim`, `ttudx_economy`): the company starts with $250,000. One bank
+  lends at 8% over ten years, up to half of what the line and its equipment cost, and
+  after 18 months no more than six times a year's earnings before interest. Bonds are
+  sold only to towns, as part of their aid. A company overdrawn at three month ends
+  running goes into receivership, which ends the game: there is no rescue.
+- **Aid from towns** (`ttudx_sim`): every town but the home town offers a gift ($4,000
+  and $120 a household), to buy bonds if it has 80 households or more ($150 a household
+  at 5% over 20 years), and half its unsold lots (60 at most), all if a terminal opens
+  there by a date: 12 months and a month more for each kilometre from home. It must be
+  accepted before the line arrives; a late line gets nothing.
+- **Company land** (`ttudx_sim`, `ttudx_towns`): deeded lots are the company's, at the
+  town's assessment. It may put them on sale for settlers to buy, auction them at a
+  reserve of 90%, or buy lots from a town's proprietors. Lots sell only in towns the
+  line serves.
+- **Running costs** (`ttudx_sim`): a train's crew costs $250 a month; fuel is $0.12 a
+  train-kilometre; repairs $0.06 a locomotive-kilometre and $0.008 a wagon-kilometre;
+  track upkeep $35 a kilometre a month. The works train's running counts as
+  construction. What a train is said to earn is approximate: freight is credited to the
+  train that carried it when it is settled.

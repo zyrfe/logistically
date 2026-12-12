@@ -45,10 +45,23 @@ pub enum Category {
     Subsidy,
     /// A per-unit payment that is not freight: a bounty per settler brought in.
     Bounty,
+    /// Passenger fares.
+    Fares,
+    /// A carrier's own wages: train crews, station and depot staff.
+    Wages,
+    /// Fuel burned by locomotives.
+    Fuel,
+    /// Upkeep of track and repairs to rolling stock.
+    Maintenance,
+    /// Money a town, county or state gives outright to get a line built: a bonus or
+    /// donation. Capital, not trading income.
+    Aid,
+    /// Land bought and sold: town lots, grant land.
+    Land,
 }
 
 impl Category {
-    pub const ALL: [Category; 18] = [
+    pub const ALL: [Category; 24] = [
         Category::Freight,
         Category::Sales,
         Category::Purchases,
@@ -67,6 +80,12 @@ impl Category {
         Category::Coupon,
         Category::Subsidy,
         Category::Bounty,
+        Category::Fares,
+        Category::Wages,
+        Category::Fuel,
+        Category::Maintenance,
+        Category::Aid,
+        Category::Land,
     ];
 
     /// Whether money in this category counts towards trading profit. Capital, share
@@ -80,6 +99,8 @@ impl Category {
                 | Category::LoanPrincipal
                 | Category::BondPrincipal
                 | Category::Dividend
+                | Category::Aid
+                | Category::Land
         )
     }
 }
@@ -401,6 +422,37 @@ impl Ledger {
         Ok(id)
     }
 
+    /// Pays off what is left of a loan now, ahead of its term, with no penalty.
+    /// Returns what was paid.
+    pub fn repay(&mut self, time: GameTime, id: LoanId) -> Result<Money, EconomyError> {
+        let i = self
+            .loans
+            .iter()
+            .position(|l| l.id == id)
+            .ok_or(EconomyError::BadTerms("there is no such loan"))?;
+        let loan = self.loans.remove(i);
+        self.transfer(
+            time,
+            Some(loan.borrower),
+            Some(loan.lender),
+            loan.balance,
+            Category::LoanPrincipal,
+            loan.deal,
+        )?;
+        Ok(loan.balance)
+    }
+
+    /// A borrower that cannot pay is taken over by its creditors: every loan it owes and
+    /// every bond it issued is settled out of what it owns, outside the ledger, and no
+    /// more is paid on them. Returns the debt so taken over.
+    pub fn foreclose(&mut self, borrower: PartyId) -> Money {
+        let loans: Money = self.loans.iter().filter(|l| l.borrower == borrower).map(|l| l.balance).sum();
+        let bonds: Money = self.bonds.iter().filter(|b| b.issuer == borrower).map(|b| b.face).sum();
+        self.loans.retain(|l| l.borrower != borrower);
+        self.bonds.retain(|b| b.issuer != borrower);
+        loans + bonds
+    }
+
     pub fn loans(&self) -> &[Loan] {
         &self.loans
     }
@@ -505,6 +557,15 @@ mod tests {
     }
 
     #[test]
+    fn every_category_is_listed_once_in_order() {
+        for (i, c) in Category::ALL.iter().enumerate() {
+            assert_eq!(*c as usize, i, "{c:?}");
+        }
+        assert!(Category::Fuel.is_trading());
+        assert!(!Category::Aid.is_trading() && !Category::Land.is_trading());
+    }
+
+    #[test]
     fn a_negative_transfer_is_refused() {
         let mut ledger = Ledger::new(GameTime(0));
         let refused = ledger.transfer(
@@ -567,6 +628,34 @@ mod tests {
             "{interest:?}"
         );
         assert_eq!(ledger.balance(B), -interest);
+    }
+
+    #[test]
+    fn a_loan_repaid_early_costs_only_what_is_left_of_it() {
+        let mut ledger = Ledger::new(GameTime(0));
+        let id = ledger
+            .lend(GameTime(0), A, B, Money::dollars(1200.0), 0.06, 12, None)
+            .unwrap();
+        ledger.service_debt(GameTime(1));
+        let left = ledger.loans()[0].balance;
+        assert!(left < Money::dollars(1200.0));
+        assert_eq!(ledger.repay(GameTime(2), id), Ok(left));
+        assert!(ledger.loans().is_empty());
+        assert!(ledger.repay(GameTime(3), id).is_err());
+    }
+
+    #[test]
+    fn a_foreclosed_borrower_pays_no_more_on_its_debts() {
+        let mut ledger = Ledger::new(GameTime(0));
+        ledger.lend(GameTime(0), A, B, Money::dollars(1200.0), 0.06, 12, None).unwrap();
+        ledger.issue_bond(GameTime(0), B, A, Money::dollars(500.0), 0.05, 24, None).unwrap();
+        ledger.lend(GameTime(0), B, A, Money::dollars(300.0), 0.06, 12, None).unwrap();
+        assert_eq!(ledger.foreclose(B), Money::dollars(1700.0));
+        let cash = ledger.balance(B);
+        ledger.service_debt(GameTime(1));
+        assert!(ledger.balance(B) > cash, "it pays nothing more, and is still paid what it is owed");
+        assert_eq!(ledger.loans().len(), 1, "what others owe it stands");
+        assert!(ledger.bonds().is_empty());
     }
 
     #[test]

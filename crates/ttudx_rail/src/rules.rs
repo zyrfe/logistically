@@ -52,6 +52,10 @@ pub struct Rules {
     /// Routing cost added for an edge that someone else holds, when looking for a way
     /// round a blockage, s.
     pub blocked_cost: f64,
+    /// How far short of a switch the railway puts the signals it places itself, m.
+    pub junction_signal_inset: f64,
+    /// A train held this long has the dispatcher look for a jam it is part of, s.
+    pub gridlock_after: f64,
 }
 
 impl Default for Rules {
@@ -77,6 +81,8 @@ impl Default for Rules {
             reversal_cost: 300.0,
             against_signals_factor: 8.0,
             blocked_cost: 1800.0,
+            junction_signal_inset: 15.0,
+            gridlock_after: 600.0,
         }
     }
 }

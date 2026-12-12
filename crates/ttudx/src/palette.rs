@@ -7,6 +7,9 @@ pub const HAZE: Color = Color::srgb(0.70, 0.78, 0.86);
 pub const WATER: Color = Color::srgba(0.07, 0.22, 0.32, 0.88);
 pub const PAPER: Color = Color::srgb(0.95, 0.93, 0.88);
 pub const SHADE: Color = Color::srgba(0.07, 0.08, 0.09, 0.78);
+pub const BUTTON: Color = Color::srgb(0.24, 0.27, 0.30);
+pub const LABEL: Color = Color::srgba(0.07, 0.08, 0.09, 0.78);
+pub const BUTTON_LIT: Color = Color::srgb(0.36, 0.42, 0.47);
 
 pub const GRASS: [f32; 3] = [0.33, 0.45, 0.20];
 pub const DRY_GRASS: [f32; 3] = [0.56, 0.54, 0.30];
@@ -28,6 +31,17 @@ pub const RAILHEAD: Color = Color::srgb(1.0, 0.5, 0.1);
 pub const CUT: Color = Color::srgb(1.0, 0.35, 0.15);
 pub const FILL: Color = Color::srgb(0.3, 0.55, 1.0);
 pub const LEVEL: Color = Color::srgb(0.35, 0.95, 0.4);
+pub const SELECTED: Color = Color::srgb(1.0, 1.0, 1.0);
+pub const PROSPECT: Color = Color::srgb(1.0, 0.85, 0.2);
+pub const OURS: Color = Color::srgb(1.0, 0.85, 0.2);
+pub const BUILT_ON: Color = Color::srgb(0.85, 0.82, 0.76);
+pub const HOMES: Color = Color::srgb(0.45, 0.85, 0.45);
+pub const TRADE: Color = Color::srgb(0.4, 0.65, 1.0);
+pub const INDUSTRY: Color = Color::srgb(1.0, 0.55, 0.2);
+pub const CIVIC: Color = Color::srgb(0.9, 0.9, 0.95);
+pub const REACH: Color = Color::srgba(0.3, 0.95, 1.0, 0.6);
+pub const TRESTLE: Color = Color::srgb(0.95, 0.75, 0.45);
+pub const TUNNEL: Color = Color::srgb(0.75, 0.45, 0.95);
 pub const WRONG: Color = Color::srgb(1.0, 0.1, 0.3);
 
 pub fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {

@@ -33,6 +33,69 @@ pub fn direction(heading: f64) -> DVec2 {
     DVec2::new(heading.cos(), heading.sin())
 }
 
+/// The smallest turn from heading `a` to heading `b`, in `[-PI, PI]`.
+pub fn turn(a: f64, b: f64) -> f64 {
+    let d = (b - a).rem_euclid(TAU);
+    if d > PI { d - TAU } else { d }
+}
+
+/// Ways of getting from one pose to another, each one or two segments that leave
+/// `start` along `heading` and arrive at `end` travelling along `arrive`, with no kink
+/// where they meet. A single arc is offered if one fits; otherwise a family of biarcs
+/// (two arcs, either of which may be straight) that differ in where they meet. Heights
+/// are left at zero.
+pub fn joins(start: DVec2, heading: f64, end: DVec2, arrive: f64) -> Vec<Vec<Segment>> {
+    let mut found = Vec::new();
+    if let Some(one) = Segment::tangent_to(start, heading, end)
+        && turn(one.heading_at(one.length), arrive).abs() < 1e-6
+    {
+        found.push(vec![one]);
+    }
+    // The ratio of the two tangent lengths picks the member of the family.
+    for i in -12..=12 {
+        let ratio = 2f64.powf(f64::from(i) / 4.0);
+        if let Some(pair) = biarc(start, heading, end, arrive, ratio) {
+            found.push(pair.to_vec());
+        }
+    }
+    found
+}
+
+/// The biarc from one pose to another whose tangent lengths are in the ratio `ratio`
+/// (first over second). None if it would run backwards or turn through more than a half
+/// circle in either part.
+pub fn biarc(start: DVec2, heading: f64, end: DVec2, arrive: f64, ratio: f64) -> Option<[Segment; 2]> {
+    let (t0, t1) = (direction(heading), direction(arrive));
+    let v = end - start;
+    let vv = v.length_squared();
+    if vv < 1e-6 || ratio <= 0.0 {
+        return None;
+    }
+    // Tangent lengths d1 = ratio * d2 such that the two control points are d1 + d2 apart.
+    let k = 1.0 - t0.dot(t1);
+    let w = v.dot(t0 * ratio + t1);
+    let d2 = if k < 1e-12 {
+        if w <= 0.0 {
+            return None;
+        }
+        vv / (2.0 * w)
+    } else {
+        ((w * w + 2.0 * ratio * k * vv).sqrt() - w) / (2.0 * ratio * k)
+    };
+    let d1 = ratio * d2;
+    if !(d1 > 1e-9 && d2 > 1e-9) {
+        return None;
+    }
+    let (q0, q1) = (start + t0 * d1, end - t1 * d2);
+    let meet = q0 + (q1 - q0) * (d1 / (d1 + d2));
+    let first = Segment::tangent_to(start, heading, meet)?;
+    let second = Segment::tangent_to(meet, first.heading_at(first.length), end)?;
+    if turn(second.heading_at(second.length), arrive).abs() > 1e-6 || (second.end() - end).length() > 1e-6 {
+        return None;
+    }
+    Some([first, second])
+}
+
 impl Segment {
     /// The one segment that leaves `start` along `heading` and passes through `target`:
     /// a straight if the target is dead ahead, otherwise the arc tangent to the heading.
@@ -254,6 +317,39 @@ mod tests {
             let ahead = s.end() + direction(s.heading_at(s.length)) * 40.0;
             assert_eq!(s.project(ahead), (s.length, Beyond::End));
         }
+    }
+
+    #[test]
+    fn a_biarc_joins_two_poses_without_a_kink() {
+        let cases = [
+            (DVec2::ZERO, 0.0, DVec2::new(400.0, 30.0), 0.0),
+            (DVec2::ZERO, 0.3, DVec2::new(500.0, -80.0), -0.4),
+            (DVec2::new(5.0, 5.0), 1.0, DVec2::new(-300.0, 600.0), 2.5),
+            (DVec2::ZERO, 0.0, DVec2::new(300.0, 300.0), PI / 2.0),
+        ];
+        for (start, heading, end, arrive) in cases {
+            let all = joins(start, heading, end, arrive);
+            assert!(!all.is_empty(), "{end:?}");
+            for pieces in all {
+                let first = pieces[0];
+                assert!(close(first.start, start));
+                assert!(turn(first.heading, heading).abs() < 1e-9);
+                for pair in pieces.windows(2) {
+                    assert!(close(pair[0].end(), pair[1].start));
+                    assert!(turn(pair[0].heading_at(pair[0].length), pair[1].heading).abs() < 1e-9);
+                }
+                let last = pieces.last().unwrap();
+                assert!(close(last.end(), end));
+                assert!(turn(last.heading_at(last.length), arrive).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_arc_is_offered_when_it_fits() {
+        let all = joins(DVec2::ZERO, 0.0, DVec2::new(200.0, 200.0), PI / 2.0);
+        assert_eq!(all[0].len(), 1);
+        assert!((all[0][0].radius().unwrap() - 200.0).abs() < 1e-6);
     }
 
     #[test]

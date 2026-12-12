@@ -5428,10 +5428,12 @@ name = "ttudx"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "objc2-foundation 0.3.2",
  "ttudx_assets",
  "ttudx_core",
  "ttudx_land",
  "ttudx_rail",
+ "ttudx_sim",
 ]
 
 [[package]]
@@ -5489,6 +5491,22 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "ttudx_core",
+]
+
+[[package]]
+name = "ttudx_sim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "ron",
+ "serde",
+ "ttudx_core",
+ "ttudx_economy",
+ "ttudx_handling",
+ "ttudx_industry",
+ "ttudx_land",
+ "ttudx_rail",
+ "ttudx_towns",
 ]
 
 [[package]]

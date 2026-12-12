@@ -42,6 +42,10 @@ pub struct Towns {
     pub(crate) clock: GameTime,
     pub(crate) staffing: Vec<Staffing>,
     pub(crate) demand: Vec<MigrationDemand>,
+    /// Lots their owners (a railway holding granted or bought lots) have put on the
+    /// price list: settlers buy them as they would the townsite company's.
+    #[serde(default)]
+    pub(crate) listed: std::collections::BTreeSet<PlotId>,
 }
 
 impl Towns {
@@ -56,6 +60,7 @@ impl Towns {
             clock: start,
             staffing: Vec::new(),
             demand: Vec::new(),
+            listed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -126,6 +131,16 @@ impl Towns {
             return Err(TownError::BadInput("nuisance not finite"));
         }
         self.town_mut(town)?.nuisances = nuisances;
+        self.refresh_premiums(town);
+        self.reassess(town);
+        Ok(())
+    }
+
+    /// Whether a line runs through the town. A town platted before the railway reaches
+    /// it has no trains to trouble the plots beside the right-of-way, and draws no
+    /// hopefuls on the strength of its service; plots are revalued when this changes.
+    pub fn set_on_line(&mut self, town: TownId, on_line: bool) -> Result<(), TownError> {
+        self.town_mut(town)?.on_line = on_line;
         self.refresh_premiums(town);
         self.reassess(town);
         Ok(())
@@ -383,5 +398,45 @@ impl Towns {
         tw.wanted = (tw.wanted - f64::from(people)).max(0.0);
         self.events.push(TownEvent::MigrantsArrived { town: to, from, people });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plat::PlatPlan;
+    use crate::plot::Zone;
+
+    fn flat(_: f64, _: f64) -> f32 {
+        50.0
+    }
+
+    #[test]
+    fn plots_beside_the_right_of_way_lose_value_when_trains_start_running() {
+        let mut towns = Towns::new(1, GameTime(0));
+        let site = TownSite {
+            name: "Junction".into(),
+            station: P2::new(0.0, 0.0),
+            track_heading: 0.0,
+            plan: PlatPlan::TTown,
+            townsite_company: PartyId(2),
+            railway: PartyId(1),
+            residents: PartyId(3),
+            tenure: Tenure::PublicDomain,
+        };
+        let town = towns.found_town(&site, &flat, GameTime(0)).unwrap();
+        towns.set_on_line(town, false).unwrap();
+        // The lot nearest the line that is not the railway's own.
+        let beside = towns
+            .plots_of(town)
+            .filter(|p| p.zone != Zone::Railway)
+            .min_by(|a, b| a.footprint.centre.z.abs().total_cmp(&b.footprint.centre.z.abs()))
+            .map(|p| p.id)
+            .unwrap();
+        let quiet = towns.plot(beside).unwrap().assessed;
+        towns.set_on_line(town, true).unwrap();
+        assert!(towns.town(town).unwrap().on_line);
+        assert!(towns.plot(beside).unwrap().assessed < quiet);
+        assert!(towns.set_on_line(TownId(9), true).is_err());
     }
 }

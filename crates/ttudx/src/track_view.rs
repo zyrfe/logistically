@@ -13,9 +13,7 @@ use ttudx_land::{EdgeId, EdgeState, End, Segment};
 /// Standard gauge, between the inside faces of the rails.
 const GAUGE: f32 = 1.435;
 const RAIL_WIDTH: f32 = 0.07;
-const BALLAST_TOP: f32 = 0.45;
-/// Height of the running surface above the formation.
-pub const RAIL_TOP: f32 = BALLAST_TOP + 0.07 + 0.15;
+const BALLAST_TOP: f32 = 0.20;
 const SLEEPER_SPACING: f64 = 0.8;
 /// An edge under construction is redrawn each time its railhead has moved this far.
 const REDRAW_EVERY: f64 = 5.0;
@@ -68,7 +66,7 @@ fn redraw(
     sim: Res<Sim>,
 ) {
     let view = &mut *view;
-    let track = &sim.world.track;
+    let track = &sim.land.track;
     view.edges.retain(|id, drawn| {
         let keep = track.edge(*id).is_some_and(|e| e.built().is_some());
         if !keep {
@@ -130,7 +128,7 @@ pub fn centreline(segment: &Segment, from: f64, to: f64) -> impl Iterator<Item =
 
 /// Marks the parts of the line that are ordered but not built, and each railhead.
 fn mark_plans(mut gizmos: Gizmos, sim: Res<Sim>) {
-    for (_, edge) in sim.world.track.edges() {
+    for (_, edge) in sim.land.track.edges() {
         let length = edge.segment.length;
         let unbuilt = match edge.state {
             EdgeState::Open => continue,
