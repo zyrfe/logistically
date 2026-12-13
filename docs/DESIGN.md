@@ -107,10 +107,27 @@ rules of its own.
   build a kilometre while a train covers it in a minute: at a speed where building is
   watchable, trains are a blur. Either the calendar runs faster than motion (as most
   transport games do) or the player moves between speeds. Not decided.
-- How new rolling stock reaches the railway (axiom 1): the first train is simply there
-  at the start; nothing can be bought yet.
-- Who resolves gridlock on single track: the rail simulation keeps trains apart and
-  reports who blocks whom, but has no dispatcher to untangle a jam.
+- Whether a town the railway has not reached should already hold station ground and
+  trackside lots in the railway's name. `ttudx_towns` plats every town round a station
+  point and keeps those lots for the railway from the start; the game shows them as
+  "kept for the railway" and they cannot be sold until a terminal opens there.
+- How busy a single line can get. The dispatcher (see Provisional) keeps two to four
+  trains moving over loops in every seeded run tried; with five, about one run in ten
+  still ends in a jam, which is reported but not untangled.
+- What stands in the way of track. Nothing stops a line being laid through a house,
+  a works or the company's own offices, and nothing is paid for doing it: a loop laid
+  beside the home terminal runs through the offices. The game moves a terminal's
+  platform and shed to the clear side of its track; that is all. Railways bought and
+  cleared what lay in their way, at a price; whether the player does, or is refused,
+  is not decided.
+- Whether the dispatcher's cost is acceptable: it added about a third to the rail
+  crate's benchmark (`examples/scale.rs`), and understanding block signals and keeping
+  refuges added 5 to 10% more (about 36 ms a game hour against a 24 ms target), on a
+  machine that was not idle either time.
+- How often trains run. A train goes round its calls as fast as it can, standing ten
+  minutes at each: a short passenger train on the 13 km opening line makes some 37
+  calls a day and loses about $2,500 a month in fuel and repairs carrying almost
+  nobody. Nothing lets the player say "four trains a day".
 
 ## Provisional
 
@@ -189,3 +206,35 @@ owner; each stands until confirmed or changed.
   track upkeep $35 a kilometre a month. The works train's running counts as
   construction. What a train is said to earn is approximate: freight is credited to the
   train that carried it when it is settled.
+- **Signals and dispatching** (`ttudx_rail`, `ttudx_sim`): the railway signals its own
+  junctions. Each track that meets another at a switch gets a path signal facing the
+  switch, standing where the tracks are 4.6 m apart (far enough that a train held there
+  is clear of the other track, with room for the mast between), and never nearer than
+  15 m; the single track on the other side gets none. A track not yet built that far
+  gets its signal when it is. Before a train is let up to a signal, the dispatcher
+  checks that it would not leave trains waiting on each other; the train that has
+  waited longest gets first claim on freed track; a jam still standing after ten
+  minutes is untangled by sending one train to a refuge, or reported. A train that
+  gives way waits at its refuge until the trains it gave way to have gone by, and is
+  not sent to give way to them again until one of them has got somewhere. The
+  dispatcher counts the whole block beyond a block signal as part of a leg, and keeps
+  refuges clear of block signals that cannot clear. The signals either side of the
+  exchange siding at home are path signals, like those at junctions, so that a loop
+  laid round the home terminal works; they were block signals, which let a train on to
+  the platform only when half the line was empty. A moving train given new orders
+  brakes and re-plans. Signals can be placed under standing trains.
+- **Timetables** (`ttudx_sim`): a train stands at least ten minutes at each call of its
+  service. A call that loads freight waits for a full load of it: as long as it takes
+  for a train of freight alone, and no more than 12 hours for one that also carries
+  people or mail, who never keep a train waiting themselves.
+- **Platforms** (`ttudx_sim`): people and mail waiting to leave fill a platform or mail
+  room to three quarters and no further. Those arriving are set down in the same place
+  on their way into town, and a platform crowded to its edge kept them on the train
+  for ever.
+- **The game's map** (`ttudx`): the game lays out its towns and works from the same
+  seed as its land, so `--seed 1870` (the default) is the map the simulation's tests
+  play.
+- **Runs with nobody watching** (`ttudx`): a `--shot` run draws to a picture instead of
+  a window, keeps the window hidden and does not take the keyboard; `--show` opens the
+  window as usual. The `notes` step of `--do` prints the company's whole log and the
+  state of every works and train, which a picture cannot show.

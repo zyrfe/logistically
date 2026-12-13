@@ -5,6 +5,13 @@
 //! of those tracks gets a path signal facing the switch, `Rules::junction_signal_inset`
 //! short of it. The single track on the other side of the switch gets none.
 //!
+//! **Standing clear.** Tracks leaving a switch run close together for some way, and a
+//! train held at a signal there would stand foul of the track beside it. The railway
+//! knows lengths, not shapes, so the game says how far along each track the tracks are
+//! clear of each other ([`Railway::set_clearance`]) and the signal stands at least that
+//! far back. Where that far has not been built yet the track gets no signal until it
+//! has.
+//!
 //! **Why.** A train coming off a loop track, out of a siding or off a branch can then
 //! stand clear of the switch until the line beyond is free, which is what lets two trains
 //! pass at a loop. A train running along single track toward a switch has no signal to
@@ -43,6 +50,16 @@ pub struct SignalState {
 }
 
 impl Railway {
+    /// Says that a train on `edge` must stand at least `metres` from the switch at its
+    /// `end` to be clear of the other tracks that meet there. Junction signals placed
+    /// from now on keep to it; those already standing are left where they are.
+    pub fn set_clearance(&mut self, edge: EdgeId, end: End, metres: f64) {
+        if metres.is_finite() && self.clearances.insert((edge, end), metres.max(0.0)) != Some(metres.max(0.0)) {
+            // Look again at the junctions, even if no track has changed.
+            self.signalled_revision = None;
+        }
+    }
+
     /// Places any junction signals still missing (see the module notes for the rule).
     /// Returns how many were placed. Cheap when nothing has changed since the last call.
     pub fn signal_junctions(&mut self) -> usize {
@@ -57,7 +74,9 @@ impl Railway {
                     continue;
                 }
                 for &(edge, end) in node.side(side) {
-                    if let Some(signal) = self.junction_signal(edge, end, inset) {
+                    let clear = self.clearances.get(&(edge, end)).copied();
+                    let back = clear.map_or(inset, |clear| clear.max(inset));
+                    if let Some(signal) = self.junction_signal(edge, end, back, clear.is_some()) {
                         // A loop track whose two ends meet the same node would be listed
                         // twice.
                         if !wanted.contains(&signal) {
@@ -83,8 +102,9 @@ impl Railway {
     /// `inset` back along the track, or None if it has one already or is too short. The
     /// walk back passes plain joints, so that a track split between its signal and the
     /// switch still counts as signalled and a short first piece does not get one squeezed
-    /// onto it.
-    fn junction_signal(&self, edge: EdgeId, end: End, inset: f64) -> Option<Signal> {
+    /// onto it. With `strict`, a track that does not yet reach `inset` from the switch
+    /// gets nothing rather than a signal nearer than that.
+    fn junction_signal(&self, edge: EdgeId, end: End, inset: f64, strict: bool) -> Option<Signal> {
         let (mut edge, mut end, mut back) = (edge, end, inset);
         for _ in 0..MAX_PIECES {
             let e = self.net.edge(edge)?;
@@ -121,6 +141,7 @@ impl Railway {
                     edge = n;
                     end = n_end;
                 }
+                _ if strict => return None,
                 _ => return if len < 2.0 * MIN_GAP { None } else { at(back.min(len / 2.0)) },
             }
         }

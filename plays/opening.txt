@@ -1,0 +1,50 @@
+# The first year of a small company, played through the game's own inputs: aid taken
+# from two towns, a line to the logging camp, a bank loan, the line carried on to
+# Ashmoor, the sawmill beside home backed with capital, and one mixed train working the
+# whole of it. On the default map (--seed 1870) it trades at a profit from July 1870.
+#
+#   cargo run -- --play plays/opening.txt --do "days:150,notes" --shot shots/opening.png
+#
+# Steps are explained in crates/ttudx/src/script.rs.
+
+# Aid: accept what Ashmoor and Hartmoor offer, before the line reaches them.
+key:c, wait:20, press:Aid on offer, wait:10
+press:Accept Ashmoor, wait:5, press:Accept Hartmoor, wait:5
+
+# The line to the camp, with a terminal at its far end and one at home.
+line-to:Thornhurst
+key:b, point:-100:0, click, point:line:0:0, click, key:esc, wait:10
+
+# The camp's rate: it answers with terms of its own, which are taken.
+select:Thornhurst, wait:10, press:Agree its rate, wait:10, press:Accept its terms, wait:10
+
+# Four log cars, coupled on by the works train, which then runs camp to home.
+key:c, wait:10, press:+ Log, press:+ Log, press:+ Log, press:+ Log, wait:5
+press:Place the order, wait:10
+select-train, wait:10, press:Collect, wait:10, days:3
+select-train, wait:10, press:Set route, wait:5
+point:site:terminal:1, click, point:site:terminal:2, click, wait:5
+press:Set this route, wait:10
+
+# The bank lends on what has been built; without it the money runs out on the way to
+# Ashmoor and the company goes into receivership.
+key:c, wait:10, press:Borrowing, wait:10, press:Borrow all, wait:10
+
+# On to Ashmoor, and a terminal there.
+line-to:Ashmoor
+key:b, point:-100:0, click, key:esc, wait:10
+
+# The sawmill: the capital it asks for, and a rate for its logs.
+select:Coldby, wait:10, press:Accept its terms, wait:10
+press:Agree its rate for logs, wait:10, press:Accept its terms, wait:10
+
+# Two more log cars and a coach.
+key:c, wait:10, press:+ Log, press:+ Log, press:+ Coach, wait:5
+press:Place the order, wait:10
+select-train, wait:10, press:Collect, wait:10, days:3
+
+# One train round the whole line: camp, home, Ashmoor, home.
+select-train, wait:10, press:Change route, wait:5
+point:site:terminal:1, click, point:site:terminal:2, click
+point:site:terminal:3, click, point:site:terminal:2, click, wait:5
+press:Set this route, wait:10

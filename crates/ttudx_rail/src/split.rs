@@ -34,6 +34,10 @@ impl Railway {
         self.ensure_units();
         let split = self.net.split_edge_unchecked(edge, offset)?;
         self.ensure_units();
+        // The far end of the edge is the far end of the new piece now.
+        if let Some(clear) = self.clearances.remove(&(edge, crate::network::End::End)) {
+            self.clearances.insert((split.rest, crate::network::End::End), clear);
+        }
 
         let cuts: Vec<CutId> = self
             .cuts()

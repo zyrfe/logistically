@@ -155,6 +155,7 @@ fn status(sim: Res<Sim>, mut text: Single<&mut Text, With<Status>>) {
     for line in &news[news.len().saturating_sub(NEWS)..] {
         out += &format!("\n{}  {}", sim.calendar().date(line.time), shortened(&line.text, NEWS_WIDTH));
     }
+    let out = crate::ui::plain(&out);
     if ***text != out {
         ***text = out;
     }

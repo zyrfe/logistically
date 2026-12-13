@@ -127,6 +127,21 @@ pub struct Pin {
     pub far: f32,
 }
 
+/// Text as the game's typeface can show it: it has no raised figures or long dashes,
+/// which the simulation's own words use freely.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{b2}' => '2',
+            '\u{b3}' => '3',
+            '\u{2013}' | '\u{2014}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            other => other,
+        })
+        .collect()
+}
+
 /// The look of a panel: put it on a `Node`.
 pub fn panel() -> impl Bundle {
     BackgroundColor(palette::SHADE)

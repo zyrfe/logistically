@@ -16,9 +16,14 @@
 //! it is, which keeps the place it would have taken free for the others to pass. Trains
 //! standing at their destinations count by the route their next order would take them,
 //! and a leg that ends at a train's destination counts together with the leg it would
-//! set off on from there: reaching the end of a terminal line frees nothing if the
-//! train cannot come back out. Where a train would only be in another's way for a
-//! moment, it is let go: only track standing trains wait on counts against it.
+//! set off on from there, for the train asking and for trains standing at a call alike:
+//! reaching the end of a terminal line frees nothing if the train cannot come back out.
+//! A leg that stops at a signal with only plain track (no switch, no reversal) between
+//! it and the destination runs on to the destination, since a train cannot be passed
+//! there anyway. A leg that ends at, or sets off past, a block signal takes in the
+//! whole block beyond, which the interlocking needs empty before it clears. Where a
+//! train would only be in another's way for a moment, it is let go: only track standing
+//! trains wait on counts against it.
 //!
 //! **Fair turns.** When track is let go, the train that has waited for it longest has
 //! first claim at that moment (see `UnitState::promised`), so trains looked at in a
@@ -27,26 +32,38 @@
 //! **Untangling.** A train held long enough (`Rules::gridlock_after`) follows the chain
 //! of who holds it up. If the chain comes back to it, the trains in it are stuck. The
 //! dispatcher then looks for one of them that can get out of the others' way: a place
-//! it can reach over free track, off the routes of the rest, where it fits (a loop track,
-//! a siding, the end of a line, a platform). The train with the quickest way there is
-//! sent there first and carries on with its orders afterwards; `Event::GivingWay` says
-//! so. If none of them can, the layout or the orders make it impossible, and
+//! it can reach over free track, off the routes and next legs of the rest, where it
+//! fits (a loop track, a siding, the end of a line, a platform). The way there steers
+//! round block signals whose block beyond is occupied, since the interlocking would
+//! never clear them. The train with the quickest way there is sent there first;
+//! `Event::GivingWay` says so. It then keeps to its refuge (`Train::yielding`) until
+//! each train it gave way to has gone by: got somewhere, been given new orders, stopped
+//! running, or no longer needs track the waiting train would take. Only then does it
+//! carry on with its orders. A train is not sent to give way again to the same trains
+//! until one of them has got somewhere (`Train::gave_way_to`, `Train::progress`), so
+//! the same jam cannot make it set back over and over: one note per real event. If a
+//! jam forms again with a train still on its way to a refuge, that train is first given
+//! `gridlock_after` to get there, then called back to its orders; one already in its
+//! refuge and caught in a jam after all goes back to its orders at once. If none of them can
+//! get out of the way, the layout or the orders make it impossible, and
 //! `Event::Gridlock` names the trains and the track, once, until one of them moves.
 //!
 //! **Guarantees.** Prevention never makes anything less safe: refusing track only ever
 //! leaves a train standing where it is allowed to stand. It never refuses a train whose
 //! next leg (and, at its destination, the way on from there) is clear. What it does not
-//! guarantee: it looks one leg ahead and only at trains that hold track now, so a jam
-//! that forms from trains still on their way, or only shows two legs later, is left to
-//! untangling; it judges trains by their current route and next order, so it cannot
-//! foresee orders changed later; it gives up after `BUDGET` trains and then assumes the
-//! best; and untangling moves one train at a time, so a jam that needs several trains to
-//! set back at once is reported rather than solved. In seeded runs, two to four trains
-//! shuttling over lines with a loop fewer than trains never jammed; five trains on such
-//! lines jammed or left one train waiting in about one run in ten.
+//! guarantee: it looks one leg ahead (two at a destination) and only at trains that hold
+//! track now, so a jam that forms from trains still on their way, or only shows later,
+//! is left to untangling; it judges trains by their current route and next order, so it
+//! cannot foresee orders changed later; it gives up after `BUDGET` trains and then
+//! assumes the best; and untangling moves one train at a time and will not send the
+//! same train for the same trains twice running, so a jam that needs several trains to
+//! set back at once, or the same one again, is reported rather than solved. In seeded
+//! runs, two to four trains shuttling over lines with a loop fewer than trains never
+//! jammed; five trains on such lines jammed or left one train waiting in about one run
+//! in ten.
 use crate::extent::Extent;
 use crate::interlock::Refusal;
-use crate::network::{Dir, DirEdge, EPS, EdgeId, End, Side, TrackPos, UnitId, UnitKind};
+use crate::network::{Dir, DirEdge, EPS, EdgeId, End, Side, SignalKind, TrackPos, UnitId, UnitKind};
 use crate::railway::{Destination, Event, Held, Holder, LegEnd, Railway, TrainStatus};
 use crate::route::{Start, Step};
 use std::collections::HashSet;
@@ -122,6 +139,9 @@ const MAX_LEG: usize = 4096;
 /// Trains looked at in one question before assuming the rest can go on.
 const BUDGET: usize = 24;
 
+/// Block signals a refuge search steers round before giving up.
+const MAX_SHUT: usize = 8;
+
 impl Railway {
     /// The units a train of `length` would run over from step `j`, `pos` metres along
     /// it, with `room` metres of clear running behind it since the last switch, up to the
@@ -134,7 +154,8 @@ impl Railway {
     }
 
     /// Calls `visit` with each unit of the leg `leg_units` describes, in order, without
-    /// collecting them.
+    /// collecting them. Past a block signal (the one it stands at included) the leg also
+    /// takes in the whole block beyond, which the interlocking wants empty.
     #[allow(clippy::too_many_arguments)]
     fn visit_leg(
         &self,
@@ -147,6 +168,12 @@ impl Railway {
         mut visit: impl FnMut(UnitId),
     ) {
         let mut count = 0;
+        if let Some(Step::Edge(de)) = route.get(j).copied() {
+            count += self.visit_block_beyond(de, pos, &mut visit);
+        }
+        // Past the last switch before the end of the route: a signal from there on is no
+        // place to wait, since nothing can get by a train standing at it.
+        let mut through = false;
         while count < MAX_LEG {
             let Some(Step::Edge(de)) = route.get(j).copied() else { break };
             let Some(edge) = self.net.edge(de.edge) else { break };
@@ -161,8 +188,14 @@ impl Railway {
                 }
                 room += seg_end - pos;
                 pos = seg_end;
-                if pos < len - EPS && self.net.facing_signal_at(de, pos).is_some() && room >= length - EPS {
-                    return;
+                if pos < len - EPS && self.net.facing_signal_at(de, pos).is_some() {
+                    if !through && room >= length - EPS {
+                        if !self.plain_to_end(route, j) {
+                            return;
+                        }
+                        through = true;
+                    }
+                    count += self.visit_block_beyond(de, pos, &mut visit);
                 }
             }
             if last || matches!(route.get(j + 1), Some(Step::Reverse)) {
@@ -180,6 +213,33 @@ impl Railway {
         }
     }
 
+    /// Calls `visit` with each unit of the block beyond a block signal facing a train at
+    /// `pos` along `de`, if one stands there; returns how many.
+    fn visit_block_beyond(&self, de: DirEdge, pos: f64, visit: &mut impl FnMut(UnitId)) -> usize {
+        let Some(sig) = self.net.facing_signal_at(de, pos) else { return 0 };
+        if self.net.signal(sig).is_none_or(|s| s.kind != SignalKind::Block) {
+            return 0;
+        }
+        let Some(edge) = self.net.edge(de.edge) else { return 0 };
+        let members = self.block_members(edge.segment_ahead(de.dir, pos).0);
+        members.iter().for_each(|&u| visit(u));
+        members.len()
+    }
+
+    /// Whether the rest of `route` from step `j` on runs to its end without passing a
+    /// switch or turning back.
+    fn plain_to_end(&self, route: &[Step], j: usize) -> bool {
+        for k in j..route.len().saturating_sub(1) {
+            let (Step::Edge(de), Step::Edge(_)) = (route[k], route[k + 1]) else { return false };
+            let (Some(node), _) = self.net.next(de) else { return false };
+            let n = self.net.node(node).expect("live node");
+            if n.is_switch(Side::A) || n.is_switch(Side::B) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether a train may be given track up to a signal it would stand at: refused if
     /// standing there would leave it waiting on trains that can only get on through the
     /// track it would stand on. `new` and `limit` are the reservation it would get, and
@@ -192,6 +252,7 @@ impl Railway {
         cursor: (usize, f64, f64),
         switch: f64,
     ) -> Result<(), Refusal> {
+        self.ensure_blocks();
         let train = self.trains[id.index()].as_ref().expect("live");
         let length = train.consist.length;
         let (j, pos, odo) = cursor;
@@ -370,6 +431,7 @@ impl Railway {
     /// edges, if it has a choice (a standing train may choose afresh); with no way
     /// round, it is taken to need nothing it could have.
     fn need_of(&mut self, x: TrainId, forbid: &[EdgeId]) -> Need {
+        self.ensure_blocks();
         if !forbid.is_empty() {
             return self.work_out_need(x, forbid);
         }
@@ -430,14 +492,15 @@ impl Railway {
                     return Need::Units(self.with_onward(x, leg, forbid).into());
                 }
                 let Some(dest) = train.destination else { return Need::Nothing };
-                match self.standing_leg(x, dest, forbid) {
+                match self.standing_leg(x, dest, None, forbid) {
                     Some(units) => Need::Units(units.into()),
                     None => Need::Never,
                 }
             }
             TrainStatus::Waiting | TrainStatus::WaitingForRelease => {
                 let Some(dest) = next_goto(train) else { return Need::Never };
-                match self.standing_leg(x, dest, forbid) {
+                let onward = if train.detour.is_some() { None } else { goto_after(train, 1) };
+                match self.standing_leg(x, dest, onward, forbid) {
                     Some(units) => Need::Units(units.into()),
                     None => Need::Never,
                 }
@@ -465,12 +528,30 @@ impl Railway {
         units
     }
 
-    /// The first leg a standing train would take to `dest`, keeping off `forbid`.
-    fn standing_leg(&mut self, x: TrainId, dest: Destination, forbid: &[EdgeId]) -> Option<Vec<UnitId>> {
+    /// The first leg a standing train would take to `dest`, keeping off `forbid`; if
+    /// that takes it all the way there, with the leg it would set off on from there to
+    /// `onward` added, as for a train on its way (see `with_onward`).
+    fn standing_leg(
+        &mut self,
+        x: TrainId,
+        dest: Destination,
+        onward: Option<Destination>,
+        forbid: &[EdgeId],
+    ) -> Option<Vec<UnitId>> {
         let starts = self.standing_starts(x)?;
         let leg = self.route_from(x, dest, &starts, forbid)?;
         let length = self.trains[x.index()].as_ref().expect("live").consist.length;
-        Some(self.leg_units(&leg.route, leg.stop, leg.j, leg.pos, leg.room, length))
+        let mut units = self.leg_units(&leg.route, leg.stop, leg.j, leg.pos, leg.room, length);
+        if let Some(next) = onward
+            && let Some(&Step::Edge(last)) = leg.route.last()
+            && let Some(edge) = self.net.edge(last.edge)
+            && units.last() == Some(&edge.segment_ahead(last.dir, (leg.stop - 1e-3).max(0.0)).0)
+            && let Some(starts) = self.arrival_starts_on(&leg.route, leg.stop, length)
+            && let Some(on) = self.route_from(x, next, &starts, forbid)
+        {
+            units.extend(self.leg_units(&on.route, on.stop, on.j, on.pos, 0.0, length));
+        }
+        Some(units)
     }
 
     /// Where a standing train may set off from: its head, or its tail if it turns back.
@@ -490,15 +571,21 @@ impl Railway {
     /// has arrived: its head at the end of its route, or its tail turned round.
     fn arrival_starts(&self, x: TrainId) -> Option<[Start; 2]> {
         let train = self.trains[x.index()].as_ref()?;
-        let Some(&Step::Edge(head)) = train.route.last() else { return None };
-        let mut k = train.route.len() - 1;
+        self.arrival_starts_on(&train.route, train.route_stop, train.consist.length)
+    }
+
+    /// Where a train `length` long will be able to set off from once it has run along
+    /// `route` and stopped `stop` along its last edge.
+    fn arrival_starts_on(&self, route: &[Step], stop: f64, length: f64) -> Option<[Start; 2]> {
+        let Some(&Step::Edge(head)) = route.last() else { return None };
+        let mut k = route.len() - 1;
         let mut de = head;
-        let mut pos = train.route_stop;
-        let mut back = train.consist.length;
+        let mut pos = stop;
+        let mut back = length;
         while back > pos + EPS && k > 0 {
             back -= pos;
             k -= 1;
-            match train.route[k] {
+            match route[k] {
                 Step::Edge(prev) => {
                     de = prev;
                     pos = self.net.length(prev);
@@ -508,7 +595,7 @@ impl Railway {
         }
         let tail = (pos - back).max(0.0);
         Some([
-            Start { de: head, pos: train.route_stop, cost: 0.0, reversed: false },
+            Start { de: head, pos: stop, cost: 0.0, reversed: false },
             Start { de: de.reverse(), pos: self.net.length(de) - tail, cost: self.rules.reversal_cost, reversed: true },
         ])
     }
@@ -576,8 +663,34 @@ impl Railway {
         for &c in &cycle {
             self.trains[c.index()].as_mut().expect("live").last_untangle = t;
         }
+        // One of them is already getting out of the way: leave it to, while it is on its
+        // way. One that has been held on its way to a refuge as long as it takes a jam to
+        // be looked at cannot get there, and one already there is in someone's way after
+        // all: either goes on with its orders, and is not sent for these trains again
+        // until one of them has got somewhere.
+        let mut released = false;
+        for &c in &cycle {
+            let train = self.trains[c.index()].as_mut().expect("live");
+            if train.yielding.is_empty() {
+                continue;
+            }
+            if train.detour.is_some() && t - train.held_since < after {
+                return;
+            }
+            released |= train.detour.is_none();
+            train.detour = None;
+            train.yielding.clear();
+            train.needs_plan = true;
+            self.schedule(c, t);
+        }
+        if released {
+            return;
+        }
         let mut best: Option<(f64, TrainId, TrackPos)> = None;
         for &v in &cycle {
+            if self.gave_way_already(v, &cycle) {
+                continue;
+            }
             if let Some((cost, to)) = self.refuge(v, &cycle)
                 && best.is_none_or(|b| cost < b.0)
             {
@@ -585,9 +698,14 @@ impl Railway {
             }
         }
         if let Some((_, v, to)) = best {
+            let others: Vec<TrainId> = cycle.iter().copied().filter(|&o| o != v).collect();
+            let marks: Vec<(TrainId, u32)> =
+                others.iter().map(|&o| (o, self.trains[o.index()].as_ref().expect("live").progress)).collect();
             let train = self.trains[v.index()].as_mut().expect("live");
             train.detour = Some(Destination::Track(to));
             train.needs_plan = true;
+            train.yielding = others;
+            train.gave_way_to = marks;
             self.push_event(Event::GivingWay { train: v, to });
             self.schedule(v, t);
             return;
@@ -629,7 +747,8 @@ impl Railway {
         let length = train.consist.length;
         let vmax = train.consist.max_speed;
         let starts = self.standing_starts(v)?;
-        // Edges the others stand on or are routed over: no place to stop.
+        // Edges the others stand on, are routed over, or need next (out of a terminal,
+        // say): no place to stop.
         let mut theirs: HashSet<EdgeId> = HashSet::new();
         for &o in jam.iter().filter(|&&o| o != v) {
             let other = self.trains[o.index()].as_ref().expect("live");
@@ -638,6 +757,12 @@ impl Railway {
                 Step::Edge(de) => Some(de.edge),
                 Step::Reverse => None,
             }));
+            if let Need::Units(units) = self.need_of(o, &[]) {
+                theirs.extend(units.iter().filter_map(|u| match self.net.units.get(u.index()) {
+                    Some(UnitKind::Segment(e)) => Some(*e),
+                    _ => None,
+                }));
+            }
         }
         // Edges anyone else holds or stands on: no way through.
         let blocked: HashSet<EdgeId> = self
@@ -686,15 +811,117 @@ impl Railway {
         // Not where it already stands.
         let here = self.extent_now(v)?;
         targets.retain(|&(de, stop)| !covers(&self.net, &here, de, stop));
-        let Railway { router, net, rules, .. } = self;
-        let extra = |de: DirEdge| if blocked.contains(&de.edge) { f64::INFINITY } else { 0.0 };
-        let route = router.find(net, rules, &starts, &targets, length, vmax, &extra)?;
-        if !route.cost.is_finite() {
-            return None;
-        }
+        // Past a block signal whose block someone else is in the interlocking will not
+        // let it go, however free the track it would run over: no way through either.
+        let mut shut: Vec<DirEdge> = Vec::new();
+        let route = loop {
+            let Railway { router, net, rules, .. } = &mut *self;
+            let extra = |de: DirEdge| {
+                if blocked.contains(&de.edge) || shut.contains(&de) { f64::INFINITY } else { 0.0 }
+            };
+            let route = router.find(net, rules, &starts, &targets, length, vmax, &extra)?;
+            if !route.cost.is_finite() {
+                return None;
+            }
+            match self.shut_block_on(v, &route, &starts) {
+                Some(de) if shut.len() < MAX_SHUT => shut.push(de),
+                Some(_) => return None,
+                None => break route,
+            }
+        };
         let Some(Step::Edge(last)) = route.steps.last().copied() else { return None };
         let e = self.net.edge(last.edge)?;
         Some((route.cost, TrackPos { edge: last.edge, offset: e.offset(last.dir, route.stop) }))
+    }
+
+    /// The first block signal `route` would take train `v` past (from `starts`, where the
+    /// search began) while another train or standing wagons are in the block beyond it,
+    /// as the directed edge it stands on.
+    fn shut_block_on(&mut self, v: TrainId, route: &crate::Route, starts: &[Start]) -> Option<DirEdge> {
+        let length = self.trains[v.index()].as_ref()?.consist.length;
+        let mut from = match route.steps.first()? {
+            Step::Reverse => starts.iter().find(|s| s.reversed)?.pos,
+            Step::Edge(de) => starts.iter().find(|s| !s.reversed && s.de == *de)?.pos,
+        };
+        let mut gates: Vec<(DirEdge, UnitId)> = Vec::new();
+        for (k, step) in route.steps.iter().enumerate() {
+            let Step::Edge(de) = *step else {
+                if k > 0 {
+                    // Turned round at the end of an edge: the head is where the tail was.
+                    from = length;
+                }
+                continue;
+            };
+            let e = self.net.edge(de.edge)?;
+            let to = if k + 1 == route.steps.len() { route.stop } else { e.length() };
+            for s in e.signals().iter().filter_map(|s| self.net.signal(*s)) {
+                let p = e.offset(de.dir, s.offset);
+                if s.kind == SignalKind::Block && s.facing == de.dir && p >= from.min(e.length()) - 1e-3 && p < to - 1e-3 {
+                    gates.push((de, e.segment_ahead(de.dir, p).0));
+                }
+            }
+            from = 0.0;
+        }
+        gates.into_iter().find(|&(_, unit)| self.block_holder(unit, v, None).is_some()).map(|(de, _)| de)
+    }
+
+    /// Whether train `v` has given way to one of the other trains in `jam` already, and
+    /// that train has got nowhere since.
+    fn gave_way_already(&self, v: TrainId, jam: &[TrainId]) -> bool {
+        let train = self.trains[v.index()].as_ref().expect("live");
+        train.gave_way_to.iter().any(|&(o, mark)| {
+            jam.contains(&o) && self.trains.get(o.index()).and_then(Option::as_ref).is_some_and(|o| o.progress == mark)
+        })
+    }
+
+    /// Keeps a train that has got out of others' way where it is until they have gone
+    /// by: held, looking again every `signal_retry`. False once it may go on.
+    pub(crate) fn keeping_refuge(&mut self, id: TrainId, t: f64) -> bool {
+        let train = self.trains[id.index()].as_ref().expect("live");
+        if train.yielding.is_empty() || train.detour.is_some() || !train.is_stopped() {
+            return false;
+        }
+        let yielding = train.yielding.clone();
+        self.ensure_blocks();
+        let Some(w) = yielding.into_iter().find(|&w| !self.gone_by(id, w)) else {
+            self.trains[id.index()].as_mut().expect("live").yielding.clear();
+            return false;
+        };
+        let retry = self.rules.signal_retry;
+        let train = self.trains[id.index()].as_mut().expect("live");
+        if train.status != TrainStatus::Held {
+            train.status = TrainStatus::Held;
+            train.held_since = t;
+        }
+        train.blocked_by = Some(Holder::Train(w));
+        self.schedule(id, t + retry);
+        true
+    }
+
+    /// Whether train `w`, which train `v` got out of the way of, has gone by: it has got
+    /// somewhere since, or stopped wanting to, or its way on no longer crosses the leg
+    /// `v` would take next. Also when `v`, where it stands, is in `w`'s way after all.
+    fn gone_by(&mut self, v: TrainId, w: TrainId) -> bool {
+        let Some(Some(other)) = self.trains.get(w.index()) else { return true };
+        let mine = self.trains[v.index()].as_ref().expect("live");
+        if !mine.gave_way_to.contains(&(w, other.progress))
+            || !matches!(other.status, TrainStatus::Running | TrainStatus::Held)
+        {
+            return true;
+        }
+        let mut theirs: Vec<EdgeId> = other.trail.iter().map(|(de, _)| de.edge).collect();
+        theirs.extend(other.route.iter().skip(other.route_idx).filter_map(|s| match s {
+            Step::Edge(de) => Some(de.edge),
+            Step::Reverse => None,
+        }));
+        let Some(dest) = current_goto(mine) else { return true };
+        if let Need::Units(units) = self.need_of(w, &[])
+            && units.iter().any(|u| self.units.get(u.index()).is_some_and(|s| s.train == Some(v)))
+        {
+            return true;
+        }
+        let Some(next) = self.standing_leg(v, dest, None, &[]) else { return true };
+        !next.iter().any(|u| matches!(self.net.units.get(u.index()), Some(UnitKind::Segment(e)) if theirs.contains(e)))
     }
 }
 
@@ -706,19 +933,42 @@ fn covers(net: &crate::Network, extent: &Extent, de: DirEdge, pos: f64) -> bool 
     extent.intervals(net).any(|(e, lo, hi)| e == de.edge && offset >= lo - EPS && offset <= hi + EPS)
 }
 
+/// Where a train is bound now: its refuge, the destination of the order it is carrying
+/// out, or else of its next order.
+fn current_goto(train: &crate::railway::Train) -> Option<Destination> {
+    if let Some(d) = train.detour {
+        return Some(d);
+    }
+    let n = train.orders.len();
+    let i = if train.order_idx < n { train.order_idx } else if train.repeat && n > 0 { 0 } else { return None };
+    match train.orders[i] {
+        crate::Order::GoTo(d) => Some(d),
+        _ => next_goto(train),
+    }
+}
+
 /// The destination of the next order that sends a standing train somewhere.
 fn next_goto(train: &crate::railway::Train) -> Option<Destination> {
     if let Some(d) = train.detour {
         return Some(d);
     }
+    goto_after(train, 0)
+}
+
+/// The destination of the order that sends a train somewhere `skip` such orders after
+/// the next one, going round again if its orders repeat.
+fn goto_after(train: &crate::railway::Train, mut skip: usize) -> Option<Destination> {
     let n = train.orders.len();
-    for k in 1..=n {
+    for k in 1..=2 * n {
         let i = train.order_idx + k;
         if i >= n && !train.repeat {
             return None;
         }
         if let crate::Order::GoTo(d) = train.orders[i % n] {
-            return Some(d);
+            if skip == 0 {
+                return Some(d);
+            }
+            skip -= 1;
         }
     }
     None

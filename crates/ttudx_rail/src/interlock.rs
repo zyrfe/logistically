@@ -130,7 +130,7 @@ impl Railway {
     }
 
     /// The first holder other than `me` found anywhere in the block containing `unit`.
-    fn block_holder(&mut self, unit: UnitId, me: TrainId, target: Option<CutId>) -> Option<Holder> {
+    pub(crate) fn block_holder(&mut self, unit: UnitId, me: TrainId, target: Option<CutId>) -> Option<Holder> {
         self.ensure_blocks();
         let b = self.blocks.of_unit[unit.index()];
         if b == u32::MAX {
@@ -600,6 +600,18 @@ impl Railway {
             return Some(Aspect::Clear);
         }
         Some(Aspect::Danger)
+    }
+
+    /// Every unit of the block containing `unit`; nothing if the blocks have not been
+    /// worked out since the track last changed (`ensure_blocks`).
+    pub(crate) fn block_members(&self, unit: UnitId) -> &[UnitId] {
+        if !self.blocks.built || self.blocks.revision != self.net.revision {
+            return &[];
+        }
+        match self.blocks.of_unit.get(unit.index()) {
+            Some(&b) if b != u32::MAX => &self.blocks.members[b as usize],
+            _ => &[],
+        }
     }
 
     /// Whether nothing holds or stands on any unit of the block containing `unit`.

@@ -24,6 +24,19 @@ pub struct Amount {
     pub capacity: Option<f64>,
 }
 
+impl Amount {
+    /// "21 m³ of logs", "60 passengers".
+    pub fn words(&self) -> String {
+        let name = self.name.to_lowercase();
+        // People are counted, not measured: not "60 passengers of passengers".
+        if self.unit.trim() == name {
+            format!("{:.0}{}", self.quantity, self.unit)
+        } else {
+            format!("{:.0}{} of {name}", self.quantity, self.unit)
+        }
+    }
+}
+
 /// What a site is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SiteRole {
@@ -46,6 +59,10 @@ pub struct NeedView {
     pub other_end: SiteId,
     pub other_end_name: String,
     pub per_month: f64,
+    /// " t", " m³" or the like, for printing after a quantity of it; and " a tonne",
+    /// " a cubic metre" or the like, for printing after a rate.
+    pub unit: &'static str,
+    pub per: &'static str,
     /// What it would pay a carrier a unit today, if anything.
     pub offer: Option<Money>,
     /// The rate the railway has under contract, if any.
@@ -152,6 +169,8 @@ pub struct StopView {
     pub unload: bool,
     pub load: Vec<String>,
     pub wait_for_full: bool,
+    /// With `wait_for_full`, the most hours it waits; `None` is as long as it takes.
+    pub longest_wait_hours: Option<f64>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -314,6 +333,8 @@ impl Simulation {
                 other_end: n.counterpart,
                 other_end_name: self.site(n.counterpart).name.clone(),
                 per_month: n.per_month,
+                unit: unit_name(goods.unit),
+                per: crate::money::per_unit_name(goods.unit),
                 offer: self.economy.offers().iter().find(|o| o.business == b.id && o.need == i).map(|o| o.per_unit),
                 contract,
             });
@@ -496,6 +517,7 @@ impl Simulation {
                         unload: stop.unload,
                         load: stop.load.iter().map(|&c| self.catalog.get(c).name.clone()).collect(),
                         wait_for_full: stop.wait_for_full,
+                        longest_wait_hours: stop.longest_wait.map(|wait| wait.0 as f64 / 3600.0),
                     })
                     .collect()
             })

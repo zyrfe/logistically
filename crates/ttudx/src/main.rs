@@ -87,7 +87,7 @@ pub enum LookAt {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: ttudx [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|watch|slow|normal|fast] [--do ACT,ACT...] [--fps] [--without PART,PART...] [--show]";
+    let usage = "usage: ttudx [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|watch|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without PART,PART...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -170,12 +170,29 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                     _ => return Err(format!("--speed takes paused, watch, slow, normal or fast\n{usage}")),
                 });
             }
-            "--do" => launch.acts.extend(value("--do")?.split(',').map(str::to_owned)),
+            "--do" => launch.acts.extend(steps_of(&value("--do")?)),
+            "--play" => {
+                let path = value("--play")?;
+                let text = std::fs::read_to_string(&path).map_err(|why| format!("--play {path}: {why}"))?;
+                launch.acts.extend(steps_of(&text));
+            }
             "-h" | "--help" => return Err(usage.to_string()),
             other => return Err(format!("unknown argument {other:?}\n{usage}")),
         }
     }
     Ok(launch)
+}
+
+/// The steps of a script: separated by commas or line ends, with lines that begin `#`
+/// left out, so a long one can be kept in a file and explained there.
+fn steps_of(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// macOS slows a program nobody can see to a crawl. A run whose window is hidden still
@@ -284,5 +301,13 @@ mod tests {
         assert!(args(&["--shot", "a.png"]).unwrap().hidden());
         assert!(!args(&["--shot", "a.png", "--show"]).unwrap().hidden());
         assert!(!args(&["--demo"]).unwrap().hidden());
+    }
+
+    #[test]
+    fn a_script_in_a_file_reads_as_one_on_the_command_line() {
+        let text = "# Open the company panel.\nkey:c, wait:10\n\n  # And borrow.\npress:Borrowing,\npress:Borrow all\n";
+        assert_eq!(steps_of(text), ["key:c", "wait:10", "press:Borrowing", "press:Borrow all"]);
+        assert_eq!(steps_of("key:c,wait:10"), ["key:c", "wait:10"]);
+        assert!(args(&["--play", "no/such/file"]).is_err());
     }
 }

@@ -9,7 +9,7 @@ use ttudx_rail::Aspect;
 /// Seconds between looks at what the signals show.
 const EVERY: f32 = 0.2;
 /// Metres from the centreline to the mast, and from top of rail down to its foot.
-const ASIDE: f32 = 2.9;
+const ASIDE: f32 = 2.4;
 const RAIL_TOP: f32 = 0.42;
 /// How far the arm drops from level when the line ahead is clear, in degrees.
 const CLEAR_DROP: f32 = 60.0;

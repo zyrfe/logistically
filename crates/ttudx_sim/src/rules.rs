@@ -111,6 +111,14 @@ pub struct Rules {
     pub terminal_min_length: f64,
     /// Wagons that can stand at a terminal's loading spot at once.
     pub terminal_positions: u16,
+    /// Seconds a train stands at each call of its service at the least, whether or not
+    /// there is anything to load: station work takes its time, and a train with nothing
+    /// to carry does not shuttle back and forth without a pause.
+    pub stop_dwell: f64,
+    /// Hours a train that also carries people or mail waits for a full load of freight
+    /// before it goes on with what it has. A train of freight alone waits as long as
+    /// it takes.
+    pub mixed_train_wait_hours: f64,
     /// Station building, sidings and yard, in dollars, before stores and equipment.
     pub terminal_cost: f64,
     /// Sites within this distance of a terminal are served by it: a works' own store
@@ -162,6 +170,9 @@ pub struct Rules {
     pub trips_per_person_month: f64,
     /// Fare for one journey, whatever its length, in dollars.
     pub fare: f64,
+    /// Share of a platform or mail room kept clear of people and bags waiting to leave,
+    /// so that however many are waiting, those arriving can still be set down.
+    pub platform_kept_clear: f64,
     /// What a traveller and their baggage weigh, in tonnes, and the room they take in
     /// cubic metres; and the room a tonne of mail takes.
     pub passenger_tonnes: f64,
@@ -317,6 +328,8 @@ impl Default for Rules {
             terminal_length: 160.0,
             terminal_min_length: 80.0,
             terminal_positions: 24,
+            stop_dwell: 600.0,
+            mixed_train_wait_hours: 12.0,
             terminal_cost: 2_500.0,
             serve_reach: 1_500.0,
             store_area: 1_200.0,
@@ -349,6 +362,7 @@ impl Default for Rules {
             freight_service: 0.3,
             passenger_service: 0.5,
             trips_per_person_month: 0.4,
+            platform_kept_clear: 0.25,
             fare: 0.6,
             passenger_tonnes: 0.08,
             passenger_cubic_metres: 1.5,

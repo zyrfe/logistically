@@ -262,6 +262,14 @@ impl Simulation {
         }
     }
 
+    /// Room left for people or mail waiting to leave. What arrives is set down in the
+    /// same place before it goes into town, so part of it is kept clear: a platform
+    /// crowded to its edge would keep everyone on the train.
+    fn room_to_wait(&self, store: ttudx_core::StockId) -> f64 {
+        let stock = self.stocks.get(store);
+        (stock.capacity * (1.0 - self.rules.platform_kept_clear) - stock.quantity).max(0.0)
+    }
+
     /// Travellers and mail turning up at platforms and post offices, by the hour.
     pub(crate) fn run_platforms(&mut self) {
         let hours = self.rules.days_per_month * 24.0;
@@ -286,14 +294,14 @@ impl Simulation {
                         .sum();
                     people += coming / hours;
                 }
-                let put = self.stocks.put(platform, people);
+                let put = self.stocks.put(platform, people.min(self.room_to_wait(platform)));
                 crate::Tally::add(&mut self.tally.came, self.passengers, put);
             }
             if self.people.carries_mail
                 && let Some(bags) = self.stations[i].store_for(self.mail)
             {
                 let tonnes = population * self.rules.mail_per_person_month / hours;
-                let put = self.stocks.put(bags, tonnes);
+                let put = self.stocks.put(bags, tonnes.min(self.room_to_wait(bags)));
                 crate::Tally::add(&mut self.tally.came, self.mail, put);
             }
         }

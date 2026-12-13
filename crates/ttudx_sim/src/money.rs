@@ -318,7 +318,7 @@ fn condition_words(on: &ttudx_economy::Condition, sim: &Simulation) -> String {
     }
 }
 
-fn per_unit_name(unit: ttudx_core::Unit) -> &'static str {
+pub(crate) fn per_unit_name(unit: ttudx_core::Unit) -> &'static str {
     use ttudx_core::Unit;
     match unit {
         Unit::Tonne => " a tonne",

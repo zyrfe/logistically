@@ -2,7 +2,7 @@
 //! the terminal's equipment, waybills saying where each load came from, deliveries
 //! settled with the economy, and rolling stock bought and coupled up.
 use crate::{Outcome, PLAYER, Refusal, Simulation, TerminalId};
-use ttudx_core::{CargoHold, CommodityId, GameTime, HandlingSet, Money, SiteId, TrainId, VehicleId};
+use ttudx_core::{CargoHold, CommodityId, GameTime, HandlingSet, Money, SiteId, Span, TrainId, VehicleId};
 use ttudx_economy::{Category, Delivery};
 use ttudx_handling::{Berth, BerthStatus, Blocked, Fittings, Order as Work};
 use ttudx_rail::{CutId, Destination, Event, Order, RailError, TrainStatus};
@@ -15,18 +15,27 @@ pub struct Stop {
     pub unload: bool,
     /// Then load these, each wagon taking the first it can.
     pub load: Vec<CommodityId>,
-    /// Stay until every wagon that can take a load here is full, rather than leaving
-    /// once the store runs dry.
+    /// Stay until every wagon that can take freight here is full, rather than leaving
+    /// once the store runs dry. People and mail never keep a train waiting.
     pub wait_for_full: bool,
+    /// With `wait_for_full`, the longest the train stays for a full load before it
+    /// goes on with what it has. `None` waits for as long as it takes.
+    pub longest_wait: Option<Span>,
 }
 
 impl Stop {
     pub fn unload_at(terminal: TerminalId) -> Stop {
-        Stop { terminal, unload: true, load: Vec::new(), wait_for_full: false }
+        Stop { terminal, unload: true, load: Vec::new(), wait_for_full: false, longest_wait: None }
     }
 
     pub fn load_at(terminal: TerminalId, load: &[CommodityId], wait_for_full: bool) -> Stop {
-        Stop { terminal, unload: true, load: load.to_vec(), wait_for_full }
+        Stop { terminal, unload: true, load: load.to_vec(), wait_for_full, longest_wait: None }
+    }
+
+    /// The same call, waiting no longer than this for a full load.
+    pub fn at_most(mut self, wait: Span) -> Stop {
+        self.longest_wait = Some(wait);
+        self
     }
 }
 
@@ -48,6 +57,8 @@ pub(crate) struct Service {
     pub done: Vec<VehicleId>,
     /// Gone to couple up wagons; the service resumes once they are on.
     pub suspended: bool,
+    /// When it came to a stand at the stop it is working.
+    pub since: GameTime,
 }
 
 /// Part of a vehicle's load and where it was put aboard.
@@ -82,6 +93,7 @@ impl Simulation {
     /// worked at each. The terminals get stores for what is loaded and unloaded there if
     /// they lack them, at the railway's cost.
     pub fn set_service(&mut self, train: TrainId, stops: Vec<Stop>) -> Outcome<()> {
+        self.refuse_if_bankrupt()?;
         if self.line.railway.train_vehicles(train).is_none() {
             return Err(Refusal::new("There is no such train."));
         }
@@ -110,7 +122,7 @@ impl Simulation {
         }
         self.services.insert(
             train,
-            Service { stops, next: 0, phase: Phase::Travelling, done: Vec::new(), suspended: false },
+            Service { stops, next: 0, phase: Phase::Travelling, done: Vec::new(), suspended: false, since: self.now() },
         );
         if self.line.works_train == Some(train) {
             self.line.shuttle = false;
@@ -123,6 +135,7 @@ impl Simulation {
 
     /// Takes a train off its service; it stops where it next can and waits.
     pub fn end_service(&mut self, train: TrainId) -> Outcome<()> {
+        self.refuse_if_bankrupt()?;
         self.services.remove(&train).ok_or_else(|| Refusal::new("That train has no service."))?;
         self.line.order(train, Vec::new(), false).map_err(rail_refusal)?;
         Ok(())
@@ -196,6 +209,7 @@ impl Simulation {
     /// Sends a train to couple up standing wagons. Its service, if it has one, resumes
     /// once they are on.
     pub fn collect_wagons(&mut self, train: TrainId, wagons: CutId) -> Outcome<()> {
+        self.refuse_if_bankrupt()?;
         if self.line.railway.cut(wagons).is_none() {
             return Err(Refusal::new("Those wagons are no longer standing on their own."));
         }
@@ -292,6 +306,7 @@ impl Simulation {
                 return;
             }
         };
+        let (people, mail) = (self.passengers, self.mail);
         for (k, job) in jobs.iter().enumerate() {
             let moved = (after[k] - before[k]).abs();
             if moved > 0.0 {
@@ -309,7 +324,10 @@ impl Simulation {
             let Some(service) = self.services.get_mut(&job.train) else {
                 continue;
             };
-            let wait = service.stops[service.next].wait_for_full;
+            let stop = &service.stops[service.next];
+            // Freight is waited for, up to the stop's limit; people and mail are not.
+            let overdue = stop.longest_wait.is_some_and(|longest| now - service.since >= longest);
+            let wait = stop.wait_for_full && !overdue && job.commodity != people && job.commodity != mail;
             let finished = match report.berths[k].status {
                 BerthStatus::Working | BerthStatus::Waiting => false,
                 BerthStatus::Done => !job.unloading,
@@ -341,11 +359,14 @@ impl Simulation {
         }
         let vehicles = self.line.railway.train_vehicles(train).map(<[VehicleId]>::to_vec).unwrap_or_default();
         let positions = self.rules.terminal_positions;
+        let now = self.now();
+        let dwell = Span::seconds(self.rules.stop_dwell as i64);
         loop {
             let service = self.services.get_mut(&train).expect("checked");
             if service.phase == Phase::Travelling {
                 service.phase = if stop.unload { Phase::Unloading } else { Phase::Loading };
                 service.done.clear();
+                service.since = now;
             }
             let phase = service.phase;
             let done = service.done.clone();
@@ -397,6 +418,8 @@ impl Simulation {
                     service.phase = Phase::Loading;
                     service.done.clear();
                 }
+                // A call takes its time even with nothing to load.
+                _ if now - service.since < dwell => return,
                 _ => {
                     service.phase = Phase::Travelling;
                     service.done.clear();
@@ -425,9 +448,9 @@ impl Simulation {
             if aboard > 1e-6 {
                 self.first_loads.insert((stop.terminal, c));
                 let goods = self.catalog.get(c);
-                let (name, unit) = (goods.name.to_lowercase(), unit_name(goods.unit));
+                let load = quantity_words(aboard, goods);
                 let at = self.stations[stop.terminal.index()].name.clone();
-                self.note(format!("First load: {aboard:.0}{unit} of {name} left {at} on train {}.", train.0 + 1));
+                self.note(format!("First load: {load} left {at} on train {}.", train.0 + 1));
             }
         }
     }
@@ -493,10 +516,10 @@ impl Simulation {
             let earned = self.economy.cash(PLAYER) - before;
             self.sync_land_funds();
             let goods = self.catalog.get(d.commodity);
-            let (unit, name) = (unit_name(goods.unit), goods.name.to_lowercase());
+            let load = quantity_words(d.quantity, goods);
             let (from, to) = (self.site(d.from).name.clone(), self.site(d.to).name.clone());
             let paid = if earned > Money::ZERO { format!("; paid {earned} freight") } else { String::new() };
-            self.note(format!("Delivered {:.0}{unit} of {name} from {from} to {to}{paid}.", d.quantity));
+            self.note(format!("Delivered {load} from {from} to {to}{paid}."));
         }
     }
 
@@ -530,6 +553,17 @@ impl Simulation {
 
 pub(crate) fn rail_refusal(error: RailError) -> Refusal {
     Refusal::new(format!("The railway refused: {error}."))
+}
+
+/// "21 m³ of logs", "60 passengers": an amount of something, in words.
+pub(crate) fn quantity_words(quantity: f64, goods: &ttudx_core::Commodity) -> String {
+    let (unit, name) = (unit_name(goods.unit), goods.name.to_lowercase());
+    // People are counted, not measured: "60 passengers", not "60 passengers of passengers".
+    if unit.trim() == name {
+        format!("{quantity:.0}{unit}")
+    } else {
+        format!("{quantity:.0}{unit} of {name}")
+    }
 }
 
 pub(crate) fn unit_name(unit: ttudx_core::Unit) -> &'static str {

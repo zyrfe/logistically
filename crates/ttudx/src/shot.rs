@@ -11,6 +11,8 @@ use std::path::PathBuf;
 /// written.
 const SETTLE: u32 = 90;
 const LINGER: u32 = 45;
+/// Seconds a `--shot` run is given to shut down by itself once it has asked to.
+const STUCK: u64 = 5;
 
 pub struct ShotPlugin;
 
@@ -64,5 +66,12 @@ fn on_launch(
     }
     if *frame == settle + LINGER {
         exits.write(AppExit::Success);
+        // Now and then the engine never finishes shutting down after a run with a
+        // hidden window. The picture is on disk by now, so a run that has not gone
+        // within a few seconds is ended outright rather than left to hang its caller.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(STUCK));
+            std::process::exit(0);
+        });
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     sim::Sim,
     tool::{Mode, Route, Tool},
     track_view::ring,
-    ui::{Act, Buttons, Deed, Page, Pick, PointerOnUi, offer, panel, panel_node},
+    ui::{Act, Buttons, Deed, Page, Pick, PointerOnUi, offer, panel, panel_node, plain},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use ttudx_core::{Money, SiteId, TrainId};
@@ -221,7 +221,11 @@ fn act(
                     None => "It is not offering a rate for that just now.".into(),
                     Some(rate) => {
                         let ask = rate.scaled(1.0 + f64::from(raise) / 100.0);
-                        answer(sim.offer_rate(site, need, ask, RATE_MONTHS), &format!("Agreed at {} a unit for {RATE_MONTHS} months.", rate_of(ask)))
+                        let per = sim.site_view(site).and_then(|s| s.needs.get(need).map(|n| n.per)).unwrap_or(" a unit");
+                        answer(
+                            sim.offer_rate(site, need, ask, RATE_MONTHS),
+                            &format!("Agreed at {}{per} for {RATE_MONTHS} months.", rate_of(ask)),
+                        )
                     }
                 })
             }
@@ -307,12 +311,12 @@ fn act(
                         let loads: Vec<String> = stops
                             .iter()
                             .filter(|stop| !stop.load.is_empty())
-                            .map(|stop| format!("{} at {}", stop.load.join(" and ").to_lowercase(), stop.name))
+                            .map(|stop| format!("{} at {}", list_words(&stop.load).to_lowercase(), stop.name))
                             .collect();
                         if loads.is_empty() {
                             "The route is set. Nothing along it has anything to send yet.".to_string()
                         } else {
-                            format!("The route is set. It will load {}.", loads.join(", "))
+                            format!("The route is set. It will load {}.", loads.join("; "))
                         }
                     }
                     Err(why) => why.0,
@@ -369,6 +373,15 @@ fn answer(answer: Result<Answer, ttudx_sim::Refusal>, agreed: &str) -> String {
 /// A rate, to the cent: whole dollars are too coarse for what a unit of freight pays.
 fn rate_of(rate: Money) -> String {
     format!("${:.2}", rate.as_dollars())
+}
+
+/// "logs", "logs and mail", "logs, passengers and mail".
+fn list_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
 }
 
 /// "120 of 400 m³ of logs".
@@ -438,11 +451,12 @@ fn describe(
     if inspector.width != width {
         inspector.width = width;
     }
-    if ***title != card.title {
-        ***title = card.title;
+    let (heading, words) = (plain(&card.title), plain(&card.body));
+    if ***title != heading {
+        ***title = heading;
     }
-    if ***body != card.body {
-        ***body = card.body;
+    if ***body != words {
+        ***body = words;
     }
     let (entity, buttons) = &mut *row;
     offer(&mut commands, *entity, buttons, card.actions);
@@ -480,7 +494,11 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
             } else {
                 format!("loads {}", stop.load.join(", ").to_lowercase())
             };
-            let waits = if stop.wait_for_full { ", waits for a full load" } else { "" };
+            let waits = match (stop.wait_for_full, stop.longest_wait_hours) {
+                (false, _) => String::new(),
+                (true, None) => ", waits for a full load".to_string(),
+                (true, Some(hours)) => format!(", waits up to {hours:.0} h for a full load"),
+            };
             body += &format!("\n {mark} {}: {loads}{waits}", stop.name);
         }
     }
@@ -494,7 +512,7 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
             let loads: Vec<String> = vehicle
                 .load
                 .iter()
-                .map(|a| format!("{:.0}{} of {}", a.quantity, a.unit, a.name.to_lowercase()))
+                .map(Amount::words)
                 .collect();
             format!("{} with {}", vehicle.name, loads.join(", "))
         };
@@ -582,11 +600,12 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
     }
     for need in &site.needs {
         let way = if need.inbound { "in from" } else { "out to" };
-        body += &format!("\n  {:.0} of {} {way} {}", need.per_month, need.name.to_lowercase(), need.other_end_name);
+        let what = Amount { commodity: need.commodity, name: need.name.clone(), unit: need.unit, quantity: need.per_month, capacity: None };
+        body += &format!("\n  {} {way} {}", what.words(), need.other_end_name);
         match (need.contract, need.offer) {
-            (Some(rate), _) => body += &format!("\n    under contract at {} a unit", rate_of(rate)),
+            (Some(rate), _) => body += &format!("\n    under contract at {}{}", rate_of(rate), need.per),
             (None, Some(rate)) => {
-                body += &format!("\n    offers {} a unit", rate_of(rate));
+                body += &format!("\n    offers {}{}", rate_of(rate), need.per);
                 let what = need.name.to_lowercase();
                 actions.push((
                     format!("Agree its rate for {what}"),
@@ -1013,20 +1032,24 @@ fn aid_card(sim: &Sim) -> Card {
 
 fn land_card(sim: &Sim) -> Card {
     let land = sim.company_land();
+    let towns = sim.towns();
+    let served = |town: TownId| towns.iter().any(|t| t.id == town && t.station.is_some());
     let mut body = format!(
-        "Town lots the company holds are assessed at {}, of which {} could be sold. It has sold {} of land and bought {}.",
-        land.value, land.saleable_value, land.sold, land.bought
+        "The company has sold {} of land and bought {}. Lots sell only where the line has a terminal: put on sale, they are bought by settlers as the town grows. L shows them on the ground.",
+        land.sold, land.bought
     );
-    body += "\nLots put on sale are bought by settlers as a town grows, at the asking price; L shows them on the ground.";
     let mut actions = Vec::new();
+    let (mut waiting, mut waiting_worth) = (0, Money::ZERO);
     for town in &land.towns {
-        let vacant = town.plots.iter().filter(|lot| lot.can_sell && lot.vacant).count();
-        let listed = town.plots.iter().filter(|lot| lot.listed.is_some()).count();
-        if town.plots.is_empty() && town.sold == Money::ZERO && town.bought == Money::ZERO {
+        if !served(town.town) {
+            waiting += town.plots.len();
+            waiting_worth += town.value;
             continue;
         }
+        let vacant = town.plots.iter().filter(|lot| lot.can_sell && lot.vacant).count();
+        let listed = town.plots.iter().filter(|lot| lot.listed.is_some()).count();
         body += &format!(
-            "\n\n{}: {} lots assessed at {}\n  {vacant} vacant and saleable, {listed} on sale; sold {} so far",
+            "\n\n{}: {} lots, assessed at {}\n  {vacant} vacant and saleable, {listed} on sale, {} sold so far",
             town.name.to_uppercase(),
             town.plots.len(),
             town.value,
@@ -1036,8 +1059,10 @@ fn land_card(sim: &Sim) -> Card {
             actions.push((format!("Put {}'s lots on sale", town.name), Act::ListLots(town.town)));
         }
     }
-    if actions.is_empty() && land.value == Money::ZERO {
-        body += "\n\nIt holds none yet. Towns deed lots to the railway as aid when the line reaches them.";
+    if waiting > 0 {
+        body += &format!(
+            "\n\nIn towns the line has not reached, {waiting} lots of station ground and trackside are kept for the railway, assessed at {waiting_worth}."
+        );
     }
     Card { title: "The company's land".into(), body, actions, wide: false }
 }

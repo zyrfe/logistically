@@ -57,6 +57,9 @@ struct Standing {
     drawn: Vec<Entity>,
     caption: Entity,
     shows: (String, Option<&'static str>),
+    /// For a terminal, whether its platform is on the far side from where it would
+    /// first have been put.
+    far_side: bool,
 }
 
 #[derive(Resource, Default)]
@@ -133,6 +136,16 @@ fn building_model(kind: &str, plot: u32) -> Option<&'static str> {
     })
 }
 
+/// Whether a terminal's platform and shed could stand on one side of its track: no
+/// other track lies between the terminal's own and the back of the shed.
+fn side_is_clear(world: &World, at: DVec2, side: DVec2) -> bool {
+    // Looking from points further and further out, the nearest track should still be
+    // the terminal's own, that far away.
+    [6.0, 12.0, 18.0, PLATFORM_OFFSET + SHED_BEHIND + 6.0]
+        .into_iter()
+        .all(|out: f64| world.track_near(at + side * out, out).is_none_or(|near| near.distance > out - 2.5))
+}
+
 /// What a site's caption says, and the model that stands for it.
 fn showing(site: &SiteView, town: Option<&TownView>) -> (String, Option<&'static str>) {
     match site.role {
@@ -178,7 +191,24 @@ fn sync(
         if site.role == SiteRole::Works && shows.1.is_none() {
             places.prospects.push(corners(world, site.at, along, site.half_size.x, site.half_size.y));
         }
-        if places.sites.get(&site.id).is_some_and(|standing| standing.shows == shows) {
+        // A terminal's platform and shed go on the side its town or works lies on, unless
+        // other track has since been laid there (a loop round the station) and the far
+        // side is clear.
+        let across = DVec2::new(-along.y, along.x);
+        let side = match site.role {
+            SiteRole::Terminal(_) => {
+                let toward = sites
+                    .iter()
+                    .filter(|s| s.id != site.id && s.served_by.is_some() && s.role != SiteRole::Depot)
+                    .map(|s| s.at - site.at)
+                    .min_by(|a, b| a.length().total_cmp(&b.length()));
+                let wanted = if toward.is_some_and(|t| t.dot(across) < 0.0) { -across } else { across };
+                if !side_is_clear(world, site.at, wanted) && side_is_clear(world, site.at, -wanted) { -wanted } else { wanted }
+            }
+            _ => across,
+        };
+        let far_side = side.dot(across) < 0.0;
+        if places.sites.get(&site.id).is_some_and(|standing| standing.shows == shows && standing.far_side == far_side) {
             continue;
         }
         if let Some(old) = places.sites.remove(&site.id) {
@@ -197,15 +227,7 @@ fn sync(
         let mut caption_at = on_ground(world, site.at, height);
         match (site.role, shows.1) {
             (SiteRole::Terminal(_), Some(shed)) => {
-                // The side its town or works lies on gets the platform, with the shed
-                // behind it.
-                let across = DVec2::new(-along.y, along.x);
-                let toward = sites
-                    .iter()
-                    .filter(|s| s.id != site.id && s.served_by.is_some() && s.role != SiteRole::Depot)
-                    .map(|s| s.at - site.at)
-                    .min_by(|a, b| a.length().total_cmp(&b.length()));
-                let side = if toward.is_some_and(|t| t.dot(across) < 0.0) { -across } else { across };
+                // The platform is on the chosen side, with the shed behind it.
                 let in_town = match site.role {
                     SiteRole::Terminal(id) => sim.terminal_view(id).is_some_and(|t| t.town.is_some()),
                     _ => false,
@@ -236,13 +258,12 @@ fn sync(
                 caption_at = on_ground(world, shed_at, height);
             }
             (_, Some(model)) => {
-                let across = DVec2::new(-along.y, along.x);
                 drawn.push(models.spawn(&mut commands, model, standing(world, site.at, across)));
             }
             (_, None) => {}
         }
         let caption = commands.spawn(pinned(&shows.0, caption_at, far, Act::Select(Pick::Site(site.id)))).id();
-        places.sites.insert(site.id, Standing { drawn, caption, shows });
+        places.sites.insert(site.id, Standing { drawn, caption, shows, far_side });
     }
 
     // Town buildings, and the plots they stand on.

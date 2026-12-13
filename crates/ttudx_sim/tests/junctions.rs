@@ -59,11 +59,13 @@ fn a_branch_part_way_along_open_line_moves_nothing_and_trains_run_on_and_onto_it
 
     // Wait until the train is out on the line bound for the camp, on a long piece of
     // track well away from home, and put the switch right where it is running.
-    let mut hours = 0;
+    // Looked for every few minutes: a train that calls at stations for a set time can
+    // keep to a round of exactly an hour, and be in the same place at every hour.
+    let mut looks = 0;
     let (edge, at) = loop {
-        sim.run_for(Span::HOUR);
-        hours += 1;
-        assert!(hours < 24 * 20, "the train never got going");
+        sim.run_for(Span::seconds(420));
+        looks += 1;
+        assert!(looks < 24 * 20 * 9, "the train never got going");
         if sim.train_view(train).unwrap().next_stop != Some(1) {
             continue;
         }

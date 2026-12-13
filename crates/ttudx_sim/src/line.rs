@@ -52,6 +52,65 @@ pub struct Line {
     exchange_signal: f64,
 }
 
+/// Tracks whose centres are nearer than this foul each other: a train on one would be
+/// struck by a train on the other, or there would be no room between them for the mast
+/// of a signal. Metres.
+const FOULING: f64 = 4.6;
+/// How finely, and how far from a switch, the tracks leaving it are compared. Metres.
+const CLEAR_STEP: f64 = 5.0;
+const CLEAR_REACH: f64 = 400.0;
+
+/// Points every `CLEAR_STEP` along the track that leaves `node` by `edge`, on through
+/// plain joints, as far as `CLEAR_REACH` or the end of the rails.
+fn trace(world: &World, node: land::NodeId, edge: land::EdgeId) -> Vec<DVec2> {
+    let mut points = Vec::new();
+    let (mut node, mut edge, mut carried) = (node, edge, 0.0);
+    while points.len() as f64 * CLEAR_STEP < CLEAR_REACH {
+        let Some(piece) = world.track.edge(edge) else {
+            break;
+        };
+        let forward = piece.a == node;
+        let length = piece.segment.length;
+        // `carried` is how far past the last point the previous piece ended.
+        let mut s = CLEAR_STEP - carried;
+        while s <= length && (points.len() as f64) * CLEAR_STEP < CLEAR_REACH {
+            points.push(piece.segment.point(if forward { s } else { length - s }));
+            s += CLEAR_STEP;
+        }
+        carried = length - (s - CLEAR_STEP);
+        // On through the far node if it is a plain joint.
+        let far = if forward { piece.b } else { piece.a };
+        let Some(joint) = world.track.node(far) else {
+            break;
+        };
+        let (here, beyond) = if joint.forward.contains(&edge) {
+            (&joint.forward, &joint.back)
+        } else {
+            (&joint.back, &joint.forward)
+        };
+        if here.len() != 1 || beyond.len() != 1 || beyond[0] == edge {
+            break;
+        }
+        node = far;
+        edge = beyond[0];
+    }
+    points
+}
+
+/// How near a point comes to a line drawn through `points` in turn.
+fn distance_to(points: &[DVec2], at: DVec2) -> f64 {
+    let to_piece = |a: DVec2, b: DVec2| {
+        let along = b - a;
+        let t = if along.length_squared() > 0.0 { ((at - a).dot(along) / along.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        (a + along * t).distance(at)
+    };
+    match points {
+        [] => f64::INFINITY,
+        [only] => only.distance(at),
+        _ => points.windows(2).map(|pair| to_piece(pair[0], pair[1])).fold(f64::INFINITY, f64::min),
+    }
+}
+
 /// A signal as the game draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SignalPost {
@@ -212,12 +271,41 @@ impl Line {
             self.found(world, first_train);
         }
         if grew {
+            self.mark_clearances(world);
             self.railway.signal_junctions();
         }
         if grew && self.shuttle {
             self.send_works_train(world);
         }
         grew
+    }
+
+    /// Tells the railway how far along each track from each switch a train must stand to
+    /// be clear of the tracks beside it, so that it puts its signals there.
+    fn mark_clearances(&mut self, world: &World) {
+        for (id, node) in world.track.nodes() {
+            for side in [&node.forward, &node.back] {
+                let open: Vec<land::EdgeId> = side.iter().copied().filter(|e| self.edges.contains_key(e)).collect();
+                if open.len() < 2 {
+                    continue;
+                }
+                let traces: Vec<Vec<DVec2>> = open.iter().map(|edge| trace(world, id, *edge)).collect();
+                for (i, edge) in open.iter().enumerate() {
+                    let others = || traces.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, t)| t);
+                    // The first place along this track that is clear of every other.
+                    let clear = traces[i]
+                        .iter()
+                        .position(|at| others().all(|other| distance_to(other, *at) >= FOULING))
+                        .unwrap_or(traces[i].len());
+                    let metres = (clear as f64 + 1.0) * CLEAR_STEP;
+                    let end = match world.track.edge(*edge) {
+                        Some(e) if e.a == id => rail::End::Start,
+                        _ => rail::End::End,
+                    };
+                    self.railway.set_clearance(self.edges[edge], end, metres);
+                }
+            }
+        }
     }
 
     /// The rail node for a land node, and the side of it an edge joins.
@@ -247,8 +335,11 @@ impl Line {
         };
         let length = edge.segment.length;
         if self.exchange_signal > 0.0 && self.exchange_signal < length {
+            // Path signals, like those at junctions: the home terminal and any loop laid
+            // round it take in these signals, and a block signal there would hold a train
+            // off the platform while any other stood anywhere on the line beyond.
             for facing in [Dir::Forward, Dir::Backward] {
-                let signal = Signal { edge: rail_edge, offset: self.exchange_signal, facing, kind: SignalKind::Block };
+                let signal = Signal { edge: rail_edge, offset: self.exchange_signal, facing, kind: SignalKind::Path };
                 if let Err(error) = self.railway.add_signal(signal) {
                     self.notes.push(format!("The exchange siding could not be signalled: {error}"));
                 }

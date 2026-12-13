@@ -33,6 +33,8 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   plays the game through its real inputs before the screenshot: the way to check a tool
   or panel with nobody at the mouse. Steps are listed in `crates/ttudx/src/script.rs`
   (`press:WORDS` presses a button by its label, `select:PLACE` picks a place,
-  `line-to:PLACE` and `finish` set a scene by building track at once); `--view`, `--at`
+  `line-to:PLACE` and `finish` set a scene by building track at once, `notes` prints
+  the company's log and the state of every works and train); `--play FILE` reads the
+  steps from a file, and `plays/opening.txt` is a first year played that way; `--view`, `--at`
   and `--speed` set the camera and clock, `--fps` logs the frame rate and
   `--without woods,places,shadows` leaves parts out to find what is slow (see `main.rs`).

@@ -94,7 +94,7 @@ pub struct Tool {
 impl Tool {
     /// Tells the player something for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, now: f32) {
-        self.note = Some((text.into(), now + 6.0));
+        self.note = Some((crate::ui::plain(&text.into()), now + 6.0));
     }
 
     /// Takes up a tool, or puts it down if it is the one in hand.

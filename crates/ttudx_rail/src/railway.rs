@@ -103,7 +103,7 @@ pub enum Event {
     Coupled { train: TrainId, cut: CutId, vehicles: usize },
     Uncoupled { train: TrainId, cut: CutId, vehicles: usize },
     /// The dispatcher sent a train out of the way of others it was holding up, to `to`;
-    /// it carries on with its orders from there.
+    /// it waits there until they have gone by, then carries on with its orders.
     GivingWay { train: TrainId, to: TrackPos },
     /// Trains stuck waiting for each other with nowhere any of them can go to let the
     /// others by: the track layout (or the orders) make it impossible. `stretch` is the
@@ -230,6 +230,15 @@ pub(crate) struct Train {
     /// Somewhere the dispatcher sent it to get out of others' way, before it carries on
     /// with its orders.
     pub detour: Option<Destination>,
+    /// The trains it is getting out of the way of: set when the dispatcher sends it to a
+    /// refuge, and kept once it is there, while it waits for them to go by.
+    pub yielding: Vec<TrainId>,
+    /// The trains it last gave way to, each with its `progress` then: it is not sent
+    /// back for one of them again until that one has got somewhere.
+    pub gave_way_to: Vec<(TrainId, u32)>,
+    /// Counts its arrivals at the destinations of its orders, and new orders: a train
+    /// whose count has not changed has not got anywhere.
+    pub progress: u32,
     /// When the dispatcher last looked at a jam this train is in.
     pub last_untangle: f64,
     /// Whether a gridlock it is in has been reported, so it is reported once.
@@ -287,6 +296,9 @@ pub struct Railway {
     pub(crate) events: Vec<Timed>,
     /// The network revision junction signals were last placed for.
     pub(crate) signalled_revision: Option<u64>,
+    /// How far from the switch at an end of an edge a junction signal must stand for a
+    /// train held at it to be clear of the other tracks there, where the game has said.
+    pub(crate) clearances: std::collections::HashMap<(crate::network::EdgeId, crate::network::End), f64>,
     /// What the dispatcher last worked out each train needs next, by train index, with
     /// what it depended on.
     pub(crate) needs: Vec<Option<crate::dispatch::CachedNeed>>,
@@ -312,6 +324,7 @@ impl Railway {
             now: 0.0,
             events: Vec::new(),
             signalled_revision: None,
+            clearances: std::collections::HashMap::new(),
             needs: Vec::new(),
         })
     }
@@ -621,6 +634,9 @@ impl Railway {
             reported: false,
             blocked_by: None,
             detour: None,
+            yielding: Vec::new(),
+            gave_way_to: Vec::new(),
+            progress: 0,
             last_untangle: f64::NEG_INFINITY,
             gridlock_reported: false,
         }));
@@ -654,6 +670,8 @@ impl Railway {
         train.repeat = repeat;
         train.needs_plan = true;
         train.detour = None;
+        train.yielding.clear();
+        train.progress = train.progress.wrapping_add(1);
         self.schedule(id, now);
         Ok(())
     }

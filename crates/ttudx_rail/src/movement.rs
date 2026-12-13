@@ -112,6 +112,10 @@ impl Railway {
             self.refresh_consist(id);
         }
         if self.trains[id.index()].as_ref().expect("live").needs_plan {
+            // Out of the way of others: it stays there until they have gone by.
+            if self.keeping_refuge(id, t) {
+                return;
+            }
             self.start_order(id, t);
         }
         let train = self.trains[id.index()].as_mut().expect("live");
@@ -343,7 +347,8 @@ impl Railway {
     fn arrive(&mut self, id: TrainId, dest: Destination) {
         let train = self.trains[id.index()].as_mut().expect("live");
         if train.detour == Some(dest) {
-            // Out of the way: on with its orders from here.
+            // Out of the way: on with its orders from here, once those it made way for
+            // have gone by (`yielding`, kept).
             train.detour = None;
             train.route.clear();
             train.route_idx = 0;
@@ -355,6 +360,7 @@ impl Railway {
             _ => None,
         };
         train.order_idx += 1;
+        train.progress = train.progress.wrapping_add(1);
         train.route.clear();
         train.route_idx = 0;
         train.walk_done = None;

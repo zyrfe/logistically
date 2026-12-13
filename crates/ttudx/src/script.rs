@@ -8,12 +8,16 @@
 //!   left of the newest free end of track; `point:home:E:S` is E metres east and S
 //!   metres south of where the company starts; `point:line:A:S` is A metres along the
 //!   starting track from its middle and S metres to its left, which stays put however
-//!   much track is added; `point:off` gives the pointer back.
+//!   much track is added; `point:rail:A:S` is on whatever track lies nearest the spot A
+//!   metres along from there, S metres to its left (on it, with S left out), for
+//!   switches and loops on a line that has wandered; `point:off` gives the pointer back.
 //!   `point:site:PLACE` holds it on a place (see below).
 //! - `click` presses the left button where the pointer is.
 //! - `lift:N` holds the far end of the track being aimed N metres above the ground, as
 //!   holding R or F would.
 //! - `wait:N` lets N frames pass; `days:N` runs the simulation N days at once.
+//! - `notes` prints the company's whole log, and the state of every works and train, to
+//!   the terminal.
 //! - `select-train`, `follow` and `close` are the inspector's acts; `select:PLACE` picks
 //!   a place, and `look:PLACE` moves the camera to one (`look:end` to the newest free
 //!   end of track).
@@ -33,7 +37,7 @@ use crate::{
     sim::Sim,
     ui::{Act, Pick, Press},
 };
-use ttudx_sim::{SiteRole, SiteView};
+use ttudx_sim::{SiteRole, SiteView, Standing};
 use bevy::{input::InputSystems, math::DVec2, prelude::*};
 use std::collections::VecDeque;
 
@@ -162,6 +166,27 @@ fn play(
                 _ => warn!("--do: {step:?} should be point:line:AHEAD:ASIDE"),
             }
         }
+        "point" if parts.get(1) == Some(&"rail") => {
+            let heading = sim.land.track.edges().next().map(|(_, edge)| edge.segment.heading);
+            match (number(2), heading) {
+                (Some(ahead), Some(heading)) => {
+                    let forward = DVec2::new(heading.cos(), heading.sin());
+                    match sim.land.track_near(sim.land.home + forward * ahead, 400.0) {
+                        Some(on) => {
+                            // To the left of the track as the starting track runs.
+                            let mut along = DVec2::new(on.heading.cos(), on.heading.sin());
+                            if along.dot(forward) < 0.0 {
+                                along = -along;
+                            }
+                            let left = DVec2::new(-along.y, along.x);
+                            pointer.0 = Some(on.position + left * number(3).unwrap_or(0.0));
+                        }
+                        None => warn!("--do: {step:?}: there is no track near there"),
+                    }
+                }
+                _ => warn!("--do: {step:?} should be point:rail:AHEAD or point:rail:AHEAD:ASIDE"),
+            }
+        }
         "point" => match (number(1), number(2), sim.land.anchors().last()) {
             (Some(ahead), Some(aside), Some(end)) => {
                 let forward = DVec2::new(end.heading.cos(), end.heading.sin());
@@ -174,6 +199,23 @@ fn play(
         "days" => {
             let until = sim.seconds() + number(1).unwrap_or(0.0) * 86_400.0;
             sim.advance(until);
+        }
+        "notes" => {
+            for line in sim.log() {
+                println!("{} {}", sim.calendar().date(line.time), line.text);
+            }
+            for site in sim.sites().into_iter().filter(|s| s.role == SiteRole::Works) {
+                let holds: Vec<String> = site.holds.iter().map(|h| format!("{:.0} {}", h.quantity, h.name)).collect();
+                println!("{}: {} {:?} holds {}", site.name, site.state, site.why, holds.join(", "));
+            }
+            for train in sim.trains() {
+                let loads: Vec<String> = train
+                    .vehicles
+                    .iter()
+                    .flat_map(|v| v.load.iter().map(move |l| format!("{} {:.0} {}", v.kind, l.quantity, l.name)))
+                    .collect();
+                println!("{}: {}, next stop {:?}, carrying {}", train.name, train.status, train.next_stop, loads.join(", "));
+            }
         }
         "select-train" => {
             acts.write_batch(sim.line.works_train.map(|id| Act::Select(Pick::Train(id))));
@@ -313,6 +355,9 @@ fn finish(sim: &mut Sim) -> Result<(), String> {
     for _ in 0..600 {
         if sim.land.track.edges().all(|(_, edge)| edge.is_open()) {
             return Ok(());
+        }
+        if matches!(sim.standing(), Standing::Receivership { .. }) {
+            return Err("the company went into receivership before the line was finished".into());
         }
         let until = sim.seconds() + 86_400.0;
         sim.advance(until);
