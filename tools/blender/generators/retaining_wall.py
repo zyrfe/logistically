@@ -10,7 +10,7 @@ for deeper or shallower cuttings. `track_centre` marks the nearest track's centr
 3.0 m out from the foot of the face.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "retaining_wall"
 CLASS = "Structure"

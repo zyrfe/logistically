@@ -4,8 +4,8 @@ bunks over the trucks and at the quarter points with tall stakes, no deck. Shown
 Front (the A end, without the brake wheel) faces +Y. 10.0 m over couplers.
 """
 
-from ttudx_blender import Part
-from ttudx_kit import brake_wheel, coupler, coupler_empties, truck
+from logistically_blender import Part
+from logistically_kit import brake_wheel, coupler, coupler_empties, truck
 
 KEY = "log_car"
 CLASS = "FreightCar"

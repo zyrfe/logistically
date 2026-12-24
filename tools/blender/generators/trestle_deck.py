@@ -11,7 +11,7 @@ underside of the stringers is 0.85 m below top of rail, where the caps of
 joint (y = +-5) and at the middle (y = 0).
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "trestle_deck"
 CLASS = "Structure"

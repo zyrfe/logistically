@@ -3,8 +3,8 @@
 Front (the A end) faces +Y. 9.6 m over couplers.
 """
 
-from ttudx_blender import Part
-from ttudx_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
+from logistically_blender import Part
+from logistically_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
 
 KEY = "gondola"
 CLASS = "FreightCar"

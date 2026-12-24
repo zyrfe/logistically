@@ -5,7 +5,7 @@ The track side faces +Y. Origin at ground level in the middle of the footprint. 
 `track_centre` empty marks where the nearest track's centreline should run.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "depot"
 CLASS = "Building"

@@ -3601,6 +3601,100 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "logistically"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "logistically_assets",
+ "logistically_core",
+ "logistically_land",
+ "logistically_rail",
+ "logistically_sim",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "logistically_assets"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "ron",
+ "serde",
+]
+
+[[package]]
+name = "logistically_core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "logistically_economy"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "serde",
+]
+
+[[package]]
+name = "logistically_handling"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "serde",
+]
+
+[[package]]
+name = "logistically_industry"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "ron",
+ "serde",
+]
+
+[[package]]
+name = "logistically_land"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "logistically_core",
+]
+
+[[package]]
+name = "logistically_rail"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "serde",
+]
+
+[[package]]
+name = "logistically_sim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "logistically_core",
+ "logistically_economy",
+ "logistically_handling",
+ "logistically_industry",
+ "logistically_land",
+ "logistically_rail",
+ "logistically_towns",
+ "ron",
+ "serde",
+]
+
+[[package]]
+name = "logistically_towns"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "serde",
+]
+
+[[package]]
 name = "logos"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5422,100 +5516,6 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-
-[[package]]
-name = "ttudx"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "objc2-foundation 0.3.2",
- "ttudx_assets",
- "ttudx_core",
- "ttudx_land",
- "ttudx_rail",
- "ttudx_sim",
-]
-
-[[package]]
-name = "ttudx_assets"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "ron",
- "serde",
-]
-
-[[package]]
-name = "ttudx_core"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "ttudx_economy"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ttudx_core",
-]
-
-[[package]]
-name = "ttudx_handling"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ttudx_core",
-]
-
-[[package]]
-name = "ttudx_industry"
-version = "0.1.0"
-dependencies = [
- "ron",
- "serde",
- "ttudx_core",
-]
-
-[[package]]
-name = "ttudx_land"
-version = "0.1.0"
-dependencies = [
- "glam",
- "ttudx_core",
-]
-
-[[package]]
-name = "ttudx_rail"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ttudx_core",
-]
-
-[[package]]
-name = "ttudx_sim"
-version = "0.1.0"
-dependencies = [
- "glam",
- "ron",
- "serde",
- "ttudx_core",
- "ttudx_economy",
- "ttudx_handling",
- "ttudx_industry",
- "ttudx_land",
- "ttudx_rail",
- "ttudx_towns",
-]
-
-[[package]]
-name = "ttudx_towns"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ttudx_core",
-]
 
 [[package]]
 name = "twox-hash"

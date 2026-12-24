@@ -1,0 +1,22 @@
+[package]
+name = "logistically_sim"
+description = "The whole simulation: owns every subsystem and passes goods, people and money between them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+ron.workspace = true
+logistically_core.workspace = true
+logistically_land.workspace = true
+logistically_rail.workspace = true
+logistically_industry.workspace = true
+logistically_handling.workspace = true
+logistically_economy.workspace = true
+logistically_towns.workspace = true
+
+[lints]
+workspace = true

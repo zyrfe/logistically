@@ -8,7 +8,7 @@ at ground level in the middle. The deck is 1.5 m above the origin. The `track_ce
 empty marks the nearest track's centreline, 1.65 m out from the face.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "loading_dock"
 CLASS = "Structure"

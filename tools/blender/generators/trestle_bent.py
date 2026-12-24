@@ -10,7 +10,7 @@ width and the batter steepens. For taller bridges, stack scaled bents, each stan
 on the cap of the one below.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "trestle_bent"
 CLASS = "Structure"

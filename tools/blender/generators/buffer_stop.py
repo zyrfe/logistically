@@ -8,7 +8,7 @@ should stop. The `buffer_face` empty is on the beam face at coupler height. Post
 the mound reach 0.6 m below top of rail to bury themselves in the ground.
 """
 
-from ttudx_blender import COUPLER_HEIGHT, Part, empty
+from logistically_blender import COUPLER_HEIGHT, Part, empty
 
 KEY = "buffer_stop"
 CLASS = "Structure"

@@ -11,7 +11,7 @@ hook, 6.0 m out from the mast.
 
 import math
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "hand_crane"
 CLASS = "Structure"

@@ -5,9 +5,9 @@ Shown empty.
 Front (the A end, without the brake wheel) faces +Y. 8.8 m over couplers.
 """
 
-from ttudx_blender import Part
-from ttudx_build import thick
-from ttudx_kit import brake_wheel, coupler, coupler_empties, truck
+from logistically_blender import Part
+from logistically_build import thick
+from logistically_kit import brake_wheel, coupler, coupler_empties, truck
 
 KEY = "hopper"
 CLASS = "FreightCar"

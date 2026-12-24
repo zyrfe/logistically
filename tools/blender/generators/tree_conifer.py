@@ -5,7 +5,7 @@ kept to a few dozen triangles.
 Origin on the ground at the trunk. No front; turn copies at random.
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "tree_conifer"
 CLASS = "Prop"

@@ -6,7 +6,7 @@ direction can read one. Origin at ground level on the post's axis. Stands about 
 from the track centreline. 1.6 m high.
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "milepost"
 CLASS = "Prop"

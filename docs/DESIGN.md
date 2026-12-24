@@ -1,4 +1,4 @@
-# TTUDX design
+# Logistically design
 
 Working title. A transport game about building a railway company across a vast, mostly
 empty landscape: surveying and physically constructing the line, then making the
@@ -68,21 +68,21 @@ distributed. Multi-modal flows follow from it.
 
 | Crate | Holds |
 |---|---|
-| `ttudx_core` | Shared vocabulary: ids, game time and calendar, money, commodities and handling classes, cargo holds, the stock book, the `Ground` trait, seeded random numbers. |
-| `ttudx_land` | Procedural terrain with sparse edits, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction jobs, crews and spoil. |
-| `ttudx_rail` | Vehicles and consists as persistent things, blocks and signals, routing, train movement, at scale. |
-| `ttudx_industry` | The commodity catalogue and recipes as data, works with tiers and upgrades, production. |
-| `ttudx_handling` | Stores (pile, silo, bin, tank, shed, yard), loading and unloading equipment, terminals, and fixed links such as conveyors and aerial ropeways. |
-| `ttudx_economy` | Businesses and their needs and rates, proposals and contracts, ownership, the ledger. |
-| `ttudx_towns` | Plots, land value, growth around stations, population, labour and company towns. |
-| `ttudx_sim` | The whole simulation in one headless value: owns one of each subsystem above, advances them together and carries goods, people and money between them. The only simulation crate that depends on the others. |
-| `ttudx_assets` | The Blender pipeline's game side: models loaded by name with stand-ins when missing. |
-| `ttudx` | The Bevy game: terrain and track drawing, camera, tools, HUD. |
+| `logistically_core` | Shared vocabulary: ids, game time and calendar, money, commodities and handling classes, cargo holds, the stock book, the `Ground` trait, seeded random numbers. |
+| `logistically_land` | Procedural terrain with sparse edits, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction jobs, crews and spoil. |
+| `logistically_rail` | Vehicles and consists as persistent things, blocks and signals, routing, train movement, at scale. |
+| `logistically_industry` | The commodity catalogue and recipes as data, works with tiers and upgrades, production. |
+| `logistically_handling` | Stores (pile, silo, bin, tank, shed, yard), loading and unloading equipment, terminals, and fixed links such as conveyors and aerial ropeways. |
+| `logistically_economy` | Businesses and their needs and rates, proposals and contracts, ownership, the ledger. |
+| `logistically_towns` | Plots, land value, growth around stations, population, labour and company towns. |
+| `logistically_sim` | The whole simulation in one headless value: owns one of each subsystem above, advances them together and carries goods, people and money between them. The only simulation crate that depends on the others. |
+| `logistically_assets` | The Blender pipeline's game side: models loaded by name with stand-ins when missing. |
+| `logistically` | The Bevy game: terrain and track drawing, camera, tools, HUD. |
 
-Subsystem crates depend on `ttudx_core` and not on each other unless this table is
-changed first. Where two of them must meet, the meeting point is a type in `ttudx_core`
-(`Stocks`, `CargoHold`, `Catalog`, ids), and `ttudx_sim` wires them together. The game
-crate draws a `ttudx_sim::Simulation` and gives it the player's orders; it holds no
+Subsystem crates depend on `logistically_core` and not on each other unless this table is
+changed first. Where two of them must meet, the meeting point is a type in `logistically_core`
+(`Stocks`, `CargoHold`, `Catalog`, ids), and `logistically_sim` wires them together. The game
+crate draws a `logistically_sim::Simulation` and gives it the player's orders; it holds no
 rules of its own.
 
 ## Conventions in the simulation
@@ -108,7 +108,7 @@ rules of its own.
   watchable, trains are a blur. Either the calendar runs faster than motion (as most
   transport games do) or the player moves between speeds. Not decided.
 - Whether a town the railway has not reached should already hold station ground and
-  trackside lots in the railway's name. `ttudx_towns` plats every town round a station
+  trackside lots in the railway's name. `logistically_towns` plats every town round a station
   point and keeps those lots for the railway from the start; the game shows them as
   "kept for the railway" and they cannot be sold until a terminal opens there.
 - How busy a single line can get. The dispatcher (see Provisional) keeps two to four
@@ -134,46 +134,46 @@ rules of its own.
 Choices made while building the first version of each subsystem. None was set by the
 owner; each stands until confirmed or changed.
 
-- **Construction** (`ttudx_land`): a planned segment is worked only once open track
+- **Construction** (`logistically_land`): a planned segment is worked only once open track
   reaches one end; one crew per segment; cut adds to a spoil pool, fill draws from it,
   any shortfall is bought as borrow; digging stops at 40,000 m3 of spoil on hand.
-- **Economy** (`ttudx_economy`): accounts settle monthly; a business with no rival
+- **Economy** (`logistically_economy`): accounts settle monthly; a business with no rival
   carrier accepts up to a 25% markup; a prospect posts what it would pay before any
   track reaches it.
-- **Towns** (`ttudx_towns`): towns step every 30 days; prices are 1870s dollars; people
+- **Towns** (`logistically_towns`): towns step every 30 days; prices are 1870s dollars; people
   can leave by road without a railway; unrest in a company town can end in a strike.
-- **Industry** (`ttudx_industry`): made on site and not carried: oxygen, electricity,
+- **Industry** (`logistically_industry`): made on site and not carried: oxygen, electricity,
   sulphuric acid, sulphur, charcoal, glycerine. An upgrade costs 70% of the new tier.
   Iron rail and steel rail are separate goods.
-- **Rail** (`ttudx_rail`): a standing train may reverse anywhere; mid-route only on
+- **Rail** (`logistically_rail`): a standing train may reverse anywhere; mid-route only on
   track marked for it and long enough. Standing wagons block their stretch of track. A
   moving train reserves about its braking distance plus 300 m plus two minutes' running
   ahead. Vehicles cannot be scrapped. Signals show clear or danger only.
-- **Trains in the game** (`ttudx`): the company starts with one works train, which
+- **Trains in the game** (`logistically`): the company starts with one works train, which
   shuttles between home and the far end of open track. Speed limit on a curve is set by
   0.65 m/s2 of sideways acceleration, up to 72 km/h.
-- **Handling** (`ttudx_handling`): fixed 120 s step; one machine serves one vehicle at
+- **Handling** (`logistically_handling`): fixed 120 s step; one machine serves one vehicle at
   a time; containers exist from 1956; the contents of a container do not yet count
   toward the wagon's load.
-- **Models** (`ttudx_assets`): front is Blender +Y, which is Bevy -Z; a vehicle's
+- **Models** (`logistically_assets`): front is Blender +Y, which is Bevy -Z; a vehicle's
   origin is at the top of the rail, midway between its couplers.
-- **Junctions** (`ttudx_land`, `ttudx_rail`): track may leave from, or join, any point
+- **Junctions** (`logistically_land`, `logistically_rail`): track may leave from, or join, any point
   along other track; the edge is split there and a turnout charged ($1,800, 48 crew
   hours) when the crew arrives. A switch has at most two roads on each side. Splits
   nearer than 5 m to an end are refused, and new track must draw 3.5 m clear of the
   track it leaves within 200 m. Withdrawing an order takes back only the last new
   piece, not the split it made.
-- **The whole game** (`ttudx_sim`): bought rolling stock is delivered to an exchange
+- **The whole game** (`logistically_sim`): bought rolling stock is delivered to an exchange
   siding on the starting track. A terminal takes 160 m of open track, costs $2,500, and
   serves towns and works within 1.5 km; goods go between a works and its terminal by
   cart, at the works' cost. A terminal gets a store for each thing the first train to
   call there handles. Passenger fares are booked with freight. Nothing moves between
   sites except by the player's railway: no wagon roads, no rival lines.
-- **The game's panels** (`ttudx`): a rate agreed from a works' panel runs 36 months; the
+- **The game's panels** (`logistically`): a rate agreed from a works' panel runs 36 months; the
   panel can also ask 15% more. A company town ordered from the panel is 20 houses. A
   route is set by clicking terminals in order; what the train loads at each is worked
   out from who along the route wants what (`Simulation::plan_service`).
-- **Trestles and tunnels** (`ttudx_land`): track is carried on a timber trestle where
+- **Trestles and tunnels** (`logistically_land`): track is carried on a timber trestle where
   the formation would stand more than 15 m above the ground, or over water, and goes
   into a tunnel where it would lie more than 24 m below; both are below the old limits
   on earthworks, so a line that was allowed before is still allowed. A trestle may be
@@ -181,32 +181,32 @@ owner; each stands until confirmed or changed.
   tipped into water. A cutting ends 12 m short of a tunnel in an upright face, and an
   embankment 12 m short of a trestle. New track may end on a trestle or in a tunnel but
   may not branch there.
-- **Construction supplies** (`ttudx_land`): a job can be made to wait for rail, sleepers
+- **Construction supplies** (`logistically_land`): a job can be made to wait for rail, sleepers
   and timber delivered to its railhead, each job keeping its own stock. This is switched
   off until a train carries them there.
-- **Scenery** (`ttudx`): trees are drawn within about 2.8 km of where the camera looks,
+- **Scenery** (`logistically`): trees are drawn within about 2.8 km of where the camera looks,
   and not at all from far above; they are felled where ground is cleared for track, works
   or building plots. A buffer stop stands at each dead end and a stand beside each switch.
-- **Money** (`ttudx_sim`, `ttudx_economy`): the company starts with $250,000. One bank
+- **Money** (`logistically_sim`, `logistically_economy`): the company starts with $250,000. One bank
   lends at 8% over ten years, up to half of what the line and its equipment cost, and
   after 18 months no more than six times a year's earnings before interest. Bonds are
   sold only to towns, as part of their aid. A company overdrawn at three month ends
   running goes into receivership, which ends the game: there is no rescue.
-- **Aid from towns** (`ttudx_sim`): every town but the home town offers a gift ($4,000
+- **Aid from towns** (`logistically_sim`): every town but the home town offers a gift ($4,000
   and $120 a household), to buy bonds if it has 80 households or more ($150 a household
   at 5% over 20 years), and half its unsold lots (60 at most), all if a terminal opens
   there by a date: 12 months and a month more for each kilometre from home. It must be
   accepted before the line arrives; a late line gets nothing.
-- **Company land** (`ttudx_sim`, `ttudx_towns`): deeded lots are the company's, at the
+- **Company land** (`logistically_sim`, `logistically_towns`): deeded lots are the company's, at the
   town's assessment. It may put them on sale for settlers to buy, auction them at a
   reserve of 90%, or buy lots from a town's proprietors. Lots sell only in towns the
   line serves.
-- **Running costs** (`ttudx_sim`): a train's crew costs $250 a month; fuel is $0.12 a
+- **Running costs** (`logistically_sim`): a train's crew costs $250 a month; fuel is $0.12 a
   train-kilometre; repairs $0.06 a locomotive-kilometre and $0.008 a wagon-kilometre;
   track upkeep $35 a kilometre a month. The works train's running counts as
   construction. What a train is said to earn is approximate: freight is credited to the
   train that carried it when it is settled.
-- **Signals and dispatching** (`ttudx_rail`, `ttudx_sim`): the railway signals its own
+- **Signals and dispatching** (`logistically_rail`, `logistically_sim`): the railway signals its own
   junctions. Each track that meets another at a switch gets a path signal facing the
   switch, standing where the tracks are 4.6 m apart (far enough that a train held there
   is clear of the other track, with room for the mast between), and never nearer than
@@ -223,18 +223,18 @@ owner; each stands until confirmed or changed.
   laid round the home terminal works; they were block signals, which let a train on to
   the platform only when half the line was empty. A moving train given new orders
   brakes and re-plans. Signals can be placed under standing trains.
-- **Timetables** (`ttudx_sim`): a train stands at least ten minutes at each call of its
+- **Timetables** (`logistically_sim`): a train stands at least ten minutes at each call of its
   service. A call that loads freight waits for a full load of it: as long as it takes
   for a train of freight alone, and no more than 12 hours for one that also carries
   people or mail, who never keep a train waiting themselves.
-- **Platforms** (`ttudx_sim`): people and mail waiting to leave fill a platform or mail
+- **Platforms** (`logistically_sim`): people and mail waiting to leave fill a platform or mail
   room to three quarters and no further. Those arriving are set down in the same place
   on their way into town, and a platform crowded to its edge kept them on the train
   for ever.
-- **The game's map** (`ttudx`): the game lays out its towns and works from the same
+- **The game's map** (`logistically`): the game lays out its towns and works from the same
   seed as its land, so `--seed 1870` (the default) is the map the simulation's tests
   play.
-- **Runs with nobody watching** (`ttudx`): a `--shot` run draws to a picture instead of
+- **Runs with nobody watching** (`logistically`): a `--shot` run draws to a picture instead of
   a window, keeps the window hidden and does not take the keyboard; `--show` opens the
   window as usual. The `notes` step of `--do` prints the company's whole log and the
   state of every works and train, which a picture cannot show.

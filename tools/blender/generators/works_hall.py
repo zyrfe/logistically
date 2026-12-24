@@ -7,8 +7,8 @@ The front (the big doors) faces +Y. Origin at ground level in the middle of the
 footprint. `door` is the big doorway at ground level.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import door, gable_roof, sliding_door, walls, window
+from logistically_blender import Part, empty
+from logistically_build import door, gable_roof, sliding_door, walls, window
 
 KEY = "works_hall"
 CLASS = "Building"

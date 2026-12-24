@@ -6,7 +6,7 @@ Origin on the ground at the stump's centre. No front; turn copies at random.
 
 import math
 
-from ttudx_blender import Part, rot
+from logistically_blender import Part, rot
 
 KEY = "stump"
 CLASS = "Prop"

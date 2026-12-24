@@ -8,8 +8,8 @@ the middle of the whole footprint; `stack` marks the foot of the stack's centre.
 `casting` the casting-house floor.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import bent, gable_roof, recentre, walls, window
+from logistically_blender import Part, empty
+from logistically_build import bent, gable_roof, recentre, walls, window
 
 KEY = "blast_furnace"
 CLASS = "Structure"

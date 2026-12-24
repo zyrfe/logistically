@@ -10,7 +10,7 @@ in front, 90 from the right-hand side, +X). The Reference collection (track, 1.7
 
 Workbench with back-face culling on: a face whose normal points inwards disappears,
 so inside-out geometry shows as a hole. Use the game-side viewer
-(`cargo run -p ttudx_assets --example viewer`) to see the exported .glb as the game does.
+(`cargo run -p logistically_assets --example viewer`) to see the exported .glb as the game does.
 """
 
 import glob
@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bpy  # noqa: E402
 from mathutils import Vector  # noqa: E402
 
-import ttudx_blender as tb  # noqa: E402
+import logistically_blender as tb  # noqa: E402
 
 
 def parse():

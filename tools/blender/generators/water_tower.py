@@ -8,7 +8,7 @@ The track side faces +Y. Origin at ground level under the middle of the tank. Th
 
 import math
 
-from ttudx_blender import Part, empty, rot
+from logistically_blender import Part, empty, rot
 
 KEY = "water_tower"
 CLASS = "Structure"

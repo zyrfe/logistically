@@ -8,7 +8,7 @@ sits; `wagon_front` and `wagon_rear` mark the axle centres on the ground.
 
 import math
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "wagon_team"
 CLASS = "Prop"

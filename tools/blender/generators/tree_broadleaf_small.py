@@ -6,8 +6,8 @@ Origin on the ground at the trunk. No front; turn copies at random.
 
 import random
 
-from ttudx_blender import Part
-from ttudx_build import blob
+from logistically_blender import Part
+from logistically_build import blob
 
 KEY = "tree_broadleaf_small"
 CLASS = "Prop"

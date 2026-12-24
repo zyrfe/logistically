@@ -10,7 +10,7 @@ turned 180 degrees (travelling back) on the left-hand rope; it then clears the c
 arm on both.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "ropeway_bucket"
 CLASS = "Prop"

@@ -11,7 +11,7 @@ up) and run back from it, and the wing walls' sloping tops.
 
 import math
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "tunnel_portal"
 CLASS = "Structure"

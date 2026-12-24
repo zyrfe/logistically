@@ -10,7 +10,7 @@ The load travels towards +Y. Origin at ground level in the middle. `belt_front` 
 walkway is on the +X side.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "conveyor_segment"
 CLASS = "Structure"

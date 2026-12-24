@@ -4,8 +4,8 @@ Front faces +Y. Length over couplers 10.2 m, 60 in drivers, 30 in truck wheels,
 balloon stack, wagon-top boiler, box headlamp.
 """
 
-from ttudx_blender import Part, arc, empty
-from ttudx_kit import coupler, coupler_empties, driver_wheelset, truck
+from logistically_blender import Part, arc, empty
+from logistically_kit import coupler, coupler_empties, driver_wheelset, truck
 
 KEY = "loco_4_4_0"
 CLASS = "Locomotive"

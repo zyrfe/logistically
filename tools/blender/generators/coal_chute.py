@@ -12,8 +12,8 @@ with its mouth over the track centreline, about 3.5 m above the origin. The
 
 import math
 
-from ttudx_blender import Part, empty, rot
-from ttudx_build import ladder
+from logistically_blender import Part, empty, rot
+from logistically_build import ladder
 
 KEY = "coal_chute"
 CLASS = "Structure"

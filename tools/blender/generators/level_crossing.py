@@ -10,7 +10,7 @@ top of rail, at x = +-6.0, where `road_left` (-X) and `road_right` (+X) mark the
 centreline on the ground.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "level_crossing"
 CLASS = "Structure"

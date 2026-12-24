@@ -13,8 +13,8 @@ driveway's entrance at ground level.
 
 import math
 
-from ttudx_blender import Part, empty, rot
-from ttudx_build import battens, corner_boards, door, gable_roof, shed_roof, walls, window
+from logistically_blender import Part, empty, rot
+from logistically_build import battens, corner_boards, door, gable_roof, shed_roof, walls, window
 
 KEY = "grain_elevator"
 CLASS = "Building"

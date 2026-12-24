@@ -7,7 +7,7 @@ ground level on the pole's axis. `wire_1` ... `wire_4` mark the top of each insu
 numbered from -X to +X, where the wires rest (5.9 m up).
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "telegraph_pole"
 CLASS = "Prop"

@@ -4,8 +4,8 @@ and door for livestock, outside braces, roof walk, brake wheel at the B end.
 Front (the A end, without the brake wheel) faces +Y. 9.6 m over couplers.
 """
 
-from ttudx_blender import Part
-from ttudx_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
+from logistically_blender import Part
+from logistically_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
 
 KEY = "stock_car"
 CLASS = "FreightCar"

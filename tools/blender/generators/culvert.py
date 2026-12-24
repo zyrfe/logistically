@@ -11,7 +11,7 @@ degrees; the barrel between them is hidden by the fill.
 
 import math
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "culvert"
 CLASS = "Structure"

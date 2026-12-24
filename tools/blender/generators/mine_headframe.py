@@ -10,8 +10,8 @@ axis at its origin, the wheel's axle. `shaft` marks the top of the shaft collar;
 
 import math
 
-from ttudx_blender import Part, empty
-from ttudx_build import gable_roof, ladder, recentre, walls, window
+from logistically_blender import Part, empty
+from logistically_build import gable_roof, ladder, recentre, walls, window
 
 KEY = "mine_headframe"
 CLASS = "Structure"

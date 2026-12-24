@@ -5,9 +5,9 @@ Front faces +Y; the rear (-Y) carries the marker lamps and the stove. 9.4 m over
 couplers. Hand brakes on both platforms.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import window
-from ttudx_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
+from logistically_blender import Part, empty
+from logistically_build import window
+from logistically_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
 
 KEY = "caboose"
 CLASS = "FreightCar"

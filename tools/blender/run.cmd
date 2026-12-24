@@ -1,5 +1,5 @@
 @echo off
-rem Run one of the TTUDX Blender scripts headless (Windows).
+rem Run one of the Logistically Blender scripts headless (Windows).
 rem
 rem   tools\blender\run.cmd generate [--force] [key ...]
 rem   tools\blender\run.cmd export assets\blender\<key>.blend

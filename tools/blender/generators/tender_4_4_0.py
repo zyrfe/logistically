@@ -3,8 +3,8 @@
 Front (the end that couples to the locomotive) faces +Y. 7.0 m over couplers.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
+from logistically_blender import Part, empty
+from logistically_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
 
 KEY = "tender_4_4_0"
 CLASS = "Tender"

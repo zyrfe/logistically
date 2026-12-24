@@ -8,7 +8,7 @@ it on the other side of the track. Origin at ground level in the middle. The
 the depot).
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "platform"
 CLASS = "Structure"

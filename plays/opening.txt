@@ -5,7 +5,7 @@
 #
 #   cargo run -- --play plays/opening.txt --do "days:150,notes" --shot shots/opening.png
 #
-# Steps are explained in crates/ttudx/src/script.rs.
+# Steps are explained in crates/logistically/src/script.rs.
 
 # Aid: accept what Ashmoor and Hartmoor offer, before the line reaches them.
 key:c, wait:20, press:Aid on offer, wait:10

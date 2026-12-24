@@ -1,0 +1,14 @@
+[package]
+name = "logistically_rail"
+description = "Trains on the network: vehicles, consists, blocks, signals, routing, movement."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+logistically_core.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

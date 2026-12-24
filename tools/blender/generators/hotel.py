@@ -6,8 +6,8 @@ The street side faces +Y. Origin at ground level in the middle of the footprint.
 `door` is the front door at floor level.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import chimney, corner_boards, door, gable_roof, posts_row, shed_roof, steps, walls, window
+from logistically_blender import Part, empty
+from logistically_build import chimney, corner_boards, door, gable_roof, posts_row, shed_roof, steps, walls, window
 
 KEY = "hotel"
 CLASS = "Building"

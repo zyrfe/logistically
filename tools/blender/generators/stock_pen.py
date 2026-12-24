@@ -6,8 +6,8 @@ The track side faces +Y. Origin at ground level in the middle of the footprint.
 loading chute at the car door, 1.5 m up; `gate` is the gateway in the back fence.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import fence
+from logistically_blender import Part, empty
+from logistically_build import fence
 
 KEY = "stock_pen"
 CLASS = "Structure"

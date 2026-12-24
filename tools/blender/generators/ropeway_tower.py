@@ -8,7 +8,7 @@ at ground level in the middle of the footprint. `rope_left` (at -X) and `rope_ri
 Use `ropeway_bucket`'s `rope` point to hang buckets on the same line.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "ropeway_tower"
 CLASS = "Structure"

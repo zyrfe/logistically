@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run one of the TTUDX Blender scripts headless.
+# Run one of the Logistically Blender scripts headless.
 #
 #   tools/blender/run.sh generate [--force] [key ...]
 #   tools/blender/run.sh export assets/blender/<key>.blend

@@ -5,8 +5,8 @@ The entrance faces +Y. Origin at ground level in the middle of the footprint. `d
 is the entrance at floor level.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import corner_boards, door, gable_roof, steps, walls
+from logistically_blender import Part, empty
+from logistically_build import corner_boards, door, gable_roof, steps, walls
 
 KEY = "church"
 CLASS = "Building"

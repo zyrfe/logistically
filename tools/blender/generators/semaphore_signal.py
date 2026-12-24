@@ -7,7 +7,7 @@ about its origin (the arm pivot) about its local Y axis; positive angles lower t
 blade. Origin at the foot of the mast at ground level.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "semaphore_signal"
 CLASS = "Prop"

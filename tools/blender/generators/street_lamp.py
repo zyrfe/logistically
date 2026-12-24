@@ -5,7 +5,7 @@ No particular front. Origin at ground level on the post's axis. `lamp` marks the
 flame, 3.2 m up, for a point light at night.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "street_lamp"
 CLASS = "Prop"

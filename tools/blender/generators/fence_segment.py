@@ -8,7 +8,7 @@ level on the fence line, in the middle. 1.3 m high. Has no front: it reads the s
 from both sides. Scale along Y to fill a short gap.
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "fence_segment"
 CLASS = "Prop"

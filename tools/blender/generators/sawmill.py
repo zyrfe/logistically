@@ -9,8 +9,8 @@ middle of the whole footprint (log slide and sawdust heap included). `log_deck` 
 
 import math
 
-from ttudx_blender import Part, empty
-from ttudx_build import gable_roof, recentre, shed_roof, walls
+from logistically_blender import Part, empty
+from logistically_build import gable_roof, recentre, shed_roof, walls
 
 KEY = "sawmill"
 CLASS = "Building"

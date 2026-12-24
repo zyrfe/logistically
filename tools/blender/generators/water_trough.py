@@ -4,7 +4,7 @@ The trough runs along X; front (+Y) is the side horses drink from, the street si
 Origin at ground level in the middle. 0.75 m high.
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "water_trough"
 CLASS = "Prop"

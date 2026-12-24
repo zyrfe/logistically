@@ -7,8 +7,8 @@ Origin on the ground under the middle; the base sinks a little below it to bed i
 
 import random
 
-from ttudx_blender import Part
-from ttudx_build import blob
+from logistically_blender import Part
+from logistically_build import blob
 
 KEY = "rock_large"
 CLASS = "Prop"

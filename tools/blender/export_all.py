@@ -15,9 +15,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import ttudx_blender as tb  # noqa: E402
-import ttudx_export as tx  # noqa: E402
-import ttudx_manifest as mf  # noqa: E402
+import logistically_blender as tb  # noqa: E402
+import logistically_export as tx  # noqa: E402
+import logistically_manifest as mf  # noqa: E402
 
 
 def is_stale(blend, models):

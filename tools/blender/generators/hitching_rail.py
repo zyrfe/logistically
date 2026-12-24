@@ -5,7 +5,7 @@ The rail runs along X, parallel to the street front of the building behind it; t
 front (+Y) faces the street. Origin at ground level in the middle. 1.1 m high.
 """
 
-from ttudx_blender import Part
+from logistically_blender import Part
 
 KEY = "hitching_rail"
 CLASS = "Prop"

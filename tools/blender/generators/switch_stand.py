@@ -8,7 +8,7 @@ the red target faces along the track (switch set for the main line); turn it 90 
 to show it to approaching drivers (set for the siding). `lamp` is the lamp's centre.
 """
 
-from ttudx_blender import Part, empty
+from logistically_blender import Part, empty
 
 KEY = "switch_stand"
 CLASS = "Prop"

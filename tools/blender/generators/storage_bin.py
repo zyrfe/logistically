@@ -7,8 +7,8 @@ ground level under the middle of the bin. `outlet` is the gate's mouth under the
 hopper; `inlet` the filling hatch on the roof.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import hip_roof, ladder
+from logistically_blender import Part, empty
+from logistically_build import hip_roof, ladder
 
 KEY = "storage_bin"
 CLASS = "Structure"

@@ -1,4 +1,4 @@
-# TTUDX models: the Blender pipeline
+# Logistically models: the Blender pipeline
 
 Every model in the game starts as a Blender file. The `.blend` is the source of truth;
 the `.glb` the game loads is a build product, checked in so the game runs without
@@ -30,8 +30,8 @@ arguments are the same.
 | `tools/blender/run.sh generate [key ...]` | Builds first-pass models procedurally into `assets/blender/`; skips files that already exist |
 | `tools/blender/run.sh generate --force boxcar` | Rebuilds one from its generator, **throwing away hand edits** |
 | `tools/blender/run.sh preview [--yaw DEG] [key ...]` | Renders quick Workbench images of the `.blend` sources (front and rear quarter, back faces culled) into `target/previews/` |
-| `cargo run -p ttudx_assets --example viewer` | Shows every model; add `-- --model boxcar` for one, or `-- --models boxcar,depot,hotel --per-row 4` for a chosen set |
-| `cargo run -p ttudx_assets --example viewer --features hot_reload` | Same, reloading `.glb` files as they are re-exported |
+| `cargo run -p logistically_assets --example viewer` | Shows every model; add `-- --model boxcar` for one, or `-- --models boxcar,depot,hotel --per-row 4` for a chosen set |
+| `cargo run -p logistically_assets --example viewer --features hot_reload` | Same, reloading `.glb` files as they are re-exported |
 
 Without the launchers: `blender -b --factory-startup --python-exit-code 1 -P tools/blender/export_all.py -- --force`.
 
@@ -40,7 +40,7 @@ Without the launchers: `blender -b --factory-startup --python-exit-code 1 -P too
 1. Open `assets/blender/<key>.blend` in Blender and edit it.
 2. Save, then run `tools/blender/run.sh export_all`. It prints the measured size,
    triangle count and any convention it thinks you broke.
-3. Look at it: `cargo run -p ttudx_assets --example viewer -- --model <key>`. If the
+3. Look at it: `cargo run -p logistically_assets --example viewer -- --model <key>`. If the
    viewer (or the game) runs with the `hot_reload` feature, step 2 alone updates it
    on screen.
 
@@ -49,16 +49,16 @@ Without the launchers: `blender -b --factory-startup --python-exit-code 1 -P too
 1. Either copy a similar `.blend` in `assets/blender/` to `<new_key>.blend`, or start
    from Blender's empty scene. Key names are `lower_snake_case`.
 2. Set the scene's custom properties (Properties editor > Scene > Custom Properties):
-   - `ttudx_class`: one of `Locomotive`, `Tender`, `FreightCar`, `PassengerCar`,
+   - `logistically_class`: one of `Locomotive`, `Tender`, `FreightCar`, `PassengerCar`,
      `Building`, `Structure`, `Prop` (required);
-   - `ttudx_author` and `ttudx_licence` (optional; they go into the manifest).
+   - `logistically_author` and `logistically_licence` (optional; they go into the manifest).
 3. Model it following the conventions below, save, `run.sh export_all`.
 4. The game can now spawn it by key. Until the `.glb` exists the game shows a magenta
    box of the model's size (or orange 2 m box for a key it has never heard of).
 
 For a whole family of models, a generator in `tools/blender/generators/` is often
 quicker: a Python file with `KEY`, `CLASS` and `build(collection, materials)`, using
-the helpers in `ttudx_blender.py`, `ttudx_kit.py` (rolling stock) and `ttudx_build.py`
+the helpers in `logistically_blender.py`, `logistically_kit.py` (rolling stock) and `logistically_build.py`
 (walls, roofs, windows, doors, porches, fences, trestle bents). Generators are loaded
 from their files under private module names, so a key may share a name with a Python
 standard module (`platform`). Generators only make first passes;
@@ -180,7 +180,7 @@ instead, centred on it; it wants a `trestle_bent` under every tile joint and eve
 tile's middle (every 5 m), each standing on the ground with its `top` at the
 stringers' underside: scale the bent along Z only by (height wanted / 6.0), or stack
 bents for very tall bridges. A `retaining_wall` faces +X, towards the track, and can
-also be scaled along Z. The `ttudx_assets` tests check that every tileable model is
+also be scaled along Z. The `logistically_assets` tests check that every tileable model is
 exactly one tile long.
 
 ### Not exported
@@ -240,10 +240,10 @@ z = 0, when a model is over budget, or when a material uses an image.
 | File | Is |
 |---|---|
 | `run.sh`, `run.cmd` | launchers that find Blender |
-| `export.py`, `export_all.py` | exporters (logic in `ttudx_export.py`) |
+| `export.py`, `export_all.py` | exporters (logic in `logistically_export.py`) |
 | `generate.py`, `generators/*.py` | first-pass model generators |
 | `preview.py` | quick Workbench renders of the `.blend` sources, for checking by eye |
-| `ttudx_blender.py` | shared constants (gauge, budgets, classes), materials, mesh builder |
-| `ttudx_kit.py` | the shared palette, railway parts: wheelsets, trucks, couplers, underframes, reference track |
-| `ttudx_build.py` | building parts: walls and gables, roofs, windows, doors, porches, steps, fences, trestle bents, `recentre` |
-| `ttudx_manifest.py` | reads and writes `manifest.ron` |
+| `logistically_blender.py` | shared constants (gauge, budgets, classes), materials, mesh builder |
+| `logistically_kit.py` | the shared palette, railway parts: wheelsets, trucks, couplers, underframes, reference track |
+| `logistically_build.py` | building parts: walls and gables, roofs, windows, doors, porches, steps, fences, trestle bents, `recentre` |
+| `logistically_manifest.py` | reads and writes `manifest.ron` |

@@ -6,8 +6,8 @@ The front faces +Y. Origin at ground level in the middle of the footprint. `door
 the front door at floor level.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import battens, door, gable_roof, shed_roof, steps, stovepipe, walls, window
+from logistically_blender import Part, empty
+from logistically_build import battens, door, gable_roof, shed_roof, steps, stovepipe, walls, window
 
 KEY = "bunkhouse"
 CLASS = "Building"

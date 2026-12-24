@@ -4,8 +4,8 @@ with duckbill ends, fourteen windows a side, four-wheel trucks.
 Front (the A end) faces +Y. 18.0 m over couplers.
 """
 
-from ttudx_blender import Part, arc
-from ttudx_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
+from logistically_blender import Part, arc
+from logistically_kit import brake_wheel, car_underframe, coupler, coupler_empties, truck
 
 KEY = "coach"
 CLASS = "PassengerCar"

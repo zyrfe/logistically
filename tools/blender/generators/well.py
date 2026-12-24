@@ -5,8 +5,8 @@ Front (+Y) is the side with the crank's handle. Origin at ground level on the sh
 axis. `bucket` marks the bucket's bottom, for drawing water.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import gable_roof
+from logistically_blender import Part, empty
+from logistically_build import gable_roof
 
 KEY = "well"
 CLASS = "Prop"

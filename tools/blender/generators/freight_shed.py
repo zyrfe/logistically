@@ -8,8 +8,8 @@ track's centreline; `door` is the middle track-side door at floor level; `team_d
 the street-side door.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import battens, corner_boards, gable_roof, sliding_door, steps, walls, window
+from logistically_blender import Part, empty
+from logistically_build import battens, corner_boards, gable_roof, sliding_door, steps, walls, window
 
 KEY = "freight_shed"
 CLASS = "Building"

@@ -1,0 +1,23 @@
+[package]
+name = "logistically"
+description = "The game: draws the simulation and takes the player's orders."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy.workspace = true
+logistically_assets.workspace = true
+logistically_core.workspace = true
+logistically_land.workspace = true
+logistically_rail.workspace = true
+logistically_sim.workspace = true
+
+# Already built for the engine's own windowing. Used once, to stop macOS slowing a run
+# whose window is hidden (see `stay_awake` in `main.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+
+[lints]
+workspace = true

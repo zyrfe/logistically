@@ -8,8 +8,8 @@ middle of the footprint (bank and wharf). `track_centre` marks where a loading t
 of the wharf; `larry_track` the middle of the charging track on top.
 """
 
-from ttudx_blender import Part, empty
-from ttudx_build import recentre
+from logistically_blender import Part, empty
+from logistically_build import recentre
 
 KEY = "coke_ovens"
 CLASS = "Structure"

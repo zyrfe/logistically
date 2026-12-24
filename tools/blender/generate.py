@@ -13,8 +13,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import ttudx_blender as tb  # noqa: E402
-import ttudx_kit as kit  # noqa: E402
+import logistically_blender as tb  # noqa: E402
+import logistically_kit as kit  # noqa: E402
 
 GENERATOR_DIR = os.path.join(tb.TOOLS_DIR, "generators")
 
@@ -28,7 +28,7 @@ def generator_modules():
     modules = {}
     for name in names:
         spec = importlib.util.spec_from_file_location(
-            f"ttudx_generator_{name}", os.path.join(GENERATOR_DIR, f"{name}.py")
+            f"logistically_generator_{name}", os.path.join(GENERATOR_DIR, f"{name}.py")
         )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

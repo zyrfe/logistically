@@ -9,8 +9,8 @@ door; `gate` the gateway in the front fence.
 
 import math
 
-from ttudx_blender import Part, empty
-from ttudx_build import chimney, door, fence, gable_roof, shed_roof, sliding_door, walls, window
+from logistically_blender import Part, empty
+from logistically_build import chimney, door, fence, gable_roof, shed_roof, sliding_door, walls, window
 
 KEY = "farmstead"
 CLASS = "Building"
