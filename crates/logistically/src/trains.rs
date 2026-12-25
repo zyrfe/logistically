@@ -15,7 +15,15 @@ pub struct TrainsPlugin;
 impl Plugin for TrainsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Drawn>()
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, draw.after(crate::sim::tick));
+    }
+}
+
+/// The world has been replaced: its vehicles go.
+fn forget(mut commands: Commands, mut drawn: ResMut<Drawn>) {
+    for (_, model) in drawn.models.drain() {
+        commands.entity(model).despawn();
     }
 }
 

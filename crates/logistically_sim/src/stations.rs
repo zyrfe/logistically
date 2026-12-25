@@ -2,6 +2,7 @@
 //! with equipment, and a store for each thing handled there. A terminal serves the sites
 //! within reach of it: works cart their goods to and from it, and a town's market buys
 //! what is unloaded there for it.
+use serde::{Deserialize, Serialize};
 use crate::map::SiteKind;
 use crate::{Outcome, PLAYER, Refusal, Simulation};
 use glam::DVec2;
@@ -12,7 +13,7 @@ use logistically_rail::{Location, LocationId};
 
 pub use logistically_handling::TerminalId;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Station {
     pub site: SiteId,
     pub name: String,

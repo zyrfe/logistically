@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 logistically_core.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 
 [lints]
 workspace = true

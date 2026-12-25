@@ -13,6 +13,7 @@ use glam::{DVec2, Vec2};
 use logistically_core::{GameTime, Span};
 use logistically_land::alignment::{Beyond, Segment};
 use logistically_rail::{Dir, DirEdge, EdgeId};
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -27,7 +28,7 @@ const ACROSS: f64 = 180.0;
 const LONGEST_TURN: i64 = 8;
 
 /// A stand at a terminal.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Visit {
     terminal: TerminalId,
     arrived: GameTime,
@@ -35,7 +36,7 @@ struct Visit {
 }
 
 /// Where one train has been.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Track {
     /// The middle of the train, at least every step while it moves; while it stands, only
     /// where the stand begins and ends.

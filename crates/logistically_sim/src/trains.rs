@@ -7,14 +7,15 @@ use crate::right_of_way::{Kept, Waiting};
 use crate::timetable::Booked;
 use crate::turns::Turn;
 use crate::{Outcome, PLAYER, Refusal, Simulation, TerminalId};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use logistically_core::{CargoHold, CommodityId, GameTime, HandlingSet, Money, SiteId, Span, TrainId, VehicleId};
-use logistically_economy::{Category, Delivery};
+use logistically_economy::Category;
 use logistically_handling::{Berth, BerthStatus, Blocked, Fittings, Order as Work};
 use logistically_rail::{CutId, Destination, Event, Order, RailError, Timed, TrainStatus};
 
 /// One call of a service.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Stop {
     pub terminal: TerminalId,
     /// Unload whatever the wagons carry that the terminal has a store for.
@@ -45,7 +46,7 @@ impl Stop {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum Phase {
     Travelling,
     Unloading,
@@ -53,7 +54,7 @@ pub(crate) enum Phase {
 }
 
 /// A train's standing orders, and how far through them it is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Service {
     pub stops: Vec<Stop>,
     /// The stop it is bound for or standing at.
@@ -121,7 +122,7 @@ impl Service {
 }
 
 /// Part of a vehicle's load and where it was put aboard.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Waybill {
     pub commodity: CommodityId,
     pub from: SiteId,
@@ -409,6 +410,7 @@ impl Simulation {
                     self.unloaded(job, moved, now);
                 } else {
                     let from = self.shipper_at(job.terminal, job.commodity);
+                    self.note_loaded(job.train, job.commodity, moved);
                     self.waybills.entry(job.vehicle).or_default().push(Waybill {
                         commodity: job.commodity,
                         from,
@@ -583,6 +585,7 @@ impl Simulation {
                 _ if !self.may_set_out(train, now) => return,
                 _ => {
                     self.note_departure(train, now);
+                    self.note_call(train, &stop, &vehicles, now);
                     let service = self.services.get_mut(&train).expect("checked");
                     service.phase = Phase::Travelling;
                     service.done.clear();
@@ -657,16 +660,23 @@ impl Simulation {
         let Some(to) = consignee else {
             return;
         };
-        // A market buys what is unloaded for it at once; a works carts it away itself.
-        let market = matches!(self.site(to).kind, crate::map::SiteKind::Market(_)) || c == self.mail;
-        if market && let Some(stock) = compartment {
+        if c == self.mail
+            && let Some(stock) = compartment
+        {
             let gone = self.stocks.take(stock, quantity);
             crate::Tally::add(&mut self.tally.went, c, gone);
         }
+        // A market's dealers buy what they have room for; a works pays for what it carts away.
+        let kind = self.site(to).kind;
+        let market = matches!(kind, crate::map::SiteKind::Market(_)) && c != self.mail;
+        let works = matches!(kind, crate::map::SiteKind::Works(_));
         for (from, q) in origins {
-            match self.deliveries.iter_mut().find(|d| d.from == from && d.to == to && d.commodity == c) {
-                Some(d) => d.quantity += q,
-                None => self.deliveries.push(Delivery { time: now, from, to, commodity: c, quantity: q, carrier: PLAYER }),
+            if market {
+                self.come_to_market(job.terminal, to, c, from, q, now);
+            } else if works {
+                self.come_to_works(job.terminal, to, c, from, q);
+            } else {
+                self.delivered(from, to, c, q, now);
             }
         }
     }
@@ -681,6 +691,7 @@ impl Simulation {
                 continue;
             }
             let earned = self.economy.cash(PLAYER) - before;
+            self.book_delivery(&d, earned);
             self.sync_land_funds();
             let goods = self.catalog.get(d.commodity);
             let load = quantity_words(d.quantity, goods);

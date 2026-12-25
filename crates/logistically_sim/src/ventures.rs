@@ -3,6 +3,9 @@
 //! market and hands. Once founded, its works is built on its site and runs, staffed by
 //! whoever the towns send. Its goods go between the works' own store and its terminal
 //! by horse and cart.
+use serde::{Deserialize, Serialize};
+use crate::plant::Enlarging;
+use crate::records::WorkMonth;
 use crate::rules::ProspectKind;
 use crate::{Simulation, TerminalId};
 use logistically_core::{CommodityId, GameTime, Money, SiteId, Span};
@@ -10,6 +13,7 @@ use logistically_economy::{AltTransport, BusinessId, Category, SiteStatus, Stage
 use logistically_handling::{LinkId, LinkKind};
 use logistically_industry::{Deposit, RecipeId, Stall, Works, WorksKindId};
 use logistically_towns::{Shortfall, TownKind};
+use std::collections::VecDeque;
 
 /// Nothing moves between sites in this simulation except by the player's railway: no
 /// wagon roads, no rival lines. Every business that needs something moved needs the
@@ -23,7 +27,7 @@ impl AltTransport for NoOtherTransport {
 }
 
 /// A business on the map and the works it runs or would run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Venture {
     pub kind: ProspectKind,
     pub works_kind: WorksKindId,
@@ -49,6 +53,12 @@ pub(crate) struct Venture {
     pub idle: bool,
     /// Units of its main product made since it opened.
     pub made: f64,
+    /// What it did with its time, oldest month first, the one now running last.
+    pub record: VecDeque<WorkMonth>,
+    /// Plant on order.
+    pub enlarging: Option<Enlarging>,
+    /// When plant was last put to work or taken out: its owners judge it from then on.
+    pub plant_changed: Option<GameTime>,
 }
 
 impl Venture {
@@ -79,7 +89,15 @@ impl Venture {
             stalls: Vec::new(),
             idle: true,
             made: 0.0,
+            record: VecDeque::new(),
+            enlarging: None,
+            plant_changed: None,
         }
+    }
+
+    /// Its plant, against one works of its kind as first built.
+    pub fn size(&self) -> f64 {
+        self.works.as_ref().map_or(1.0, Works::size)
     }
 }
 
@@ -87,7 +105,7 @@ impl Simulation {
     /// Workers a venture needs at full staffing.
     pub(crate) fn workers_wanted(&self, v: usize) -> u32 {
         let venture = &self.ventures[v];
-        self.industry.works[venture.works_kind.index()].tiers[venture.tier].workers
+        Works::workers_for(&self.industry, venture.works_kind, venture.tier, venture.size())
     }
 
     /// The share of its workforce a venture could hire from the towns in reach: what a
@@ -165,6 +183,7 @@ impl Simulation {
             }
             if self.ventures[v].works.is_some() {
                 self.run_works(v, now, open);
+                self.finish_plant(v, now);
             } else if stage == Stage::Prospect {
                 let (fraction, shortfall) = self.hands_in_reach(v);
                 self.ventures[v].staffing = fraction;
@@ -194,6 +213,7 @@ impl Simulation {
             Ok(mut works) => {
                 let _ = works.run_only(venture.recipe);
                 venture.works = Some(works);
+                venture.record.push_back(WorkMonth::new(now));
                 self.note(format!("{name}'s works is finished and hiring."));
             }
             Err(refused) => {
@@ -285,6 +305,10 @@ impl Simulation {
             status = status.with_stock(c, s.quantity, s.capacity);
         }
         let main = self.industry.recipes[self.ventures[v].recipe.index()].main_output();
+        if let Some(stock) = self.ventures[v].station.and_then(|t| self.stations[t.index()].store_for(main)) {
+            status = status.with_goods_at_station(main, self.stocks.get(stock).quantity);
+        }
+        let customers_full = self.customers_are_full(site, main);
         for &(c, q) in &report.produced {
             crate::Tally::add(&mut self.tally.came, c, q);
         }
@@ -294,6 +318,9 @@ impl Simulation {
         let venture = &mut self.ventures[v];
         let first = venture.made <= 0.0 && report.produced_of(main) > 0.0;
         venture.made += report.produced_of(main);
+        if let Some(month) = venture.record.back_mut() {
+            month.add(&report, report.produced_of(main), customers_full);
+        }
         venture.staffing = fraction;
         venture.shortfall = shortfall;
         venture.stalls = report.stalls;

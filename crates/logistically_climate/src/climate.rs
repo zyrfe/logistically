@@ -2,10 +2,11 @@
 use crate::column::{Basis, Column, Lying, STEPS_PER_DAY};
 use crate::outlook::Outlook;
 use crate::pattern::{Passing, Pattern};
+use crate::region::Regions;
 use crate::rules::Rules;
-use crate::season::{Normals, Season, declination, sun_hours, warmth_of_hour};
+use crate::season::{Local, Season, declination, sun_hours, warmth_of_hour, winter_of_months};
 use crate::usual::Usual;
-use logistically_core::{Calendar, Conditions, GameTime, Ground, Sky};
+use logistically_core::{Calendar, Conditions, GameTime, Ground, Normals, Sky};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -21,6 +22,9 @@ const SECONDS_PER_DAY: i64 = 86_400;
 pub struct Climate {
     recipe: Recipe,
     pattern: Pattern,
+    regions: Regions,
+    /// The mean of [`Season::winter`] over each month, for the normals.
+    months: [f64; 12],
     columns: RwLock<Columns>,
     /// Outlooks already worked out for the usual sky, by rounded place and height.
     usual: RwLock<HashMap<[i64; 3], Outlook>>,
@@ -38,7 +42,16 @@ struct Recipe {
 impl From<Recipe> for Climate {
     fn from(recipe: Recipe) -> Self {
         let pattern = Pattern::new(recipe.seed, &recipe.rules.weather);
-        Climate { recipe, pattern, columns: RwLock::default(), usual: RwLock::default() }
+        let regions = Regions::new(recipe.seed, &recipe.rules);
+        let months = winter_of_months(&recipe.rules);
+        Climate {
+            recipe,
+            pattern,
+            regions,
+            months,
+            columns: RwLock::default(),
+            usual: RwLock::default(),
+        }
     }
 }
 
@@ -53,6 +66,8 @@ impl Clone for Climate {
         Climate {
             recipe: self.recipe.clone(),
             pattern: self.pattern.clone(),
+            regions: self.regions.clone(),
+            months: self.months,
             columns: RwLock::default(),
             usual: RwLock::default(),
         }
@@ -168,7 +183,17 @@ impl Climate {
     }
 
     pub(crate) fn basis(&self) -> Basis<'_> {
-        Basis { rules: self.rules(), calendar: self.calendar(), pattern: &self.pattern }
+        Basis {
+            rules: self.rules(),
+            calendar: self.calendar(),
+            pattern: &self.pattern,
+            regions: &self.regions,
+        }
+    }
+
+    /// The ordinary climate of a place at sea level.
+    pub(crate) fn local(&self, x: f64, z: f64) -> Local {
+        Local::at(self.rules(), self.latitude(z), self.regions.at(x, z))
     }
 
     /// One moment over the whole map. Asking many places about one time is cheaper
@@ -282,6 +307,12 @@ impl Sky for Climate {
     fn conditions(&self, time: GameTime, x: f64, z: f64, elevation: f64) -> Conditions {
         self.at(time).conditions(x, z, elevation)
     }
+
+    /// Worked out directly, with no years reckoned through: cheap enough to ask of every
+    /// point of a survey.
+    fn normals(&self, x: f64, z: f64, elevation: f64) -> Normals {
+        self.local(x, z).normals(self.rules(), &self.pattern, &self.months, elevation)
+    }
 }
 
 /// The whole map at one time; see [`Climate::at`].
@@ -311,7 +342,7 @@ impl Moment<'_> {
             let (snow, frost) = self.ground(columns, &corners.shares, elevation);
             (self.passing(columns, &corners.shares), snow, frost)
         });
-        let weather = self.weather_from(passing, z, elevation);
+        let weather = self.weather_from(passing, x, z, elevation);
         let daylight = &self.climate.rules().daylight;
         let (sunrise, sunset) = sun_hours(daylight, self.climate.latitude(z), self.declination);
         Conditions {
@@ -331,7 +362,7 @@ impl Moment<'_> {
         let passing = self
             .climate
             .with_columns(corners.keys, |columns| self.passing(columns, &corners.shares));
-        self.weather_from(passing, z, elevation)
+        self.weather_from(passing, x, z, elevation)
     }
 
     /// Snow lying, metres.
@@ -435,17 +466,16 @@ impl Moment<'_> {
         (snow, frost)
     }
 
-    fn weather_from(&self, passing: Passing, z: f64, elevation: f64) -> Weather {
+    fn weather_from(&self, passing: Passing, x: f64, z: f64, elevation: f64) -> Weather {
         let rules = self.climate.rules();
-        let normals = Normals::at(rules, self.climate.latitude(z));
-        let wetness = self.climate.basis().pattern.mean_wetness;
-        let air =
-            normals.air(rules, self.season, self.warmth_of_hour, passing, wetness, elevation);
+        let local = self.climate.local(x, z);
+        let pattern = &self.climate.pattern;
+        let air = local.air(rules, self.season, self.warmth_of_hour, passing, pattern, elevation);
         Weather {
             temperature: air.temperature,
             departure: air.temperature
-                - normals.ordinary(rules, self.season, elevation)
-                - rules.temperature.daily_swing * self.warmth_of_hour,
+                - local.ordinary(rules, self.season, elevation)
+                - local.daily_swing(rules, self.season) * self.warmth_of_hour,
             precipitation: air.precipitation,
             cloud: air.cloud,
             storm: air.precipitation >= rules.weather.storm_rate,

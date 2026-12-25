@@ -7,7 +7,7 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
 
 - Rules of the game live in the headless simulation crates (`logistically_core`,
   `logistically_land`, `logistically_rail`, `logistically_industry`,
-  `logistically_handling`, `logistically_economy`, `logistically_towns`, `logistically_climate`, and
+  `logistically_handling`, `logistically_economy`, `logistically_towns`, `logistically_climate`, `logistically_region`, and
   `logistically_sim`, which joins them), each with tests. Only `logistically` and
   `logistically_assets` may depend on Bevy.
 - Subsystem crates depend on `logistically_core`, not on each other, unless the crate table in

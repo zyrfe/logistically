@@ -17,12 +17,14 @@
 use crate::{
     alignment::{Beyond, Segment},
     geology::Geology,
+    linework::{LineWork, section},
     structure::{Structure, StructureKind},
     terrain::{CELL, SampleRect, Sampler, Terrain},
     track::End,
 };
 use glam::DVec2;
 use logistically_core::SEA_LEVEL;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// The cross-section the ground is cut and filled to.
@@ -42,7 +44,7 @@ pub struct Formation {
 }
 
 /// Solid cubic metres dug out and filled in.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Volumes {
     pub cut: f64,
     pub fill: f64,
@@ -60,7 +62,7 @@ impl Volumes {
 }
 
 /// What building an alignment would take.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Survey {
     pub volumes: Volumes,
     /// The deepest the centreline sits below the ground, and the highest above it.
@@ -70,7 +72,7 @@ pub struct Survey {
 
 /// Solid cubic metres that one stretch of an alignment moves, the cut parted into earth
 /// and rock.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Strip {
     pub earth: f64,
     pub rock: f64,
@@ -116,7 +118,7 @@ const STRIP: f64 = 10.0;
 /// What a survey expects to move, stretch by stretch along an alignment: how the cut and
 /// the fill lie along it decides how much of one can serve for the other. Copies share
 /// the figures.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
     strips: Arc<[Strip]>,
     /// Metres to a strip.
@@ -306,6 +308,8 @@ struct Spot {
     distance: f32,
     /// Whether it may only be filled: it is under the end of a trestle.
     fill_only: bool,
+    /// The cross-section there.
+    shape: Formation,
 }
 
 /// Visits every ground sample whose nearest built point of the alignment lies in
@@ -322,13 +326,16 @@ fn sweep(
     stride: i32,
     keep: &[Existing],
     structures: &[Structure],
+    works: &[LineWork],
     mut visit: impl FnMut(Spot),
 ) -> SampleRect {
     let (cut, fill) = depths(terrain, segment, window.0, window.1, structures);
     // Enough room for the slopes to run out, with slack for ground that rises to the side.
-    let reach = (formation.half_width
-        + (cut.max(fill) + 12.0) * formation.cut_run.max(formation.fill_run))
-    .min(formation.max_reach);
+    let flattest = works
+        .iter()
+        .filter(|w| w.share(window.0, window.1) > 0.0)
+        .fold(formation.cut_run.max(formation.fill_run), |run, w| run.max(w.run));
+    let reach = (formation.half_width + (cut.max(fill) + 12.0) * flattest).min(formation.max_reach);
 
     let (mut low, mut high) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
     let steps = ((window.1 - window.0) / 8.0).ceil().max(1.0) as usize;
@@ -377,7 +384,8 @@ fn sweep(
                 if let Some(at) = at {
                     let distance = (p - segment.point(at)).length() as f32;
                     if distance <= reach {
-                        visit(Spot { ix, iz, s, beyond, level: segment.height_at(at), distance, fill_only });
+                        let shape = section(formation, works, s);
+                        visit(Spot { ix, iz, s, beyond, level: segment.height_at(at), distance, fill_only, shape });
                     }
                 }
             }
@@ -441,7 +449,7 @@ pub fn grade_around(
     keep: &[Existing],
     structures: &[Structure],
 ) -> Volumes {
-    grade_parted(terrain, segment, formation, built, window, caps, keep, structures, None).0
+    grade_parted(terrain, segment, formation, built, window, caps, keep, structures, &[], None).0
 }
 
 /// As [`grade_around`], and says how much of the cut was rock, if told what lies under
@@ -456,6 +464,7 @@ pub(crate) fn grade_parted(
     caps: Caps,
     keep: &[Existing],
     structures: &[Structure],
+    works: &[LineWork],
     geology: Option<&Geology>,
 ) -> (Volumes, f64) {
     let mut edits = Vec::new();
@@ -465,10 +474,10 @@ pub(crate) fn grade_parted(
     let rect = {
         let mut reader = terrain.sampler();
         let mut strata = geology.map(|g| g.reader(terrain));
-        sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, |spot| {
-            let Spot { ix, iz, level, distance, fill_only, .. } = spot;
+        sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, works, |spot| {
+            let Spot { ix, iz, level, distance, fill_only, shape, .. } = spot;
             let current = reader.height(ix, iz);
-            let target = fitted(current, level, distance, formation, fill_only);
+            let target = fitted(current, level, distance, &shape, fill_only);
             let change = target - current;
             if change.abs() > 1e-4 {
                 if change < 0.0 {
@@ -505,6 +514,7 @@ pub(crate) fn works(
     formation: &Formation,
     keep: &[Existing],
     structures: &[Structure],
+    works: &[LineWork],
     at: DVec2,
 ) -> bool {
     let cell = f64::from(CELL);
@@ -527,7 +537,8 @@ pub(crate) fn works(
         return false;
     }
     let current = ground.height(ix, iz);
-    let target = fitted(current, segment.height_at(at), distance, formation, fill_only);
+    let shape = section(formation, works, s);
+    let target = fitted(current, segment.height_at(at), distance, &shape, fill_only);
     (target - current).abs() > 1e-4 || (distance <= formation.half_width && !fill_only)
 }
 
@@ -567,7 +578,7 @@ pub fn survey_around(
     keep: &[Existing],
     structures: &[Structure],
 ) -> Survey {
-    survey_parted(terrain, segment, formation, caps, stride, keep, structures, None).0
+    survey_parted(terrain, segment, formation, caps, stride, keep, structures, &[], None).0
 }
 
 /// As [`survey_around`], and says how what is moved lies along the alignment, the cut
@@ -581,6 +592,7 @@ pub(crate) fn survey_parted(
     stride: i32,
     keep: &[Existing],
     structures: &[Structure],
+    works: &[LineWork],
     geology: Option<&Geology>,
 ) -> (Survey, Profile) {
     let mut volumes = Volumes::default();
@@ -612,10 +624,11 @@ pub(crate) fn survey_parted(
             stride,
             keep,
             structures,
+            works,
             |spot| {
-                let Spot { ix, iz, level, distance, fill_only, .. } = spot;
+                let Spot { ix, iz, level, distance, fill_only, shape, .. } = spot;
                 let current = reader.height(ix, iz);
-                let target = fitted(current, level, distance, formation, fill_only);
+                let target = fitted(current, level, distance, &shape, fill_only);
                 let change = target - current;
                 let (strip, counted) = match spot.beyond {
                     Beyond::Start => (&mut ends[0], caps.start),

@@ -68,6 +68,7 @@ impl Plugin for SceneryPlugin {
         app.init_resource::<Camps>()
             .init_resource::<Furnished>()
             .add_systems(Startup, place_depot)
+            .add_systems(crate::sim::Replaced, (forget, place_depot).chain())
             .add_systems(Update, (move_camps, furnish).after(crate::sim::tick));
     }
 }
@@ -82,6 +83,24 @@ fn standing(world: &World, at: DVec2, facing: DVec2) -> Transform {
     )
 }
 
+/// Part of the depot where the company starts, which stands for as long as its world does.
+#[derive(Component)]
+struct Yard;
+
+/// The world has been replaced: its depot, camps, buffer stops and switch stands go.
+fn forget(
+    mut commands: Commands,
+    yard: Query<Entity, With<Yard>>,
+    mut camps: ResMut<Camps>,
+    mut furnished: ResMut<Furnished>,
+) {
+    let camps = std::mem::take(&mut *camps).pitched.into_values().flat_map(|camp| [camp.tents, camp.gang].concat());
+    let furniture = std::mem::take(&mut *furnished).nodes.into_values().map(|(_, entity)| entity);
+    for entity in yard.iter().chain(camps).chain(furniture) {
+        commands.entity(entity).despawn();
+    }
+}
+
 fn place_depot(mut commands: Commands, sim: Res<Sim>, models: Res<ModelLibrary>, launch: Res<Launch>) {
     let world = &sim.land;
     // The starting track is the first edge; its middle is home.
@@ -90,17 +109,13 @@ fn place_depot(mut commands: Commands, sim: Res<Sim>, models: Res<ModelLibrary>,
     };
     let along = direction(edge.segment.heading);
     let left = DVec2::new(-along.y, along.x);
+    let mut put = |key: &str, pose: Transform| {
+        let entity = models.spawn(&mut commands, key, pose);
+        commands.entity(entity).insert(Yard);
+    };
     // Both face the track.
-    models.spawn(
-        &mut commands,
-        "depot",
-        standing(world, world.home + left * DEPOT_SETBACK, -left),
-    );
-    models.spawn(
-        &mut commands,
-        "water_tower",
-        standing(world, world.home + along * 70.0 - left * TOWER_SETBACK, left),
-    );
+    put("depot", standing(world, world.home + left * DEPOT_SETBACK, -left));
+    put("water_tower", standing(world, world.home + along * 70.0 - left * TOWER_SETBACK, left));
     if !launch.has("lineside") {
         return;
     }
@@ -113,7 +128,7 @@ fn place_depot(mut commands: Commands, sim: Res<Sim>, models: Res<ModelLibrary>,
         ("street_lamp", 11.0, 9.0, -left),
         ("street_lamp", 0.0, 24.5, left),
     ] {
-        models.spawn(&mut commands, key, standing(world, world.home + along * ahead + left * aside, facing));
+        put(key, standing(world, world.home + along * ahead + left * aside, facing));
     }
 }
 

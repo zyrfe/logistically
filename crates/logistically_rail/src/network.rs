@@ -123,7 +123,7 @@ pub struct TrackPos {
 }
 
 /// Which end of an edge.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub enum End {
     Start,
     End,

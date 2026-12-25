@@ -10,13 +10,14 @@
 //! company that brought the depot. The terms are struck through the economy's deal
 //! model: `Capital`, `Bond` and `TownLots` clauses, each on `LineArrives` by the
 //! deadline.
+use serde::{Deserialize, Serialize};
 use crate::{Outcome, PLAYER, Refusal, Simulation};
 use logistically_core::{GameTime, Money, PartyId, SiteId, Span, TownId};
 use logistically_economy::{Clause, Condition, Counterparty, DealId, ProposalId, ProposalStatus, PublicBody, Side, Terms};
 use logistically_towns::PlotId;
 
 /// Where an offer of aid stands.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum AidState {
     /// On the table: the company may accept it.
     Open,
@@ -32,7 +33,7 @@ pub enum AidState {
     Withdrawn,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AidOffer {
     pub town: TownId,
     pub body: PartyId,

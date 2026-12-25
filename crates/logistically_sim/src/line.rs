@@ -6,6 +6,7 @@
 //! can go. Wherever opened track makes a switch, the railway signals it itself
 //! (`Railway::signal_junctions`), so loops and sidings work with nothing placed by hand.
 use glam::{DVec2, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use logistically_core::{Catalog, Span, TrainId, VehicleId};
 use logistically_land::{self as land, World, alignment::direction};
@@ -26,26 +27,32 @@ const TURNAROUND: Span = Span::minutes(20);
 const STRAIGHT: f64 = 1.0e6;
 /// Which way a vehicle's front points, given by a neighbour, since vehicles do not turn
 /// round when their train reverses.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Faces {
     Towards(VehicleId),
     AwayFrom(VehicleId),
 }
 
 /// The railway, and how its track corresponds to the land's.
+#[derive(Serialize, Deserialize)]
 pub struct Line {
     pub railway: Railway,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     nodes: HashMap<land::NodeId, rail::NodeId>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     edges: HashMap<land::EdgeId, rail::EdgeId>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     land_edges: HashMap<rail::EdgeId, land::EdgeId>,
     home: Option<LocationId>,
     pub works_train: Option<TrainId>,
     /// Whether the works train still runs its shuttle to the end of the rails. It stops
     /// once the player gives it work of its own.
     pub shuttle: bool,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     faces: HashMap<VehicleId, Faces>,
     /// Pieces of open track split off an edge the railway would not split. They stay
     /// out of the railway rather than become a second track over the same ground.
+    #[serde(serialize_with = "logistically_core::saved::sorted_set")]
     unmirrored: HashSet<land::EdgeId>,
     /// Things that went wrong and the player or a log should hear about.
     pub notes: Vec<String>,
@@ -153,6 +160,12 @@ impl Line {
         };
         line.sync_with(world, first_train);
         line
+    }
+
+    /// Gives a railway read from a saved game the rules and data it runs by, which are not
+    /// saved with it.
+    pub(crate) fn furnish(&mut self, catalog: Catalog, kinds: Vec<VehicleKind>) {
+        self.railway.furnish(rail::Rules::period(), catalog, kinds);
     }
 
     /// The rail edge a piece of open track became, if it has.

@@ -142,6 +142,7 @@ pub struct LinesidePlugin;
 impl Plugin for LinesidePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (find_insulators, look, dress).chain().after(crate::sim::tick));
     }
 }
@@ -200,7 +201,21 @@ fn setup(
         next: 0.0,
     });
     let pattern = models.spawn(&mut commands, POLE, Transform::default());
-    commands.entity(pattern).insert((PolePattern, Visibility::Hidden));
+    commands.entity(pattern).insert((PolePattern, Visibility::Hidden, Name::new(format!("pattern {POLE}"))));
+}
+
+/// The world has been replaced: its telegraph, posts and fences go. What was read off the
+/// pole model is as true of the next world.
+fn forget(mut commands: Commands, sim: Res<Sim>, mut lineside: ResMut<Lineside>) {
+    for (_, dressed) in lineside.dressed.drain() {
+        for entity in dressed.entities {
+            commands.entity(entity).despawn();
+        }
+    }
+    lineside.untouched = Terrain::new(sim.land.terrain.seed());
+    lineside.survey = Survey::default();
+    lineside.poles.clear();
+    lineside.next = 0.0;
 }
 
 /// Reads where the wires rest off the pole model, by the names of its `wire_N` points.

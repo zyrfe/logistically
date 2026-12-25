@@ -138,31 +138,33 @@ impl Desk {
 #[derive(Component)]
 struct ProjectPanel;
 
+/// What scrolls inside it.
+#[derive(Component)]
+struct ProjectSheet;
+
 pub struct ProjectsPlugin;
 
 impl Plugin for ProjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Desk>()
             .add_systems(Startup, spawn)
+            .add_systems(crate::sim::Replaced, |mut desk: ResMut<Desk>| *desk = Desk::default())
             .add_systems(Update, (joint_keys, watch, reckon, show).chain().after(crate::sim::tick));
     }
 }
 
-fn spawn(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Project panel"),
-        ProjectPanel,
-        Sheet::default(),
-        GlobalZIndex(11),
-        panel_node(Node {
-            position_type: PositionType::Absolute,
-            right: px(16),
-            top: px(16),
-            display: Display::None,
-            ..sheet::column()
-        }),
-        panel(),
-    ));
+fn spawn(mut commands: Commands, shell: Res<crate::shell::Shell>) {
+    let outer = commands
+        .spawn((
+            Name::new("Project panel"),
+            ProjectPanel,
+            ChildOf(shell.right),
+            panel_node(Node { max_height: percent(100), display: Display::None, ..sheet::column() }),
+            panel(),
+        ))
+        .id();
+    let inside = crate::shell::scrolling(&mut commands, outer);
+    commands.spawn((ProjectSheet, Sheet::default(), Node { flex_shrink: 0.0, ..sheet::column() }, ChildOf(inside)));
 }
 
 /// Whether what is selected is shown on this panel and not on the inspector's.
@@ -280,7 +282,8 @@ fn show(
     desk: Res<Desk>,
     selection: Res<Selection>,
     tool: Res<Tool>,
-    panel: Single<(Entity, &mut Node, &mut Sheet), With<ProjectPanel>>,
+    mut node: Single<&mut Node, With<ProjectPanel>>,
+    panel: Single<(Entity, &mut Sheet), With<ProjectSheet>>,
     mut next: Local<f32>,
 ) {
     let now = time.elapsed_secs();
@@ -288,7 +291,7 @@ fn show(
         return;
     }
     *next = now + EVERY;
-    let (entity, mut node, mut held) = panel.into_inner();
+    let (entity, mut held) = panel.into_inner();
     let blocks = match open_project(&sim, &selection) {
         Some(project) => Some(project_sheet(&sim, &desk, &selection, &tool, project)),
         None if selection.page == Page::Construction => Some(construction_sheet(&sim, &desk, &selection)),
@@ -645,7 +648,7 @@ pub fn order_lines(sim: &Sim) -> Vec<String> {
 }
 
 /// Under way first, then those with a date, plans, and what is done.
-fn state_order(state: ProjectState) -> (u32, GameTime) {
+pub fn state_order(state: ProjectState) -> (u32, GameTime) {
     match state {
         ProjectState::UnderWay => (0, GameTime(0)),
         ProjectState::Scheduled(at) => (1, at),
@@ -654,7 +657,7 @@ fn state_order(state: ProjectState) -> (u32, GameTime) {
     }
 }
 
-fn length_of(land: &World, project: &Project) -> f64 {
+pub fn length_of(land: &World, project: &Project) -> f64 {
     project.pieces().iter().filter_map(|e| land.track.edge(*e)).map(|e| e.segment.length).sum()
 }
 
@@ -663,7 +666,7 @@ fn pieces_open(land: &World, project: &Project) -> usize {
 }
 
 /// Where a project stands, on one line.
-fn progress_words(sim: &Sim, project: &Project) -> String {
+pub fn progress_words(sim: &Sim, project: &Project) -> String {
     let land = &sim.land;
     let size = format!("{}, {}", plural(project.pieces().len(), "piece"), metres(length_of(land, project)));
     match project.state() {
@@ -685,7 +688,7 @@ fn progress_words(sim: &Sim, project: &Project) -> String {
     }
 }
 
-fn gang_doing(land: &World, gang: &Gang) -> String {
+pub fn gang_doing(land: &World, gang: &Gang) -> String {
     match gang.status() {
         GangStatus::NoWork => "no work".into(),
         GangStatus::Grading(edge) => format!("clearing and grading {}", piece_name(land, edge)),
@@ -698,7 +701,7 @@ fn gang_doing(land: &World, gang: &Gang) -> String {
 }
 
 /// "in-house, 40 men, basic tools".
-fn gang_words(labour: &Labour, gang: &Gang) -> String {
+pub fn gang_words(labour: &Labour, gang: &Gang) -> String {
     format!(
         "{}, {} men, {}",
         if gang.is_contract() { "contract" } else { "in-house" },

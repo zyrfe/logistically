@@ -29,7 +29,7 @@ pub enum Tone {
 }
 
 impl Tone {
-    fn colour(self) -> Color {
+    pub fn colour(self) -> Color {
         match self {
             Tone::Plain => palette::PAPER,
             Tone::Quiet => palette::QUIET,
@@ -42,7 +42,7 @@ impl Tone {
 
 /// Runs of words, one after another.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Words(Vec<(String, Tone)>);
+pub struct Words(pub Vec<(String, Tone)>);
 
 impl Words {
     pub fn new(text: impl Into<String>) -> Words {

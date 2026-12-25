@@ -144,6 +144,9 @@ pub struct SiteStatus {
     /// Share of the workforce it needs that it has, 0 to 1.
     pub staffing: f64,
     pub stocks: Vec<StockLevel>,
+    /// Goods of its own standing at the station for a train, over and above `stocks`.
+    #[serde(default)]
+    pub at_station: Vec<(CommodityId, f64)>,
 }
 
 impl SiteStatus {
@@ -152,6 +155,7 @@ impl SiteStatus {
             site,
             staffing,
             stocks: Vec::new(),
+            at_station: Vec::new(),
         }
     }
 
@@ -162,6 +166,23 @@ impl SiteStatus {
             capacity,
         });
         self
+    }
+
+    /// Goods of its own standing at the station, offered and not yet carried.
+    pub fn with_goods_at_station(mut self, commodity: CommodityId, quantity: f64) -> Self {
+        self.at_station.push((commodity, quantity));
+        self
+    }
+
+    /// Everything of a commodity it has standing, at its works and at the station.
+    pub fn waiting(&self, commodity: CommodityId) -> f64 {
+        let at_station: f64 = self.at_station.iter().filter(|(c, _)| *c == commodity).map(|(_, q)| q).sum();
+        self.stock(commodity).map_or(0.0, |s| s.quantity) + at_station
+    }
+
+    /// Whether its store of a commodity has no room for more.
+    pub fn is_full_of(&self, commodity: CommodityId) -> bool {
+        self.stock(commodity).is_some_and(|s| s.capacity > 0.0 && s.quantity >= tuning::STORE_FULL_SHARE * s.capacity)
     }
 
     pub fn stock(&self, commodity: CommodityId) -> Option<&StockLevel> {

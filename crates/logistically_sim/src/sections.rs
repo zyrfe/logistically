@@ -13,6 +13,7 @@
 use crate::{Simulation, TerminalId};
 use glam::DVec2;
 use logistically_rail::{Dir, DirEdge, EdgeId, Network, NodeId, Side, TrackPos};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ const GROUND_STEP: f64 = 100.0;
 /// A loop or junction no further than this from where one was, in metres, is the same one.
 const SAME_PLACE: f64 = 150.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum SectionKind {
     /// Single track: trains can neither meet nor pass on it.
     Line,
@@ -37,7 +38,7 @@ pub enum SectionKind {
 }
 
 /// A stretch of track that one train at a time may have.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Section {
     pub id: usize,
     /// "Ashcombe to the Coldby loop".
@@ -51,7 +52,7 @@ pub(crate) struct Section {
 }
 
 /// Track with no switch between its ends.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Chain {
     /// Each edge, the way the chain runs, and how far along the chain it starts.
     edges: Vec<(DirEdge, f64)>,
@@ -67,11 +68,12 @@ pub(crate) struct Chain {
     pub waits: [Option<(TrackPos, f64)>; 2],
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Sections {
     pub chains: Vec<Chain>,
     /// The chain an edge is part of, where along it the edge starts and ends, and whether
     /// it runs the way the chain does.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     on: HashMap<EdgeId, (usize, f64, f64, bool)>,
     next_id: usize,
     /// Loops and junctions that have been given names.

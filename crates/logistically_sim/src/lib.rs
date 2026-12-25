@@ -36,6 +36,15 @@
 //!   statements and the accounts of trains, sites and the line.
 //! - `aid`: offers of aid from towns that want the line.
 //! - `land`: the company's town lots: holding, listing, selling and buying them.
+//! - `save`: the whole game written to a file and read back.
+//! - `reports`: the company's statements, balance sheet, history, traffic and news, for
+//!   its reports, with the little they need that nothing else records.
+//! - `markets`: what the dealers of each town can sell, and what they pay when they have
+//!   too much.
+//! - `service`: how often trains call, the room they had and how goods waited; what a
+//!   journey costs a traveller; the mail kept or missed.
+//! - `records`: what each works did with its time, month by month.
+//! - `plant`: what the owners of works do about the service they get.
 //! - [`views`]: plain data for the map and its panels.
 mod aid;
 mod bookings;
@@ -44,13 +53,19 @@ mod graph;
 mod land;
 pub mod line;
 mod map;
+mod markets;
 mod money;
 mod people;
 mod plan;
+mod plant;
 mod rating;
+mod records;
+mod reports;
 mod right_of_way;
 pub mod rules;
+mod save;
 mod sections;
+mod service;
 mod stations;
 pub mod timetable;
 mod trains;
@@ -69,9 +84,18 @@ pub use graph::{GraphBooking, GraphCall, GraphConflict, GraphPath, GraphPoint, G
 pub use land::{LandView, LotView, TownLandView};
 pub use line::Line;
 pub use rating::{LegRating, RatingView};
+pub use reports::{
+    AskView, BalanceView, Carried, ContractView, FlowView, GrowthView, MonthView, NewsKind, NewsPlace, NewsView, PeriodView,
+    Reckoning, Weight,
+};
 pub use rules::Rules;
+pub use save::{SAVE_VERSION, SaveError, SaveHeader, SavedPart, read_header};
 pub use weather::{LineWeatherView, PlaceOutlook, PlaceWeather};
+pub use markets::MarketView;
 pub use money::Answer;
+pub use plant::{CheckView, PlantView, ServiceNeedView};
+pub use records::{Limit, LostView, WorkMonthView};
+pub use service::{GoodsServiceView, MailView, PairServiceView, PlaceServiceView};
 pub use stations::TerminalId;
 pub use timetable::{Departure, Frequency, Hours, Timetable, TimetableProposal};
 pub use trains::{Bought, Stop};
@@ -83,6 +107,7 @@ pub use logistically_towns::PlotId;
 pub use views::*;
 
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use logistically_climate::Climate;
@@ -120,7 +145,7 @@ impl std::error::Error for Refusal {}
 pub type Outcome<T> = Result<T, Refusal>;
 
 /// One line of the story so far.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct LogLine {
     pub time: GameTime,
     pub text: String,
@@ -128,7 +153,7 @@ pub struct LogLine {
 
 /// How much of each commodity has entered and left the simulation, so what is inside
 /// can be checked against it. Indexed by commodity id.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Tally {
     /// Made by works, or brought into being at a platform or post office (travellers,
     /// mail, migrants boarding).
@@ -147,19 +172,25 @@ impl Tally {
     }
 }
 
+/// Saved with [`Simulation::save`] and read with [`Simulation::load`], which put back what
+/// is skipped here; read any other way it has no rules.
+#[derive(Serialize, Deserialize)]
 pub struct Simulation {
     /// Terrain, track, construction and the company's crews and spoil.
     pub land: logistically_land::World,
     /// The railway on the open track: trains, wagons, signals.
     pub line: Line,
     /// Every commodity in the game: the industry crate's, with travellers and mail.
+    #[serde(skip)]
     pub catalog: Catalog,
+    #[serde(skip)]
     pub industry: IndustryData,
     /// Every stock of cargo at rest, whoever owns the place it rests in.
     pub stocks: Stocks,
     pub handling: HandlingWorld,
     pub economy: Economy,
     pub towns: Towns,
+    #[serde(skip)]
     pub rules: Rules,
     pub(crate) sites: Vec<map::Site>,
     pub(crate) stations: Vec<stations::Station>,
@@ -171,12 +202,15 @@ pub struct Simulation {
     pub(crate) next_booking: u64,
     /// What was booked over the days the train graph goes back, oldest first.
     pub(crate) editions: std::collections::VecDeque<bookings::Edition>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) waybills: HashMap<VehicleId, Vec<trains::Waybill>>,
     pub(crate) deliveries: Vec<logistically_economy::Delivery>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) couplings: HashMap<TrainId, CutId>,
     /// Where each train has been lately.
     pub(crate) tracks: BTreeMap<TrainId, graph::Track>,
     /// What has left each terminal by train at least once.
+    #[serde(serialize_with = "logistically_core::saved::sorted_set")]
     pub(crate) first_loads: HashSet<(TerminalId, CommodityId)>,
     pub(crate) people: people::People,
     pub(crate) tally: Tally,
@@ -198,6 +232,12 @@ pub struct Simulation {
     /// Money from each sale of the company's town lots (positive) and paid for lots it
     /// bought (negative), by town.
     pub(crate) land_sales: Vec<(TownId, Money)>,
+    /// What the reports need that nothing else keeps.
+    pub(crate) books: reports::Books,
+    /// The dealers of each town's market.
+    pub(crate) markets: markets::Markets,
+    /// Calls made and goods left standing, lately.
+    pub(crate) service: service::ServiceLog,
     log: Vec<LogLine>,
     seconds: f64,
     next_hour: GameTime,
@@ -213,7 +253,7 @@ pub struct Simulation {
 impl Simulation {
     /// A new game: the land from `seed`, its towns, deposits and prospects laid out
     /// from the same seed, and the company with its starting track and train. It begins
-    /// in the spring of `start_year` (`Rules::opening_day`).
+    /// at the start of `start_year` (`Rules::opening_day`).
     pub fn new(seed: u32, start_year: i32) -> Self {
         Self::with_seed(Self::opening_land(seed, start_year), u64::from(seed))
     }
@@ -231,13 +271,13 @@ impl Simulation {
     /// A simulation of a land that already exists, taken up at its current time. Given
     /// the seed the land was made from, the towns and works are where [`Simulation::new`]
     /// would put them. The land's calendar is the game's: [`Simulation::opening_land`]
-    /// sets it to begin in spring, where a bare `World::new` begins on 1 January.
+    /// sets the day it begins on.
     pub fn on(land: logistically_land::World, seed: u32) -> Self {
         Self::with_seed(land, u64::from(seed))
     }
 
-    fn with_seed(mut land: logistically_land::World, seed: u64) -> Self {
-        let rules = Rules::default();
+    /// Every commodity in the game and the industry data, with travellers and mail.
+    fn goods(rules: &Rules) -> (Catalog, IndustryData, CommodityId, CommodityId) {
         let mut catalog = Catalog::new();
         let industry =
             logistically_industry::load_default(&mut catalog).expect("the industry data shipped with the game loads");
@@ -250,11 +290,21 @@ impl Simulation {
             rules.passenger_cubic_metres,
         );
         let mail = catalog.add("mail", "Mail", Unit::Tonne, Handling::BreakBulk, 1.0, rules.mail_cubic_metres_per_tonne);
+        (catalog, industry, passengers, mail)
+    }
+
+    fn vehicle_kinds(rules: &Rules) -> Vec<logistically_rail::VehicleKind> {
+        rules.stock.iter().map(|k| k.vehicle_kind()).collect()
+    }
+
+    fn with_seed(mut land: logistically_land::World, seed: u64) -> Self {
+        let rules = Rules::default();
+        let (catalog, industry, passengers, mail) = Self::goods(&rules);
         let now = land.now;
         let calendar = land.calendar;
         let year = calendar.date(now).year;
         let latitude = rules.home_latitude;
-        let kinds = rules.stock.iter().map(|k| k.vehicle_kind()).collect();
+        let kinds = Self::vehicle_kinds(&rules);
         // Building is done by gangs of men, on shifts, by daylight, in the weather.
         land.work_by_gangs();
         let line = Line::new(&land, catalog.clone(), kinds, rules.first_train, rules.exchange_signal);
@@ -307,6 +357,9 @@ impl Simulation {
             finance: finance::Finance { metered_to: now.0 as f64, ..finance::Finance::default() },
             aid: Vec::new(),
             land_sales: Vec::new(),
+            books: reports::Books::default(),
+            markets: markets::Markets::default(),
+            service: service::ServiceLog::default(),
             log: Vec::new(),
             seconds: now.0 as f64,
             next_hour: GameTime(now.0 - now.0.rem_euclid(3600)) + Span::HOUR,
@@ -388,6 +441,9 @@ impl Simulation {
     fn hourly(&mut self, now: GameTime) {
         self.run_weather(now);
         self.run_ventures(now);
+        self.run_markets(now);
+        self.watch_goods();
+        self.work_out_trips(now);
         self.run_platforms();
         self.charge_hourly_costs();
         self.run_towns(now);
@@ -399,10 +455,16 @@ impl Simulation {
             self.credit_trains(entries, &[]);
             self.charge_monthly_costs();
         }
+        let entries = self.economy.ledger().entries().len();
         self.run_economy(now);
         while self.next_month <= now {
             let month = self.next_month;
+            self.dock_mail_pay(month, entries);
+            self.close_markets_month();
+            self.turn_records(month);
+            self.judge_plant(month);
             self.month_report(month);
+            self.book_people(month);
             self.check_solvency(month);
             self.expire_aid();
             self.next_month = self.calendar().next_month_start(month);

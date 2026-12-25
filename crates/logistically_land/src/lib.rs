@@ -7,6 +7,7 @@
 //!
 //! - [`noise`] and [`terrain`]: the ground. A deterministic generator gives the untouched
 //!   land anywhere; only tiles that have been dug or filled are stored.
+//! - [`relief`]: the shape of the country at large: coasts, mountain belts, plains.
 //! - [`alignment`]: one piece of track centreline, a straight or a circular arc on a
 //!   steady grade.
 //! - [`earthworks`]: fitting the ground to an alignment, and measuring what that moves.
@@ -24,16 +25,25 @@
 //! - [`tally`]: what construction takes, counted alike in estimates and in the work.
 //! - [`structure`]: trestles and tunnels, where the track leaves the ground.
 //! - [`materials`]: the supplies construction draws on at the railhead.
-//! - [`rules`]: every tunable number.
+//! - [`linework`]: culverts, walls, drains, sheds and the rest that is built along a line.
+//! - [`practice`]: the engineering practice of the time in numbers: what can be built when,
+//!   what it takes and what it costs to keep.
+//! - [`choices`]: the different ways of carrying a line over, through and along the ground,
+//!   and which was chosen.
+//! - [`rules`]: every other tunable number.
 pub mod alignment;
+pub mod choices;
 pub mod clearing;
 pub mod cover;
 pub mod earthworks;
 pub mod gangs;
 pub mod geology;
+pub mod linework;
 pub mod materials;
 pub mod noise;
+pub mod practice;
 pub mod project;
+pub mod relief;
 pub mod rules;
 pub mod squares;
 pub mod structure;
@@ -43,6 +53,7 @@ pub mod track;
 pub mod world;
 
 pub use alignment::Segment;
+pub use choices::{Build, CannotChoose, Country, Crossing, Site, SiteKind, WhyNot};
 pub use clearing::Clearing;
 pub use cover::{
     ClearingRules, Cover, CoverRules, Equipment, Form, Kind, Patch, RockStage, SizeClass, Species, Stage, Thing, ThingId,
@@ -51,14 +62,16 @@ pub use cover::{
 pub use earthworks::{Existing, Formation, Profile, Strip, Survey, Volumes};
 pub use gangs::{Forecast, Gang, GangId, GangStatus, HeldUp, JobForecast, ManHours, Stint, WorkPattern};
 pub use geology::{Dug, Geology, GeologyRules, Strata};
+pub use linework::{Category, Danger, LineWork, WorkKind};
 pub use materials::{Material, Materials};
+pub use practice::{Bill, Limit, Placed, Practice, Quantity, Upkeep};
 pub use project::{
     Estimate, MassBalance, OtherWork, PieceEstimate, Planned, Project, ProjectId, ProjectNews, ProjectState, Refusal,
     Warning,
 };
 pub use rules::{Labour, Outfit, OutfitId, Rules, StructureRates};
 pub use squares::{SQUARE, Square, square_middle, square_of, squares_near};
-pub use structure::{Bent, Portal, Structure, StructureKind};
+pub use structure::{Bent, Design, Portal, Structure, StructureKind};
 pub use tally::{Costs, Tally};
 pub use terrain::{CELL, Mark, SampleRect, Sampler, StoredTile, TILE, Terrain, WORLD_HALF};
 pub use track::{Edge, EdgeId, EdgeState, End, Node, NodeId, Side, TrackGraph};

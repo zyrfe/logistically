@@ -45,6 +45,7 @@ pub struct TrackViewPlugin;
 impl Plugin for TrackViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (redraw, mark_plans, mark_drafts).after(crate::sim::tick));
     }
 }
@@ -68,6 +69,13 @@ fn setup(
     let (config, _) = gizmos.config_mut::<DefaultGizmoConfigGroup>();
     config.line.width = 3.0;
     config.depth_bias = -1.0;
+}
+
+/// The world has been replaced: its track goes.
+fn forget(mut commands: Commands, mut view: ResMut<TrackView>) {
+    for (_, drawn) in view.edges.drain() {
+        commands.entity(drawn.entity).despawn();
+    }
 }
 
 fn redraw(

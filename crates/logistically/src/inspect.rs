@@ -4,6 +4,8 @@
 use crate::{
     camera::{MainCamera, Rig},
     palette, projects,
+    reports::Report,
+    shell::{Filling, Shell, scrolling},
     sim::Sim,
     timetable,
     tool::{Mode, Route, Tool},
@@ -13,7 +15,7 @@ use crate::{
 use bevy::{prelude::*, window::PrimaryWindow};
 use logistically_core::{Money, SiteId, TrainId};
 use logistically_rail::{TrainStatus, Whereabouts};
-use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, StatementView, TownId};
+use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, TownId};
 
 /// A click this close to something, in pixels, picks it even when it is drawn small.
 const REACH: f32 = 16.0;
@@ -63,13 +65,10 @@ struct Card {
     title: String,
     body: String,
     actions: Vec<(String, Act)>,
-    /// Whether it holds a table that needs more room across.
-    wide: bool,
 }
 
-/// How wide the panel is, and how wide for a card that asks for room.
+/// How wide the panel is.
 const WIDTH: f32 = 400.0;
-const WIDE: f32 = 610.0;
 
 pub struct InspectPlugin;
 
@@ -78,19 +77,21 @@ impl Plugin for InspectPlugin {
         app.init_resource::<Selection>()
             .init_resource::<OrderForm>()
             .add_systems(Startup, spawn)
+            .add_systems(crate::sim::Replaced, |mut selection: ResMut<Selection>, mut form: ResMut<OrderForm>| {
+                *selection = Selection::default();
+                form.0.clear();
+            })
             .add_systems(Update, (keys, click, act, follow, describe, mark).chain().after(crate::sim::tick));
     }
 }
 
-fn spawn(mut commands: Commands) {
-    commands.spawn((
+fn spawn(mut commands: Commands, shell: Res<Shell>) {
+    let panel = commands.spawn((
         Name::new("Inspector"),
         Inspector,
-        GlobalZIndex(11),
+        ChildOf(shell.right),
         panel_node(Node {
-            position_type: PositionType::Absolute,
-            right: px(16),
-            top: px(16),
+            max_height: percent(100),
             width: px(WIDTH),
             flex_direction: FlexDirection::Column,
             row_gap: px(8),
@@ -98,15 +99,30 @@ fn spawn(mut commands: Commands) {
             ..default()
         }),
         panel(),
-        children![
-            (Title, Text::new(""), TextFont::from_font_size(18.0), TextColor(palette::PAPER)),
-            (Body, Text::new(""), TextFont::from_font_size(14.0), TextColor(palette::PAPER)),
-            (
-                Row,
-                Buttons::default(),
-                Node { column_gap: px(8), row_gap: px(6), flex_wrap: FlexWrap::Wrap, ..default() },
-            ),
-        ],
+        children![(
+            Title,
+            Text::new(""),
+            Node { flex_shrink: 0.0, ..default() },
+            TextFont::from_font_size(palette::TITLE),
+            TextColor(palette::PAPER),
+        )],
+    ))
+    .id();
+    // The words move under the name of the thing; what can be done with it stays in reach.
+    let inside = scrolling(&mut commands, panel);
+    commands.spawn((
+        Body,
+        Text::new(""),
+        Node { flex_shrink: 0.0, ..default() },
+        TextFont::from_font_size(palette::SMALL),
+        TextColor(palette::PAPER),
+        ChildOf(inside),
+    ));
+    commands.spawn((
+        Row,
+        Buttons::default(),
+        Node { column_gap: px(6), row_gap: px(6), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, ..default() },
+        ChildOf(panel),
     ));
 }
 
@@ -207,6 +223,24 @@ fn act(
             }
             Act::Deselect => {
                 *selection = Selection::default();
+                None
+            }
+            Act::GoTo(pick) => {
+                if selection.pick != Some(pick) {
+                    *selection = Selection { pick: Some(pick), ..default() };
+                }
+                if let Some(at) = projects::place(&sim, &selection, &tool).or_else(|| place_of(&sim, selection.pick)) {
+                    rig.focus = at;
+                }
+                None
+            }
+            Act::Look(east, south) => {
+                selection.follow = false;
+                rig.focus = ground(&sim, bevy::math::DVec2::new(f64::from(east), f64::from(south)));
+                None
+            }
+            Act::Speed(speed) => {
+                sim.run_at(speed);
                 None
             }
             Act::Follow(on) => {
@@ -366,6 +400,8 @@ fn act(
             Act::Project(ask) => projects::act(ask, &mut desk, &mut selection, &mut tool, &mut sim),
             // The diagram reads these for itself.
             Act::Diagram(_) => None,
+            // The launcher, the frame, the reports, the map and the plots carry these out.
+            Act::Launcher(_) | Act::Open(_) | Act::Report(_) | Act::Map(_) | Act::Plots | Act::Resize(_) => None,
         };
         if let Some(said) = said {
             tool.say(said, now);
@@ -445,7 +481,7 @@ fn describe(
     mut body: Single<&mut Text, (With<Body>, Without<Title>)>,
     mut row: Single<(Entity, &mut Buttons), With<Row>>,
     mut next: Local<f32>,
-    mut usual: Local<Option<(SiteId, String)>>,
+    mut usual: Local<Option<(u32, SiteId, String)>>,
 ) {
     let now = time.elapsed_secs();
     if !(selection.is_changed() || form.is_changed() || now >= *next) {
@@ -472,19 +508,15 @@ fn describe(
         && let Some(site) = sim.site_view(id).filter(|site| site.role != SiteRole::Depot)
     {
         // What the years are usually like takes a while to work out, and does not change.
-        if usual.as_ref().is_none_or(|(of, _)| *of != id) {
-            *usual = Some((id, sim.outlook_at(site.at).words));
+        if usual.as_ref().is_none_or(|(world, of, _)| (*world, *of) != (sim.generation(), id)) {
+            *usual = Some((sim.generation(), id, sim.outlook_at(site.at).words));
         }
-        let outlook = usual.as_ref().map_or("", |(_, words)| words.as_str());
+        let outlook = usual.as_ref().map_or("", |(.., words)| words.as_str());
         // The panels' typeface has no degree sign.
         let now = sim.weather_at(site.at).words.replace(" \u{b0}C", " C");
         card.body += &format!("\n\nWeather: {now}\n{outlook}");
     }
     card.actions.push(("Close".into(), Act::Deselect));
-    let width = px(if card.wide { WIDE } else { WIDTH });
-    if inspector.width != width {
-        inspector.width = width;
-    }
     let (heading, words) = (plain(&card.title), plain(&card.body));
     if ***title != heading {
         ***title = heading;
@@ -588,10 +620,10 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::
         actions.push(("Set this route".into(), Act::RouteDone));
         actions.push(("Take one back".into(), Act::RouteUndo));
         actions.push(("Cancel".into(), Act::Take(Mode::Route)));
-        return Some(Card { title, body, actions, wide: false });
+        return Some(Card { title, body, actions });
     }
     if let Some((body, actions)) = timetable::page(sim, times, train) {
-        return Some(Card { title: format!("{title}: timetable"), body, actions, wide: false });
+        return Some(Card { title: format!("{title}: timetable"), body, actions });
     }
     actions.push(if selection.follow {
         ("Stop following".into(), Act::Follow(false))
@@ -607,7 +639,7 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::
         let n = cut.vehicles.len();
         actions.push((format!("Collect {n} wagon{}", if n == 1 { "" } else { "s" }), Act::Collect(train, id)));
     }
-    Some(Card { title, body, actions, wide: false })
+    Some(Card { title, body, actions })
 }
 
 /// Why a train last stalled, as the company's log has it.
@@ -695,7 +727,6 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
                 title: site.name.clone(),
                 body,
                 actions: vec![("Yes, buy it".into(), Act::Do(deed)), ("No".into(), Act::Unask)],
-                wide: false,
             };
         }
         Some(deed @ Deed::CompanyTown(asked)) if asked == site.id => {
@@ -706,7 +737,6 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
                 title: site.name.clone(),
                 body,
                 actions: vec![("Yes, build them".into(), Act::Do(deed)), ("No".into(), Act::Unask)],
-                wide: false,
             };
         }
         _ => {}
@@ -715,7 +745,7 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
         actions.push(("Buy the business".into(), Act::Ask(Deed::BuyBusiness(site.id))));
     }
     actions.push(("Build company housing".into(), Act::Ask(Deed::CompanyTown(site.id))));
-    Card { title: site.name.clone(), body, actions, wide: false }
+    Card { title: site.name.clone(), body, actions }
 }
 
 fn town_card(sim: &Sim, site: &SiteView, id: TownId) -> Option<Card> {
@@ -765,7 +795,7 @@ fn town_card(sim: &Sim, site: &SiteView, id: TownId) -> Option<Card> {
     if let Some(account) = sim.site_account(site.id) {
         body += &account_words(&account);
     }
-    Some(Card { title: town.name, body, actions, wide: false })
+    Some(Card { title: town.name, body, actions })
 }
 
 fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
@@ -792,13 +822,12 @@ fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
         let names: Vec<String> = terminal.trains_here.iter().map(|t| format!("Train {}", t.0 + 1)).collect();
         body += &format!("\nStanding here: {}", names.join(", "));
     }
-    Some(Card { title: format!("{} terminal", terminal.name), body, actions: Vec::new(), wide: false })
+    Some(Card { title: format!("{} terminal", terminal.name), body, actions: Vec::new() })
 }
 
 fn company_card(sim: &Sim, form: &OrderForm, page: Page) -> Card {
     let mut card = match page {
         Page::Main | Page::Construction => return company_main(sim, form),
-        Page::Books => books_card(sim),
         Page::Credit => credit_card(sim),
         Page::Aid => aid_card(sim),
         Page::Land => land_card(sim),
@@ -840,15 +869,13 @@ fn company_main(sim: &Sim, form: &OrderForm) -> Card {
     if open + promised > 0 {
         body += &format!("\nAid from towns: {open} on offer, {promised} accepted and still to be earned.");
     }
-    let deals = sim.deals();
-    if deals.iter().any(|d| d.active) {
-        body += "\n\nContracts:";
-        for deal in deals.iter().filter(|d| d.active) {
-            body += &format!("\n  {}: {} ({} months left)", deal.with, deal.terms, deal.months_left);
-        }
+    let signed = sim.deals().iter().filter(|deal| deal.active).count();
+    if signed > 0 {
+        body += &format!("\nContracts in force: {signed}.");
     }
     let mut actions = vec![
-        ("The books".into(), Act::Page(Page::Books)),
+        ("The books".into(), Act::Open(Filling::Report(Report::Money))),
+        ("Its contracts".into(), Act::Open(Filling::Report(Report::Contracts))),
         ("Borrowing".into(), Act::Page(Page::Credit)),
         ("Aid on offer".into(), Act::Page(Page::Aid)),
         ("Land".into(), Act::Page(Page::Land)),
@@ -884,65 +911,7 @@ fn company_main(sim: &Sim, form: &OrderForm) -> Card {
         actions.push(("Clear the form".into(), Act::ClearOrder));
     }
     actions.push(("Offer to carry the mail".into(), Act::MailContract));
-    Card { title: "The company".into(), body, actions, wide: false }
-}
-
-/// Characters given to a label and to each column of figures in the books.
-const LABEL: usize = 34;
-const COLUMN: usize = 11;
-
-/// The month so far, the last month closed and the year, side by side.
-fn books_card(sim: &Sim) -> Card {
-    let mut columns = vec![("This month".to_string(), sim.statement_this_month())];
-    columns.extend(sim.statements().pop().map(|month| (month.period.clone(), month)));
-    columns.extend(sim.yearly_statements().pop().map(|year| (year.period.clone(), year)));
-    let row = |label: &str, cells: Vec<Option<Money>>| {
-        let mut line = format!("\n{label:<LABEL$}");
-        for cell in cells {
-            line += &format!("{:>COLUMN$}", cell.map_or_else(|| ".".to_string(), |sum| sum.to_string()));
-        }
-        line
-    };
-    // Every line any of the columns has, in the order first met.
-    let section = |pick: fn(&StatementView) -> &Vec<logistically_sim::StatementLine>| {
-        let mut labels: Vec<&str> = Vec::new();
-        for (_, statement) in &columns {
-            for line in pick(statement) {
-                if !labels.contains(&line.label.as_str()) {
-                    labels.push(&line.label);
-                }
-            }
-        }
-        let mut out = String::new();
-        for label in labels {
-            let cells = columns
-                .iter()
-                .map(|(_, statement)| pick(statement).iter().find(|line| line.label == label).map(|line| line.amount))
-                .collect();
-            out += &row(&format!("  {label}"), cells);
-        }
-        out
-    };
-    let all = |pick: fn(&StatementView) -> Money| columns.iter().map(|(_, statement)| Some(pick(statement))).collect();
-    let mut body = format!("{:<LABEL$}", "");
-    for (heading, _) in &columns {
-        body += &format!("{heading:>COLUMN$}");
-    }
-    body += "\nEARNED BY ITS TRADE";
-    body += &section(|statement| &statement.earnings);
-    body += "\nSPENT RUNNING IT";
-    body += &section(|statement| &statement.costs);
-    body += &row("Trading profit", all(|statement| statement.trading_profit));
-    body += "\n\nBUILDING AND FINANCE";
-    body += &section(|statement| &statement.capital);
-    body += &row("Change in cash", all(|statement| statement.net_change));
-    body += &row("Cash at the close", all(|statement| statement.closing_cash));
-    let line = sim.line_account();
-    body += &format!("\n\nThe railway and its equipment have cost {} to build.", line.built_for);
-    for note in &line.notes {
-        body += &format!("\n{note}");
-    }
-    Card { title: "The company's books".into(), body, actions: Vec::new(), wide: true }
+    Card { title: "The company".into(), body, actions }
 }
 
 /// Sums the borrowing page offers to borrow, in dollars.
@@ -1011,11 +980,11 @@ fn credit_card(sim: &Sim) -> Card {
         borrow.push(("Borrow all it will lend".into(), Act::Borrow(None)));
     }
     borrow.append(&mut actions);
-    Card { title: "Borrowing".into(), body, actions: borrow, wide: false }
+    Card { title: "Borrowing".into(), body, actions: borrow }
 }
 
 /// What a town offers, on one line: "$20,320 gift, $20,400 for bonds, 48 lots".
-fn aid_terms(offer: &AidView) -> String {
+pub fn aid_terms(offer: &AidView) -> String {
     let mut parts = Vec::new();
     if offer.gift > Money::ZERO {
         parts.push(format!("{} gift", offer.gift));
@@ -1087,7 +1056,7 @@ fn aid_card(sim: &Sim) -> Card {
     if offers.is_empty() {
         body += "\n\nNo town has made an offer.";
     }
-    Card { title: "Aid on offer".into(), body, actions, wide: false }
+    Card { title: "Aid on offer".into(), body, actions }
 }
 
 fn land_card(sim: &Sim) -> Card {
@@ -1124,7 +1093,7 @@ fn land_card(sim: &Sim) -> Card {
             "\n\nIn towns the line has not reached, {waiting} lots of station ground and trackside are kept for the railway, assessed at {waiting_worth}."
         );
     }
-    Card { title: "The company's land".into(), body, actions, wide: false }
+    Card { title: "The company's land".into(), body, actions }
 }
 
 /// What something has earned the railway and cost it, in a few lines.

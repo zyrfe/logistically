@@ -70,6 +70,7 @@ impl Plugin for CoverViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CoverView>()
             .add_systems(Startup, ask)
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (note_changes, look_over, draw).chain().after(crate::sim::tick));
     }
 }
@@ -199,6 +200,13 @@ fn look_over(sim: Res<Sim>, clear: Res<Clear>, mut view: ResMut<CoverView>) {
         if now != drawn.signature && !view.stale.contains(&square) {
             view.stale.push(square);
         }
+    }
+}
+
+/// The world has been replaced: its trees and rocks go.
+fn forget(mut commands: Commands, mut view: ResMut<CoverView>) {
+    for entity in std::mem::take(&mut *view).squares.into_values().flat_map(|drawn| drawn.entities) {
+        commands.entity(entity).despawn();
     }
 }
 

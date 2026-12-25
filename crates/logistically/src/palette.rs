@@ -11,6 +11,32 @@ pub const BUTTON: Color = Color::srgb(0.24, 0.27, 0.30);
 pub const LABEL: Color = Color::srgba(0.07, 0.08, 0.09, 0.78);
 pub const BUTTON_LIT: Color = Color::srgb(0.36, 0.42, 0.47);
 
+/// Behind text that must be read whatever the world behind it looks like: reports, bars.
+pub const SOLID: Color = Color::srgb(0.07, 0.08, 0.09);
+/// The bars along the top, a shade off the panels below them.
+pub const BAR: Color = Color::srgb(0.11, 0.12, 0.14);
+/// Every other line of a table, a line that is picked, and a rule between parts.
+pub const STRIPE: Color = Color::srgba(1.0, 1.0, 1.0, 0.012);
+pub const PICKED: Color = Color::srgba(0.20, 0.55, 0.93, 0.28);
+pub const RULE: Color = Color::srgb(0.30, 0.31, 0.32);
+/// A button that can do nothing just now, and the words on it.
+pub const BUTTON_OFF: Color = Color::srgb(0.15, 0.16, 0.17);
+pub const FAINT: Color = Color::srgb(0.48, 0.48, 0.46);
+
+// Sizes of type, in points, and nothing between them.
+pub const TITLE: f32 = 18.0;
+pub const HEAD: f32 = 15.0;
+pub const BODY: f32 = 14.0;
+pub const SMALL: f32 = 13.0;
+pub const TINY: f32 = 12.0;
+/// How wide a letter is as a share of its height: every letter of the typeface is.
+pub const LETTER: f32 = 0.6;
+
+// Lines and bars on charts, in the order they are given out. Checked on [`CHART`] to be
+// told apart by the colour-blind.
+pub const CHART: [f32; 3] = [0.098, 0.098, 0.098];
+pub const SERIES: [[f32; 3]; 3] = [[0.200, 0.549, 0.929], [0.906, 0.400, 0.141], [0.0, 0.659, 0.533]];
+
 // The ground, as `ground.rs` hands it to the shader. Grass runs from lush to dry.
 pub const LUSH_GRASS: [f32; 3] = [0.21, 0.29, 0.12];
 pub const GRASS: [f32; 3] = [0.30, 0.37, 0.17];

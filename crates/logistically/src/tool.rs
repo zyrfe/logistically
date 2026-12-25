@@ -179,6 +179,10 @@ impl Plugin for ToolPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tool>()
             .init_resource::<Cursor>()
+            .add_systems(crate::sim::Replaced, |mut tool: ResMut<Tool>, mut cursor: ResMut<Cursor>| {
+                *tool = Tool::default();
+                *cursor = Cursor::default();
+            })
             .add_systems(Update, (find_ground, use_tool, draw).chain().after(crate::sim::tick));
     }
 }

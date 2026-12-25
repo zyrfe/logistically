@@ -117,7 +117,9 @@ pub struct TimetablePlugin;
 
 impl Plugin for TimetablePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Form>().add_systems(Update, put_away);
+        app.init_resource::<Form>()
+            .add_systems(crate::sim::Replaced, |mut form: ResMut<Form>| *form = Form::default())
+            .add_systems(Update, put_away);
     }
 }
 

@@ -89,12 +89,26 @@ pub struct PlacesPlugin;
 impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Places>()
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (keys, sync, point, outline).chain().after(crate::sim::tick));
     }
 }
 
-fn keys(keys: Res<ButtonInput<KeyCode>>, mut places: ResMut<Places>) {
-    if keys.just_pressed(KeyCode::KeyL) {
+/// The world has been replaced: its towns, works and captions go.
+fn forget(mut commands: Commands, mut places: ResMut<Places>) {
+    let old = std::mem::take(&mut *places);
+    let sites = old.sites.into_values().flat_map(|standing| {
+        let caption = standing.caption;
+        standing.drawn.into_iter().chain([caption])
+    });
+    for entity in sites.chain(old.buildings.into_values().map(|(entity, _)| entity)) {
+        commands.entity(entity).despawn();
+    }
+}
+
+fn keys(keys: Res<ButtonInput<KeyCode>>, mut acts: MessageReader<crate::ui::Act>, mut places: ResMut<Places>) {
+    let asked = acts.read().filter(|act| **act == crate::ui::Act::Plots).count() % 2 == 1;
+    if keys.just_pressed(KeyCode::KeyL) || asked {
         places.show_plots = !places.show_plots;
     }
 }

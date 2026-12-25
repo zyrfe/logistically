@@ -17,6 +17,7 @@ use crate::physics::{self, Consist};
 use crate::railway::{Destination, RailError, Railway};
 use crate::route::{Router, Start, Step};
 use logistically_core::{Span, TrainId};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Somewhere a planned train is to stop, and how long it stands there.
@@ -27,7 +28,7 @@ pub struct Call {
 }
 
 /// A train's time on one edge, in seconds after it sets out.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct EdgePass {
     pub edge: EdgeId,
     /// Which way it ran on to it.

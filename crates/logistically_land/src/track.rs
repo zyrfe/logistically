@@ -6,34 +6,38 @@
 //! is a switch: trains pass through a node from one side to the other.
 use crate::{
     alignment::Segment,
+    choices::{Country, Site},
     clearing::Clearing,
     earthworks::{Profile, Survey, Volumes},
+    linework::{self, LineWork},
     structure::{Structure, StructureKind},
     tally::Tally,
 };
 use glam::DVec2;
+use logistically_core::GameTime;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct NodeId(pub u32);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct EdgeId(pub u32);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Side {
     Forward,
     Back,
 }
 
 /// One end of an edge: `A` is where its segment starts.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum End {
     A,
     B,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node {
     pub position: DVec2,
     pub height: f32,
@@ -81,7 +85,7 @@ impl Side {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum EdgeState {
     /// Surveyed and ordered; no ground broken.
     Planned,
@@ -91,7 +95,7 @@ pub enum EdgeState {
     Open,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Edge {
     pub segment: Segment,
     pub a: NodeId,
@@ -111,6 +115,15 @@ pub struct Edge {
     /// What building it has taken so far. After a split the first part keeps the count
     /// of what was done before.
     pub tally: Tally,
+    /// Culverts, walls, drains, sheds and the rest along it, in no particular order.
+    pub works: Vec<LineWork>,
+    /// Where there is more than one way to carry it, and which was chosen. Only on the
+    /// pieces of projects worked by gangs: see [`crate::choices`].
+    pub sites: Vec<Site>,
+    /// The streams it crosses and the wet ground, if anyone has said.
+    pub country: Option<Country>,
+    /// When it opened. None for track that was there from the start.
+    pub opened: Option<GameTime>,
 }
 
 impl Edge {
@@ -188,7 +201,7 @@ pub fn split_state(state: EdgeState, at: f64, length: f64) -> (EdgeState, EdgeSt
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TrackGraph {
     nodes: Vec<Option<Node>>,
     edges: Vec<Option<Edge>>,
@@ -257,6 +270,10 @@ impl TrackGraph {
             profile: Profile::default(),
             clearing: Clearing::default(),
             tally: Tally::default(),
+            works: Vec::new(),
+            sites: Vec::new(),
+            country: None,
+            opened: None,
         }));
         let start = self.nodes[from.0 as usize].as_mut()?;
         match side {
@@ -296,6 +313,10 @@ impl TrackGraph {
             profile: Profile::default(),
             clearing: Clearing::default(),
             tally: Tally::default(),
+            works: Vec::new(),
+            sites: Vec::new(),
+            country: None,
+            opened: None,
         }));
         for (node, side) in [(from, from_side), (to, to_side)] {
             let node = self.nodes[node.0 as usize].as_mut()?;
@@ -373,8 +394,15 @@ impl TrackGraph {
             profile: edge.profile.slice(at, length),
             clearing: edge.clearing.slice(at, length),
             tally: Tally::default(),
+            works: linework::sliced(&edge.works, at, length),
+            sites: edge.sites.iter().filter_map(|site| site.clipped(at, length)).collect(),
+            country: edge.country.as_ref().map(|country| country.sliced(at, length)),
+            opened: edge.opened,
         }));
         let first = self.edge_mut(id)?;
+        first.works = linework::sliced(&edge.works, 0.0, at);
+        first.sites = edge.sites.iter().filter_map(|site| site.clipped(0.0, at)).collect();
+        first.country = edge.country.as_ref().map(|country| country.sliced(0.0, at));
         first.segment = segment.slice(0.0, at);
         first.b = node;
         first.state = first_state;

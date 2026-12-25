@@ -7,8 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-glam.workspace = true
-serde.workspace = true
+glam = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["rc"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 ron.workspace = true
 logistically_core.workspace = true
 logistically_land.workspace = true

@@ -7,6 +7,7 @@
 use crate::rules::ProspectKind;
 use crate::{PLAYER, Simulation, TerminalId};
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 use logistically_core::{Ground, Money, SiteId, TownId};
 use logistically_economy::{BusinessSpec, Need};
@@ -15,7 +16,7 @@ use logistically_land::Patch;
 use logistically_towns::{Origin, P2, PlatPlan, PlotId, Tenure, TownSite};
 
 /// What stands at a site.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum SiteKind {
     /// A town's market, where it buys and sells, at its station square.
     Market(TownId),
@@ -27,7 +28,7 @@ pub enum SiteKind {
 }
 
 /// A place on the map that something happens at.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Site {
     pub name: String,
     pub at: DVec2,
@@ -349,9 +350,7 @@ impl Simulation {
         }
 
         let capital = tier.cost.money;
-        let workers = f64::from(tier.workers);
-        let wage = self.rules.wage_unskilled * (1.0 - self.rules.skilled_share) + self.rules.wage_skilled * self.rules.skilled_share;
-        let fixed = Money::dollars(workers * wage) + capital.scaled(self.rules.upkeep_share);
+        let fixed = self.rules.works_month_costs(tier.workers, capital);
         let working_capital = fixed.scaled(self.rules.working_capital_months);
         let capital = capital + working_capital;
         let party = self.new_party();

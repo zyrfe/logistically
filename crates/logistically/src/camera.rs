@@ -12,7 +12,8 @@ use bevy::math::DVec2;
 use logistically_land::{EdgeState, End, WORLD_HALF};
 
 const NEAREST: f32 = 12.0;
-const FARTHEST: f32 = 60_000.0;
+/// Far enough to have the whole map in view.
+const FARTHEST: f32 = 1_600_000.0;
 /// Shadows are not drawn farther from the camera than this, in metres.
 const SHADOWS_TO: f32 = 5_000.0;
 
@@ -104,7 +105,7 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images:
     if launch.hidden() {
         // Nothing is drawn to a window that is not shown, so the game is drawn to a
         // picture of the window's size instead, and the screenshot is taken of that.
-        let (width, height) = crate::WINDOW;
+        let (width, height) = launch.size;
         let picture = images.add(Image::new_target_texture(
             width,
             height,

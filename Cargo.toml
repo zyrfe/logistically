@@ -9,6 +9,7 @@ members = [
     "crates/logistically_economy",
     "crates/logistically_towns",
     "crates/logistically_climate",
+    "crates/logistically_region",
     "crates/logistically_sim",
     "crates/logistically_assets",
     "crates/logistically",
@@ -36,6 +37,7 @@ logistically_handling = { path = "crates/logistically_handling" }
 logistically_economy = { path = "crates/logistically_economy" }
 logistically_towns = { path = "crates/logistically_towns" }
 logistically_climate = { path = "crates/logistically_climate" }
+logistically_region = { path = "crates/logistically_region" }
 logistically_sim = { path = "crates/logistically_sim" }
 logistically_assets = { path = "crates/logistically_assets" }
 

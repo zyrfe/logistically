@@ -21,6 +21,7 @@ use crate::{
 };
 use glam::DVec2;
 use logistically_core::SEA_LEVEL;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     f32::consts::TAU,
@@ -39,7 +40,7 @@ const SLOTS: u16 = TREE_SLOTS + (ROCKS_ACROSS * ROCKS_ACROSS) as u16;
 const WIDEST: f64 = 6.0;
 
 /// The kinds of tree.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Species {
     Conifer,
     TallConifer,
@@ -89,7 +90,7 @@ impl Species {
 }
 
 /// The forms of rock.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Form {
     /// About 2 m across.
     Boulder,
@@ -127,14 +128,14 @@ impl Form {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Tree(Species),
     Rock(Form),
 }
 
 /// How far along a tree is.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum TreeStage {
     #[default]
     Standing,
@@ -147,7 +148,7 @@ pub enum TreeStage {
 }
 
 /// How far along a rock is.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize)]
 pub enum RockStage {
     #[default]
     Whole,
@@ -160,7 +161,7 @@ pub enum RockStage {
 }
 
 /// How far along a thing is, whichever kind it is.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Stage {
     Tree(TreeStage),
     Rock(RockStage),
@@ -220,7 +221,7 @@ impl Stage {
 
 /// A thing's name: the square it stands in and its place on that square's grid. The same
 /// thing has the same id every time it is worked out.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct ThingId {
     pub square: Square,
     pub slot: u16,
@@ -233,7 +234,7 @@ impl ThingId {
 }
 
 /// Trees by rough size: the thickness of the trunk at breast height.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub enum SizeClass {
     /// Under 15 cm: slashed down with an axe or a bush hook.
     Sapling,
@@ -249,7 +250,7 @@ impl SizeClass {
 }
 
 /// One tree or rock on the land.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Thing {
     pub id: ThingId,
     pub kind: Kind,
@@ -312,7 +313,7 @@ impl Thing {
 }
 
 /// An oriented rectangle of ground: a town plot, a works' yard.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Patch {
     pub middle: DVec2,
     /// The heading of its long axis, or whichever axis `half.x` is measured along.
@@ -465,11 +466,14 @@ pub struct Equipment {
     pub earth: f64,
     /// Laying track and turnouts.
     pub track: f64,
+    /// Putting up trestles, bridges, masonry and sheds.
+    pub building: f64,
 }
 
 impl Equipment {
     /// Hand tools: every kind of work at its ordinary pace.
-    pub const BASIC: Equipment = Equipment { felling: 1.0, drilling: 1.0, mucking: 1.0, earth: 1.0, track: 1.0 };
+    pub const BASIC: Equipment =
+        Equipment { felling: 1.0, drilling: 1.0, mucking: 1.0, earth: 1.0, track: 1.0, building: 1.0 };
 }
 
 impl Default for Equipment {
@@ -541,7 +545,7 @@ pub struct CoverRules {
 }
 
 /// An amount of rock: how many separate rocks, and their solid cubic metres.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct RockWork {
     pub count: u32,
     pub volume: f64,
@@ -556,7 +560,7 @@ impl RockWork {
 
 /// Clearing to be done, or that has been done, one figure for each stage of it. A tree
 /// taken from standing to gone counts once under each of `fell`, `haul` and `grub`.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Work {
     /// Trees felled, by [`SizeClass`].
     pub fell: [u32; 4],
@@ -737,7 +741,8 @@ impl Draw {
 }
 
 /// The trees and rocks of one land, and what has been done to them.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "SavedCover", into = "SavedCover")]
 pub struct Cover {
     seed: u32,
     rules: CoverRules,
@@ -750,6 +755,32 @@ pub struct Cover {
     reserved: SquareMap<Vec<Patch>>,
     /// Squares changed since [`Cover::take_changes`] was last called.
     changes: BTreeSet<Square>,
+}
+
+/// What of a [`Cover`] is in a saved game: only what has been done to it. What grew comes
+/// from the seed again, and whoever draws it has it all to draw afresh, so changes not yet
+/// taken are left out.
+#[derive(Serialize, Deserialize)]
+struct SavedCover {
+    seed: u32,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
+    touched: SquareMap<BTreeMap<u16, u8>>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
+    reserved: SquareMap<Vec<Patch>>,
+}
+
+impl From<SavedCover> for Cover {
+    fn from(saved: SavedCover) -> Self {
+        let SavedCover { seed, touched, reserved } = saved;
+        Self { touched, reserved, ..Self::new(seed) }
+    }
+}
+
+impl From<Cover> for SavedCover {
+    fn from(cover: Cover) -> Self {
+        let Cover { seed, touched, reserved, .. } = cover;
+        Self { seed, touched, reserved }
+    }
 }
 
 impl Cover {

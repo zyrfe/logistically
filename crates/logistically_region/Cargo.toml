@@ -1,0 +1,15 @@
+[package]
+name = "logistically_region"
+description = "The country at large: rivers and lakes, where water can be had, where a town could live, and the roads between towns."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+logistically_core.workspace = true
+glam.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

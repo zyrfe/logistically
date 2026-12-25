@@ -3,8 +3,8 @@
 //! winters before the game were like, as an [`Outlook`] does.
 use crate::Climate;
 use crate::outlook::Outlook;
-use crate::season::warmth_of_hour;
-use logistically_core::{Conditions, GameTime, Sky};
+use crate::season::{Season, warmth_of_hour};
+use logistically_core::{Conditions, GameTime, Normals, Sky};
 
 /// A sky with the usual weather for each place and day of the year; see
 /// [`Climate::usual`]. It never rains or snows under it, though the snow that usually
@@ -38,7 +38,9 @@ impl Sky for Usual<'_> {
                 )
             });
         let warm = &rules.temperature;
-        let swing = warm.daily_swing * (1.0 - warm.overcast_damping * cloud);
+        let season = Season::at(rules, calendar, time);
+        let clear = climate.local(x, z).daily_swing(rules, season);
+        let swing = clear * (1.0 - warm.overcast_damping * cloud);
         let (sunrise, sunset) = climate.sun(time, z);
         Conditions {
             temperature: temperature + swing * warmth_of_hour(rules, hour),
@@ -49,6 +51,10 @@ impl Sky for Usual<'_> {
             sunrise,
             sunset,
         }
+    }
+
+    fn normals(&self, x: f64, z: f64, elevation: f64) -> Normals {
+        self.climate.normals(x, z, elevation)
     }
 }
 

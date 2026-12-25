@@ -106,7 +106,7 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// Why a recipe, or the whole works, is not running.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Stall {
     /// Staffed below [`tuning::MIN_STAFFING_TO_RUN`].
     Understaffed,
@@ -129,6 +129,35 @@ pub enum Stall {
     RegrowthLimited { recipe: RecipeId },
 }
 
+/// What held a works back, for counting the time it lost.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum Cause {
+    /// Too few hands, or too few to run at all.
+    Hands,
+    /// Nothing left of this to work with.
+    Input(CommodityId),
+    /// No room left to put this.
+    StoreFull(CommodityId),
+    /// Its owners kept it to less than its plant could do, because its customers would
+    /// take no more ([`Works::set_orders`]).
+    Orders,
+    /// The deposit is worked out, or yields only what grows back.
+    Deposit,
+    /// Some of its plant has been given nothing to make.
+    NoRecipe,
+}
+
+/// Adds time to a cause in a list of them.
+pub fn add_lost(list: &mut Vec<(Cause, f64)>, cause: Cause, days: f64) {
+    if days <= 0.0 {
+        return;
+    }
+    match list.iter_mut().find(|(c, _)| *c == cause) {
+        Some((_, d)) => *d += days,
+        None => list.push((cause, days)),
+    }
+}
+
 /// What happened during one call to [`Works::advance`].
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Report {
@@ -136,6 +165,11 @@ pub struct Report {
     pub days: f64,
     /// Days during which at least one recipe was running.
     pub working_days: f64,
+    /// Days of the whole plant's work done: a works running at half for two days ran one.
+    /// This and everything in `lost` add up to `days`.
+    pub ran: f64,
+    /// Days of the whole plant's work lost, by what held it back.
+    pub lost: Vec<(Cause, f64)>,
     /// Runs completed per recipe (fractional).
     pub runs: Vec<(RecipeId, f64)>,
     pub consumed: Vec<(CommodityId, f64)>,
@@ -200,6 +234,10 @@ pub struct Works {
     deposit: Option<Deposit>,
     clock: GameTime,
     workers: u32,
+    /// How much plant it has, against one works of its tier as first built.
+    size: f64,
+    /// The share of its plant its owners will run, going by what customers take.
+    orders: f64,
 }
 
 impl Works {
@@ -235,6 +273,8 @@ impl Works {
             deposit,
             clock: now,
             workers,
+            size: 1.0,
+            orders: 1.0,
         };
         works.retool(data, stocks);
         if let Some(first) = works.mix.first_mut() {
@@ -313,7 +353,7 @@ impl Works {
                 Some((_, draws)) => (draws, grade),
                 None => (0.0, 1.0),
             };
-            let full_rate = tier.capacity / recipe.work * rate_grade;
+            let full_rate = tier.capacity * self.size / recipe.work * rate_grade;
             plans.push((rid, full_rate, inputs, recipe.outputs.clone(), draws));
         }
 
@@ -391,6 +431,39 @@ impl Works {
 
     pub fn site(&self) -> SiteId {
         self.site
+    }
+
+    /// How much plant it has, against one works of its tier as first built.
+    pub fn size(&self) -> f64 {
+        self.size
+    }
+
+    /// Adds plant of the same kind, or takes some out of use: rates, hands and the room
+    /// for goods follow. Room already built is kept. Production is not advanced: call
+    /// [`Works::advance`] up to the present first.
+    pub fn resize(&mut self, data: &IndustryData, size: f64, stocks: &mut Stocks) -> Result<(), WorksError> {
+        if !(size.is_finite() && size > 0.0) {
+            return Err(WorksError::BadShares);
+        }
+        self.size = size;
+        self.workers = Self::workers_for(data, self.kind, self.tier, size);
+        self.retool(data, stocks);
+        Ok(())
+    }
+
+    /// The hands wanted by a works of this kind, tier and size.
+    pub fn workers_for(data: &IndustryData, kind: WorksKindId, tier: usize, size: f64) -> u32 {
+        (f64::from(data.works[kind.index()].tiers[tier].workers) * size).round() as u32
+    }
+
+    /// The share of its plant its owners run from now on, 0 to 1: they do not make what
+    /// nobody will take.
+    pub fn set_orders(&mut self, share: f64) {
+        self.orders = if share.is_finite() { share.clamp(0.0, 1.0) } else { 1.0 };
+    }
+
+    pub fn orders(&self) -> f64 {
+        self.orders
     }
 
     /// Workers needed for full output at the current tier.
@@ -504,8 +577,8 @@ impl Works {
     }
 
     /// Moves to the next tier in `year`, adding stocks for any new commodities, and
-    /// returns what the upgrade costs for the caller to charge. Production is not
-    /// advanced: call [`Works::advance`] up to the present first.
+    /// returns what the upgrade costs for the caller to charge. It starts again at the
+    /// new tier's ordinary size. Production is not advanced: call [`Works::advance`] up to the present first.
     pub fn upgrade(
         &mut self,
         data: &IndustryData,
@@ -529,6 +602,7 @@ impl Works {
             .upgrade_cost(next)
             .ok_or(WorksError::NoSuchTier(next))?;
         self.tier = next;
+        self.size = 1.0;
         self.workers = tier.workers;
         self.retool(data, stocks);
         Ok(cost)
@@ -580,10 +654,12 @@ impl Works {
             .flows
             .iter()
             .zip(&self.mix)
-            .map(|(f, share)| f.full_rate * share * staff)
+            .map(|(f, share)| f.full_rate * share * staff * self.orders)
             .collect();
         let mut runs = vec![0.0; self.flows.len()];
         let mut working_days = 0.0;
+        let mut ran = 0.0;
+        let mut lost: Vec<(Cause, f64)> = Vec::new();
         let mut remaining = days;
 
         // Each event either stops a recipe for the rest of the call, throttles the
@@ -602,6 +678,7 @@ impl Works {
                     step = step.min(t);
                 }
             }
+            ran += self.count_lost(&rate, staff, &state, step, &mut lost);
             for (node, &n) in net.iter().enumerate() {
                 let hits =
                     time_to_bound(state.qty[node], state.cap[node], n).is_some_and(|t| t <= step);
@@ -633,6 +710,8 @@ impl Works {
         let mut report = Report {
             days,
             working_days,
+            ran,
+            lost,
             ..Report::default()
         };
         for (flow, &n) in self.flows.iter().zip(&runs) {
@@ -652,6 +731,46 @@ impl Works {
         report.idle = rate.iter().all(|r| *r <= 0.0);
         report.stalls = self.stalls(staffing, &state, throttled);
         Ok(report)
+    }
+
+    /// Counts a stretch of `step` days at these run rates: returns the days of the whole
+    /// plant's work done, and adds what was lost to its causes. For each recipe the first
+    /// thing that would have stopped it has the blame.
+    fn count_lost(&self, rate: &[f64], staff: f64, state: &State, step: f64, lost: &mut Vec<(Cause, f64)>) -> f64 {
+        let mut ran = 0.0;
+        let mut given = 0.0;
+        for ((flow, &share), &r) in self.flows.iter().zip(&self.mix).zip(rate) {
+            if share <= 0.0 || flow.full_rate <= 0.0 {
+                continue;
+            }
+            given += share;
+            let whole = share * step;
+            let done = r / flow.full_rate * step;
+            ran += done;
+            if staff <= 0.0 {
+                add_lost(lost, Cause::Hands, whole);
+                continue;
+            }
+            let blocked = self.blocked(flow, state).map(|stall| match stall {
+                Stall::Starved { commodity, .. } => Cause::Input(commodity),
+                Stall::OutputFull { commodity, .. } => Cause::StoreFull(commodity),
+                _ => Cause::Deposit,
+            });
+            if let Some(cause) = blocked {
+                add_lost(lost, cause, whole);
+                continue;
+            }
+            let manned = whole * staff;
+            let ordered = manned * self.orders;
+            add_lost(lost, Cause::Hands, whole - manned);
+            add_lost(lost, Cause::Orders, manned - ordered);
+            // What rounding leaves over is not a loss.
+            if ordered - done > 1e-9 * whole {
+                add_lost(lost, Cause::Deposit, ordered - done);
+            }
+        }
+        add_lost(lost, Cause::NoRecipe, (1.0 - given).max(0.0) * step);
+        ran
     }
 
     fn state(&self, stocks: &Stocks) -> State {

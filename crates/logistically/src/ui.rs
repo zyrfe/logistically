@@ -32,8 +32,6 @@ pub enum Pick {
 pub enum Page {
     #[default]
     Main,
-    /// Money in and out, month by month and year by year.
-    Books,
     /// What it owes and what the bank would lend.
     Credit,
     /// What towns offer for the line to reach them.
@@ -100,7 +98,39 @@ pub enum Act {
     Diagram(crate::diagram::Ask),
     /// Something about a construction project or a gang.
     Project(crate::projects::Ask),
+    /// Run the clock at a speed; asking to pause a paused clock sets it going again.
+    Speed(crate::sim::Speed),
+    /// Open a report, the map or the line diagram, or close it if it is the one open.
+    Open(crate::shell::Filling),
+    /// Something on the report that is open.
+    Report(crate::reports::Ask),
+    /// Something on the map.
+    Map(crate::map::Ask),
+    /// Select something and take the camera to it.
+    GoTo(Pick),
+    /// Take the camera to a point, in metres east and south.
+    Look(f32, f32),
+    /// Show the town lots on the ground, or stop.
+    Plots,
+    /// Make everything on the screen larger or smaller by a step; 0 for the usual size.
+    Resize(i8),
+    /// Something on the title screen or the game's own menu.
+    Launcher(crate::launcher::Ask),
 }
+
+/// Said beside a button or a figure while the pointer rests on it.
+#[derive(Component, Clone, PartialEq, Debug)]
+pub struct Tip(pub String);
+
+/// A button that can do nothing just now, and why. It is drawn grey, and pressing it
+/// says why.
+#[derive(Component, Clone, PartialEq, Debug)]
+pub struct Off(pub String);
+
+/// The colour a pressable thing goes back to when the pointer leaves it, if not a
+/// button's own.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct Rest(pub Color);
 
 /// A row of buttons that changes with what it is for. Put it on a `Node` and give it
 /// what it should offer with [`offer`].
@@ -141,10 +171,15 @@ pub struct Pin {
     pub far: f32,
 }
 
-/// Text as the game's typeface can show it: it has no raised figures or long dashes,
-/// which the simulation's own words use freely.
+/// True while the world is only a backdrop to the title screen: no caption is shown.
+#[derive(Resource, Default)]
+pub struct Veiled(pub bool);
+
+/// Text as the game's typeface can show it: it has no raised figures, long dashes or
+/// degree sign, which the simulation's own words use freely.
 pub fn plain(text: &str) -> String {
-    text.chars()
+    text.replace(" \u{b0}C", " C")
+        .chars()
         .map(|c| match c {
             '\u{b2}' => '2',
             '\u{b3}' => '3',
@@ -158,7 +193,7 @@ pub fn plain(text: &str) -> String {
 
 /// The look of a panel: put it on a `Node`.
 pub fn panel() -> impl Bundle {
-    BackgroundColor(palette::SHADE)
+    BackgroundColor(palette::SOLID)
 }
 
 /// The padding and corners panels share.
@@ -183,7 +218,7 @@ pub fn button(label: &str, act: Act) -> impl Bundle {
         Press(act),
         children![(
             Text::new(label),
-            TextFont::from_font_size(14.0),
+            TextFont::from_font_size(palette::BODY),
             TextColor(palette::PAPER),
             Pickable::IGNORE,
         )],
@@ -217,7 +252,7 @@ pub fn pinned(text: &str, at: Vec3, far: f32, act: Act) -> impl Bundle {
             Press(act),
             children![(
                 Text::new(text),
-                TextFont::from_font_size(13.0),
+                TextFont::from_font_size(palette::SMALL),
                 TextColor(palette::PAPER),
                 TextLayout::no_wrap(),
                 Pickable::IGNORE,
@@ -232,6 +267,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Act>()
             .init_resource::<PointerOnUi>()
+            .init_resource::<Veiled>()
             .add_observer(press)
             .add_systems(PreUpdate, pointer_on_ui.after(bevy::picking::PickingSystems::Hover))
             .add_systems(Update, tint)
@@ -239,13 +275,24 @@ impl Plugin for UiPlugin {
     }
 }
 
-fn press(mut click: On<PointerClick>, buttons: Query<&Press>, mut acts: MessageWriter<Act>) {
+fn press(
+    mut click: On<PointerClick>,
+    time: Res<Time>,
+    buttons: Query<(&Press, Option<&Off>)>,
+    mut tool: ResMut<crate::tool::Tool>,
+    mut acts: MessageWriter<Act>,
+) {
     if click.button != PointerButton::Primary {
         return;
     }
-    if let Ok(Press(act)) = buttons.get(click.entity) {
+    if let Ok((Press(act), off)) = buttons.get(click.entity) {
         click.propagate(false);
-        acts.write(*act);
+        match off {
+            Some(Off(why)) => tool.say(why.clone(), time.elapsed_secs()),
+            None => {
+                acts.write(*act);
+            }
+        }
     }
 }
 
@@ -256,30 +303,39 @@ fn pointer_on_ui(hover: Res<HoverMap>, nodes: Query<(), With<Node>>, mut on_ui: 
     }
 }
 
-fn tint(mut buttons: Query<(&Hovered, &mut BackgroundColor, Has<Caption>), (With<Press>, Changed<Hovered>)>) {
-    for (hovered, mut colour, caption) in &mut buttons {
-        colour.0 = match (hovered.get(), caption) {
-            (true, _) => palette::BUTTON_LIT,
-            (false, true) => palette::LABEL,
-            (false, false) => palette::BUTTON,
+fn tint(
+    mut buttons: Query<
+        (&Hovered, &mut BackgroundColor, Has<Caption>, Option<&Rest>, Has<Off>),
+        (With<Press>, Or<(Changed<Hovered>, Changed<Rest>)>),
+    >,
+) {
+    for (hovered, mut colour, caption, rest, off) in &mut buttons {
+        colour.0 = match (hovered.get() && !off, caption, rest) {
+            (true, ..) => palette::BUTTON_LIT,
+            (false, _, Some(Rest(colour))) => *colour,
+            (false, true, None) => palette::LABEL,
+            (false, false, None) => palette::BUTTON,
         };
     }
 }
 
 fn place_pins(
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
+    veiled: Res<Veiled>,
+    scale: Res<UiScale>,
     mut pins: Query<(&Pin, &mut Node, &mut Visibility)>,
 ) {
     let (camera, eye) = *camera;
     for (pin, mut node, mut visibility) in &mut pins {
-        let near = eye.translation().distance(pin.at) <= pin.far;
+        let near = !veiled.0 && eye.translation().distance(pin.at) <= pin.far;
         let place = camera.world_to_viewport(eye, pin.at).ok().filter(|_| near);
         let show = if place.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if *visibility != show {
             *visibility = show;
         }
         if let Some(place) = place {
-            let (left, top) = (px(place.x.round()), px(place.y.round()));
+            // Lengths of the interface are multiplied by its scale; places on the screen are not.
+            let (left, top) = (px((place.x / scale.0).round()), px((place.y / scale.0).round()));
             if node.left != left || node.top != top {
                 node.left = left;
                 node.top = top;

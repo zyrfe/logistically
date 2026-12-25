@@ -6,21 +6,55 @@
 //! thresholds and limits are in [`Rules`]. The earthworks leave the ground alone under a
 //! trestle and above a tunnel: an embankment ends in a slope that runs out under the
 //! first bents, and a cutting ends in a face where the portal stands.
-use crate::{alignment::Segment, rules::Rules, terrain::Terrain};
+//!
+//! In a project worked by gangs the survey's choice is only the first word: the line may be
+//! carried on masonry, iron or, later, steel and concrete instead ([`Design`]), or on a bank
+//! after all. See [`crate::choices`].
+use serde::{Deserialize, Serialize};
+use crate::{alignment::Segment, gangs::ManHours, geology::Geology, practice::Bill, rules::{Labour, Rules}, terrain::Terrain};
 use glam::DVec2;
-use logistically_core::SEA_LEVEL;
+use logistically_core::{GameTime, SEA_LEVEL};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum StructureKind {
-    /// A timber trestle: a deck on bents standing on the ground, or on the bed of the
-    /// water it crosses.
+    /// A bridge of any kind: a deck standing on the ground, or on the bed of the water it
+    /// crosses. A timber trestle unless its [`Design`] says otherwise.
     Trestle,
     /// A bore through the ground, with a portal where it meets a cutting.
     Tunnel,
 }
 
+/// What a bridge is made of. Means nothing for a tunnel.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
+pub enum Design {
+    /// A trestle on framed bents.
+    #[default]
+    Timber,
+    /// A viaduct of stone arches.
+    Masonry,
+    /// Trusses or girders on iron piers, on masonry footings.
+    Iron,
+    Steel,
+    /// Arches or beams of reinforced concrete.
+    Concrete,
+}
+
+impl Design {
+    pub const ALL: [Design; 5] = [Design::Timber, Design::Masonry, Design::Iron, Design::Steel, Design::Concrete];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Design::Timber => "Timber trestle",
+            Design::Masonry => "Masonry viaduct",
+            Design::Iron => "Iron bridge",
+            Design::Steel => "Steel bridge",
+            Design::Concrete => "Concrete viaduct",
+        }
+    }
+}
+
 /// One bridge or tunnel on an edge.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Structure {
     pub kind: StructureKind,
     /// Where it starts and ends, in metres from the A end of the segment it is on.
@@ -34,9 +68,43 @@ pub struct Structure {
     pub mean_height: f32,
     /// Whether any of it crosses water.
     pub water: bool,
+    pub design: Design,
+    /// Working shafts sunk to a tunnel, evenly spaced. Each gives two more faces to drive
+    /// from.
+    pub shafts: u8,
+    /// Whether a tunnel gets portals of masonry at its ends, as one planned for gangs does.
+    pub portals: bool,
+    /// How much of a tunnel lies in earth and not in rock, 0 to 1.
+    pub soft: f32,
+    /// When the line it is on opened, and when it was last renewed.
+    pub built: Option<GameTime>,
+    pub renewed: Option<GameTime>,
 }
 
 impl Structure {
+    pub(crate) fn new(kind: StructureKind, (from, to): (f64, f64), water: bool) -> Self {
+        Self {
+            kind,
+            from,
+            to,
+            height: 0.0,
+            mean_height: 0.0,
+            water,
+            design: Design::Timber,
+            shafts: 0,
+            portals: false,
+            soft: 0.0,
+            built: None,
+            renewed: None,
+        }
+    }
+
+    /// Where its shafts are, in metres along the segment.
+    pub fn shafts_at(&self) -> impl Iterator<Item = f64> + use<> {
+        let (from, length, count) = (self.from, self.to - self.from, self.shafts);
+        (1..=count).map(move |k| from + length * f64::from(k) / f64::from(count + 1))
+    }
+
     pub fn length(&self) -> f64 {
         self.to - self.from
     }
@@ -108,6 +176,30 @@ const STEP: f64 = 2.0;
 /// notes. Runs of the same kind with a short gap between become one; a dry run shorter
 /// than [`Rules::min_structure`] is left to the earthworks if they can manage it.
 pub fn plan(terrain: &Terrain, segment: &Segment, rules: &Rules) -> Vec<Structure> {
+    let usual = Look { bank: rules.trestle_above, cutting: rules.tunnel_below, shortest: rules.min_structure };
+    plan_for(terrain, segment, rules, usual, &[], false)
+}
+
+/// Where to look for a bridge or a tunnel: at banks higher and cuttings deeper than these,
+/// in metres, and at least so long.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pub bank: f32,
+    pub cutting: f32,
+    pub shortest: f64,
+}
+
+/// As [`plan`], looking elsewhere for them, and with water besides the sea's to be bridged
+/// at some stretches. With `ends`, a short run that comes to an end of the segment is kept,
+/// since it may run on beyond.
+pub(crate) fn plan_for(
+    terrain: &Terrain,
+    segment: &Segment,
+    rules: &Rules,
+    look: Look,
+    waters: &[(f64, f64)],
+    ends: bool,
+) -> Vec<Structure> {
     let length = segment.length;
     if length <= 0.0 {
         return Vec::new();
@@ -121,14 +213,15 @@ pub fn plan(terrain: &Terrain, segment: &Segment, rules: &Rules) -> Vec<Structur
             let s = i as f64 * ds;
             let p = segment.point(s);
             let ground = terrain.height_at(p.x, p.y);
-            (ground - segment.height_at(s), ground < SEA_LEVEL)
+            let over = ground - segment.height_at(s);
+            (over, ground < SEA_LEVEL || (over <= 0.0 && waters.iter().any(|w| s >= w.0 && s <= w.1)))
         })
         .collect();
     let kind_at = |i: usize| -> Option<StructureKind> {
         let (over, water) = samples[i];
-        if water || -over > rules.trestle_above {
+        if water || -over > look.bank {
             Some(StructureKind::Trestle)
-        } else if over > rules.tunnel_below {
+        } else if over > look.cutting {
             Some(StructureKind::Tunnel)
         } else {
             None
@@ -152,8 +245,7 @@ pub fn plan(terrain: &Terrain, segment: &Segment, rules: &Rules) -> Vec<Structur
         let last = i - 1;
         let from = if first == 0 { 0.0 } else { (first as f64 - 0.5) * ds };
         let to = if last == count { length } else { (last as f64 + 0.5) * ds };
-        let structure = Structure { kind, from, to, height: 0.0, mean_height: 0.0, water };
-        runs.push((structure, first, last));
+        runs.push((Structure::new(kind, (from, to), water), first, last));
     }
 
     // A crossing of water runs onto dry ground a little way each side, so that its
@@ -201,7 +293,8 @@ pub fn plan(terrain: &Terrain, segment: &Segment, rules: &Rules) -> Vec<Structur
                 StructureKind::Trestle => run.height > rules.max_fill,
                 StructureKind::Tunnel => run.height > rules.max_cut,
             };
-            run.water || run.length() >= rules.min_structure || beyond_earthworks
+            let at_end = ends && (run.from <= 1e-6 || run.to >= length - 1e-6);
+            run.water || run.length() >= look.shortest || beyond_earthworks || at_end
         })
         .collect()
 }
@@ -213,7 +306,7 @@ const GAP_CLEARANCE: f32 = 1.0;
 const GAP_COVER: f32 = 6.0;
 
 /// Fills in a structure's heights from the ground along it.
-fn measure(terrain: &Terrain, segment: &Segment, mut structure: Structure) -> Structure {
+pub(crate) fn measure(terrain: &Terrain, segment: &Segment, mut structure: Structure) -> Structure {
     let steps = (structure.length() / STEP).ceil().max(1.0) as usize;
     let (mut most, mut sum) = (0.0f32, 0.0f64);
     for i in 0..=steps {
@@ -231,6 +324,101 @@ fn measure(terrain: &Terrain, segment: &Segment, mut structure: Structure) -> St
     structure.height = most;
     structure.mean_height = (sum / (steps + 1) as f64) as f32;
     structure
+}
+
+/// How much of a tunnel lies in earth: where bedrock is lower than the crown of the bore.
+pub(crate) fn soft_share(terrain: &Terrain, geology: &Geology, segment: &Segment, structure: &Structure) -> f32 {
+    /// Metres from the formation to the crown.
+    const CROWN: f32 = 6.5;
+    let steps = (structure.length() / 20.0).ceil().max(1.0) as usize;
+    let mut strata = geology.reader(terrain);
+    let soft = (0..=steps).filter(|i| {
+        let s = structure.from + structure.length() * *i as f64 / steps as f64;
+        let p = segment.point(s);
+        strata.surface(p.x, p.y).1 < segment.height_at(s) + CROWN
+    });
+    soft.count() as f32 / (steps + 1) as f32
+}
+
+/// What driving the tunnels in a stretch of an edge takes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Boring {
+    /// Cubic metres of rock taken out.
+    pub spoil: f64,
+    pub dollars: f64,
+    /// Hours for a bare crew.
+    pub hours: f64,
+    /// Man-hours for gangs, with the tools of 1870.
+    pub work: ManHours,
+    pub bill: Bill,
+}
+
+/// What driving the tunnels takes in a stretch of an edge `length` metres long. Gangs line
+/// them where the ground is soft, build portals and sink shafts as well; bare crews keep to
+/// the plain rate a metre.
+pub(crate) fn boring(rules: &Rules, structures: &[Structure], length: f64, (a, b): (f64, f64)) -> Boring {
+    let mut out = Boring::default();
+    for st in structures.iter().filter(|st| st.kind == StructureKind::Tunnel) {
+        let metres = st.overlap(a, b);
+        if metres <= 0.0 {
+            continue;
+        }
+        let rates = rules.structure_rates(st);
+        out.spoil += rates.bore * metres;
+        out.dollars += rates.dollars * metres;
+        out.hours += rates.hours * metres;
+        if let Some(labour) = &rules.labour {
+            out.work.tunnels += labour.tunnel_man_hours * metres;
+            let (extra, spoil) = beyond_the_metre(rules, st, length, (a, b));
+            out.spoil += spoil;
+            out.dollars += extra.dollars;
+            out.work.add(&extra.work);
+            out.bill.add(&extra);
+        }
+    }
+    out
+}
+
+/// What of a tunnel's portals, shafts and lining in soft ground falls in a stretch, and the
+/// rock out of the shafts.
+fn beyond_the_metre(rules: &Rules, st: &Structure, length: f64, (a, b): (f64, f64)) -> (Bill, f64) {
+    let p = &rules.practice;
+    let soft = st.overlap(a, b) * f64::from(st.soft);
+    let mut bill = p.in_stone(&p.ashlar, p.soft_stone * soft);
+    bill.dollars += p.soft_dollars * soft;
+    bill.work.tunnels += p.soft_hours * soft;
+    // An end at a node may carry on into the next edge: no portal is counted there.
+    let ends = u32::from(st.from > 1e-6 && st.from >= a && st.from < b)
+        + u32::from(st.to < length - 1e-6 && st.to > a && st.to <= b);
+    bill.add(&p.in_stone(&p.ashlar, p.portal_stone).scaled(if st.portals { f64::from(ends) } else { 0.0 }));
+    let shafts = st.shafts_at().filter(|s| *s >= a && *s < b).count() as f64;
+    let sunk = shafts * f64::from(st.mean_height);
+    bill.dollars += p.shaft_dollars * sunk;
+    bill.work.tunnels += p.shaft_hours * sunk;
+    (bill, p.shaft_area * sunk)
+}
+
+/// The whole of a structure, supplies paid for: what appraisals price it at.
+pub(crate) fn whole_bill(rules: &Rules, labour: &Labour, st: &Structure, length: f64) -> Bill {
+    match st.kind {
+        StructureKind::Tunnel => {
+            let bored = boring(rules, std::slice::from_ref(st), length, (st.from, st.to));
+            Bill { dollars: bored.dollars, work: bored.work, materials: bored.bill.materials }
+        }
+        StructureKind::Trestle => {
+            let rates = rules.structure_rates(st);
+            let by_train = if !rules.supply_materials {
+                0.0
+            } else if st.design == Design::Timber {
+                rates.timber * rules.timber_price
+            } else {
+                rates.stone * rules.practice.stone_price(st.design) + rates.iron * rules.practice.iron_price(st.design)
+            };
+            let mut bill = Bill { dollars: rates.dollars + by_train, work: labour.structure_work(rules, st), ..Bill::default() };
+            (bill.materials.timber, bill.materials.stone, bill.materials.iron) = (rates.timber, rates.stone, rates.iron);
+            bill.scaled(st.length())
+        }
+    }
 }
 
 /// Whether any structure in `structures` lies within `margin` metres of `s`.

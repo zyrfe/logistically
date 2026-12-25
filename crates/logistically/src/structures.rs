@@ -31,7 +31,18 @@ pub struct StructuresPlugin;
 
 impl Plugin for StructuresPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Built>().add_systems(Update, raise.after(crate::sim::tick));
+        app.init_resource::<Built>()
+            .add_systems(crate::sim::Replaced, forget)
+            .add_systems(Update, raise.after(crate::sim::tick));
+    }
+}
+
+/// The world has been replaced: its bridges and tunnels go.
+fn forget(mut commands: Commands, mut built: ResMut<Built>) {
+    for (_, (_, entities)) in std::mem::take(&mut *built).edges {
+        for entity in entities {
+            commands.entity(entity).despawn();
+        }
     }
 }
 

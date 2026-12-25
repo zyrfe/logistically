@@ -66,12 +66,13 @@ use crate::interlock::Refusal;
 use crate::network::{Dir, DirEdge, EPS, EdgeId, End, Side, SignalKind, TrackPos, UnitId, UnitKind};
 use crate::railway::{Destination, Event, Held, Holder, LegEnd, Railway, TrainStatus};
 use crate::route::{Start, Step};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 use logistically_core::TrainId;
 
 /// What a train needs next, as far as the dispatcher can tell.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Need {
     /// The units of its next leg, from where it stands (or will) to the next place it
     /// could stand.
@@ -85,13 +86,13 @@ pub(crate) enum Need {
 /// A need worked out earlier, and what it was worked out from: while none of that
 /// changes (the track, where a standing train stands, its route and orders), neither
 /// does the need, and the route searches behind it need not be run again.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CachedNeed {
     key: NeedKey,
     need: Need,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct NeedKey {
     revision: u64,
     status: TrainStatus,

@@ -13,6 +13,7 @@
 //! the same track at once, which is also told in words underneath.
 use crate::{
     palette,
+    shell::{Filling, Open, Shell},
     sim::Sim,
     ui::{Act, Buttons, Pick, offer, panel_node, plain},
 };
@@ -36,9 +37,6 @@ const DAY_LINES: i64 = 1;
 const DAY_NAMED: i64 = 2;
 const WEEK_LINES: i64 = 6;
 
-/// Where the panel stands, in points from each side of the window: clear of the
-/// company's state above, the hints below and a selected thing's card on the right.
-const SIDES: UiRect = UiRect { left: px_const(16.0), right: px_const(432.0), top: px_const(270.0), bottom: px_const(92.0) };
 /// Room round the plot for the stations' names, the hours and the word for now.
 const NAMES: f32 = 150.0;
 const HOURS: f32 = 22.0;
@@ -88,10 +86,6 @@ const CONFLICTS_TOLD: usize = 2;
 const BACK: Color = Color::srgb(0.07, 0.08, 0.09);
 const NOW: Color = palette::PAPER;
 const FAINT: Color = Color::srgb(0.70, 0.69, 0.66);
-
-const fn px_const(value: f32) -> Val {
-    Val::Px(value)
-}
 
 // ---- What is shown ---------------------------------------------------------------------
 
@@ -177,6 +171,7 @@ impl Plugin for DiagramPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Shown>()
             .add_systems(Startup, spawn)
+            .add_systems(crate::sim::Replaced, |mut shown: ResMut<Shown>| *shown = Shown::default())
             .add_systems(Update, (asked, draw, now_line).chain().after(crate::sim::tick));
     }
 }
@@ -185,18 +180,17 @@ fn small(text: String, colour: Color) -> impl Bundle {
     (Text::new(text), TextFont::from_font_size(SMALL), TextColor(colour), TextLayout::no_wrap())
 }
 
-fn spawn(mut commands: Commands) {
+fn spawn(mut commands: Commands, shell: Res<Shell>) {
     let whole = || Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() };
     commands.spawn((
         Name::new("Line diagram"),
         Panel,
-        GlobalZIndex(11),
+        ChildOf(shell.left),
         panel_node(Node {
-            position_type: PositionType::Absolute,
-            left: SIDES.left,
-            right: SIDES.right,
-            top: SIDES.top,
-            bottom: SIDES.bottom,
+            width: percent(100),
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            min_height: px(0),
             flex_direction: FlexDirection::Column,
             row_gap: px(6),
             display: Display::None,
@@ -276,18 +270,26 @@ fn asked(
     time: Res<Time>,
     mut tool: ResMut<crate::tool::Tool>,
     mut shown: ResMut<Shown>,
+    mut open: ResMut<Open>,
 ) {
-    let mut asks: Vec<Ask> = acts.read().filter_map(|act| if let Act::Diagram(ask) = act { Some(*ask) } else { None }).collect();
-    if keys.just_pressed(KeyCode::KeyV) {
+    let (mut asks, mut toggled) = (Vec::new(), keys.just_pressed(KeyCode::KeyV));
+    for act in acts.read() {
+        match act {
+            Act::Diagram(ask) => asks.push(*ask),
+            Act::Open(Filling::Diagram) => toggled = true,
+            _ => {}
+        }
+    }
+    if toggled {
         let selected = match selection.pick {
             Some(Pick::Train(train)) => sim.service_view(train).map(|_| train),
             _ => None,
         };
         let any = || sim.services().first().map(|service| service.train);
-        match (shown.train, selected.or_else(any)) {
-            (Some(_), _) => asks.push(Ask::Hide),
-            (None, Some(train)) => asks.push(Ask::Open(train)),
-            (None, None) => {
+        match (open.0, selected.or_else(any)) {
+            (Some(Filling::Diagram), _) => asks.push(Ask::Hide),
+            (_, Some(train)) => asks.push(Ask::Open(train)),
+            (_, None) => {
                 tool.say("No train has a route yet, so there is no line diagram to show.", time.elapsed_secs());
             }
         }
@@ -295,8 +297,11 @@ fn asked(
     let (calendar, now) = (sim.calendar(), sim.now());
     for ask in asks {
         match ask {
-            Ask::Open(train) => *shown = Shown { train: Some(train), week: shown.week, from: None },
-            Ask::Hide => shown.train = None,
+            Ask::Open(train) => {
+                *shown = Shown { train: Some(train), week: shown.week, from: None };
+                open.0 = Some(Filling::Diagram);
+            }
+            Ask::Hide => open.0 = open.0.filter(|filling| *filling != Filling::Diagram),
             Ask::Week(week) => *shown = Shown { train: shown.train, week, from: None },
             Ask::Step(days) => {
                 let to = shown.window(&calendar, now).0 + Span::days(days);
@@ -321,6 +326,7 @@ fn draw(
     time: Res<Time>,
     sim: Res<Sim>,
     shown: Res<Shown>,
+    open: Res<Open>,
     mut images: ResMut<Assets<Image>>,
     mut panel: Single<&mut Node, With<Panel>>,
     mut title: Single<&mut Text, (With<Title>, Without<Excuse>)>,
@@ -332,11 +338,12 @@ fn draw(
     conflicts: Single<Entity, With<Conflicts>>,
     mut painted: Local<Painted>,
 ) {
-    let display = if shown.train.is_some() { Display::Flex } else { Display::None };
+    let train = shown.train.filter(|_| open.0 == Some(Filling::Diagram));
+    let display = if train.is_some() { Display::Flex } else { Display::None };
     if panel.display != display {
         panel.display = display;
     }
-    let Some(train) = shown.train else {
+    let Some(train) = train else {
         return;
     };
     let (image, node) = &mut *picture;
@@ -773,13 +780,13 @@ fn paint(canvas: &mut Canvas, axes: &Axes, view: &TrainGraphView, blocks: &[Bloc
 }
 
 /// A picture in memory, painted a line at a time.
-struct Canvas {
-    width: usize,
-    height: usize,
+pub struct Canvas {
+    pub width: usize,
+    pub height: usize,
     /// Four bytes a pixel, in sRGB.
-    pixels: Vec<u8>,
+    pub pixels: Vec<u8>,
     /// Pixels to a point, for the lengths of dashes.
-    scale: f32,
+    pub scale: f32,
 }
 
 fn bytes(colour: [f32; 3]) -> [f32; 3] {
@@ -787,13 +794,13 @@ fn bytes(colour: [f32; 3]) -> [f32; 3] {
 }
 
 impl Canvas {
-    fn new(width: usize, height: usize, ground: [f32; 3]) -> Canvas {
+    pub fn new(width: usize, height: usize, ground: [f32; 3]) -> Canvas {
         let (width, height) = (width.max(1), height.max(1));
         let [r, g, b] = bytes(ground).map(|c| c as u8);
         Canvas { width, height, pixels: [r, g, b, 255].repeat(width * height), scale: 1.0 }
     }
 
-    fn blend(&mut self, x: usize, y: usize, colour: [f32; 3], strength: f32) {
+    pub fn blend(&mut self, x: usize, y: usize, colour: [f32; 3], strength: f32) {
         let at = (y * self.width + x) * 4;
         for (pixel, new) in self.pixels[at..at + 3].iter_mut().zip(colour) {
             let old = f32::from(*pixel);
@@ -802,7 +809,7 @@ impl Canvas {
     }
 
     /// A rectangle with its sides along the picture's, cut off at the edges.
-    fn block(&mut self, a: Vec2, b: Vec2, colour: [f32; 3], strength: f32) {
+    pub fn block(&mut self, a: Vec2, b: Vec2, colour: [f32; 3], strength: f32) {
         let within = |v: f32, most: usize| (v.round().max(0.0) as usize).min(most);
         let colour = bytes(colour);
         for y in within(a.y, self.height)..within(b.y, self.height) {
@@ -814,7 +821,7 @@ impl Canvas {
 
     /// A line through points, with soft edges; in dashes if given their length and the
     /// gap between them, in points of the interface.
-    fn path(&mut self, points: &[Vec2], width: f32, colour: [f32; 3], dashes: Option<(f32, f32)>) {
+    pub fn path(&mut self, points: &[Vec2], width: f32, colour: [f32; 3], dashes: Option<(f32, f32)>) {
         // Points closer together than this say nothing the eye can see.
         const LEAST: f32 = 0.75;
         let mut from = match points {

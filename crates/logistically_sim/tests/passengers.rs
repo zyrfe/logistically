@@ -19,8 +19,15 @@ fn a_passenger_train_carries_fares_and_mail_between_two_towns() {
 
     // A coach for people and a boxcar for the mail bags, fetched by the works train.
     let train = sim.line.works_train.unwrap();
-    let Ok(Bought::Wagons(cut)) = sim.buy_vehicles(&["coach", "boxcar"]) else {
-        panic!("a coach and a boxcar can be bought");
+    let mut quarters = 0;
+    let cut = loop {
+        match sim.buy_vehicles(&["coach", "boxcar"]) {
+            Ok(Bought::Wagons(cut)) => break cut,
+            // The works train may be standing where they are to be delivered.
+            Err(why) if why.0.contains("siding is occupied") && quarters < 48 => sim.run_for(logistically_core::Span::minutes(15)),
+            other => panic!("a coach and a boxcar can be bought: {other:?}"),
+        }
+        quarters += 1;
     };
     sim.collect_wagons(train, cut).unwrap();
     let mut hours = 0;

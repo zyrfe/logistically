@@ -166,7 +166,7 @@ impl std::fmt::Display for RailError {
 impl std::error::Error for RailError {}
 
 /// One unit a train holds, with where it starts and ends on the train's odometer.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Held {
     pub unit: UnitId,
     pub start: f64,
@@ -174,7 +174,7 @@ pub(crate) struct Held {
 }
 
 /// How the current leg of the reservation finishes.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) enum LegEnd {
     Arrive,
     Reverse,
@@ -184,7 +184,7 @@ pub(crate) enum LegEnd {
     Stop,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Train {
     pub vehicles: Vec<VehicleId>,
     pub consist: Consist,
@@ -256,7 +256,7 @@ impl Train {
 /// A wake-up in the event queue, packed into one integer so the heap compares cheaply:
 /// time (as order-preserving bits) above train id above generation, inverted so the
 /// standard max-heap pops the earliest first.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub(crate) struct Wake(u128);
 
 impl Wake {
@@ -282,17 +282,23 @@ impl Wake {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Railway {
+    #[serde(skip)]
     pub(crate) rules: Rules,
     pub(crate) net: Network,
+    #[serde(skip)]
     pub(crate) catalog: Catalog,
+    #[serde(skip)]
     pub(crate) kinds: Vec<VehicleKind>,
     pub(crate) vehicles: Vec<Option<Vehicle>>,
     pub(crate) trains: Vec<Option<Train>>,
     pub(crate) cuts: Vec<Option<Cut>>,
     pub(crate) units: Vec<UnitState>,
     pub(crate) blocks: Blocks,
+    #[serde(skip)]
     pub(crate) router: Router,
+    #[serde(serialize_with = "logistically_core::saved::sorted_heap")]
     pub(crate) queue: BinaryHeap<Wake>,
     pub(crate) now: f64,
     pub(crate) events: Vec<Timed>,
@@ -300,6 +306,7 @@ pub struct Railway {
     pub(crate) signalled_revision: Option<u64>,
     /// How far from the switch at an end of an edge a junction signal must stand for a
     /// train held at it to be clear of the other tracks there, where the game has said.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) clearances: std::collections::HashMap<(crate::network::EdgeId, crate::network::End), f64>,
     /// What the dispatcher last worked out each train needs next, by train index, with
     /// what it depended on.
@@ -357,6 +364,14 @@ impl Railway {
         for t in self.trains.iter_mut().flatten() {
             t.mass_dirty = true;
         }
+    }
+
+    /// Gives a railway read from a saved game what it runs by, which is not saved with it:
+    /// the kinds must be those it had, in the same order.
+    pub fn furnish(&mut self, rules: Rules, catalog: Catalog, kinds: Vec<VehicleKind>) {
+        self.rules = rules;
+        self.catalog = catalog;
+        self.kinds = kinds;
     }
 
     pub fn add_kind(&mut self, kind: VehicleKind) -> Result<KindId, RailError> {

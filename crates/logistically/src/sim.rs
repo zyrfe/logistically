@@ -1,9 +1,21 @@
 //! The simulation, held as a resource, and the clock that drives it.
-use crate::Launch;
+//!
+//! A new game or a loaded one replaces the simulation while the program runs, by
+//! [`replace`]. Whatever is kept from the old world (entities drawn for it, ids, caches,
+//! the time of the next look at it) must be let go of then. The one signal for that is the
+//! schedule [`Replaced`]: `app.add_systems(sim::Replaced, forget)`. It runs once, between
+//! frames, with the new world already in place, so no system of a frame ever sees the new
+//! world with something left of the old one. What cannot be reached from a system of its
+//! own (a `Local`) can compare [`Sim::generation`] instead.
+use crate::{
+    Launch,
+    launcher::{BACKDROP_DAYS, START_YEAR},
+};
+use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use bevy::math::DVec2;
 use logistically_core::{GameTime, Span};
-use logistically_land::{World, alignment::direction};
+use logistically_land::{World as Land, alignment::direction};
 use logistically_sim::Simulation;
 use std::time::{Duration, Instant};
 
@@ -125,23 +137,122 @@ pub fn pace(rate: f64) -> String {
     }
 }
 
+/// Runs once each time the world is replaced by another: see the top of this file.
+#[derive(ScheduleLabel, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Replaced;
+
 /// The simulation and the speed it is run at. Reads as the [`Simulation`] it holds.
 #[derive(Resource)]
 pub struct Sim {
     game: Simulation,
+    generation: u32,
+    /// The clock stands still while this is set, whatever its speed: a menu is open.
+    pub held: bool,
     pub speed: Speed,
     resume: Speed,
     /// Game seconds a real second the clock has lately kept up, smoothed.
     kept: f64,
+    /// Carried out on the game when the program lets go of it. Quitting from the menu
+    /// bar on macOS ends the program with no word to any system, and this is the only
+    /// thing that still happens.
+    pub last_wish: Option<LastWish>,
+}
+
+pub type LastWish = Box<dyn FnOnce(&Simulation) + Send + Sync>;
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        if let Some(wish) = self.last_wish.take()
+            && !std::thread::panicking()
+        {
+            wish(&self.game);
+        }
+    }
 }
 
 impl Sim {
+    pub fn new(game: Simulation, speed: Speed) -> Sim {
+        Sim { game, generation: 0, held: false, speed, resume: resuming(speed), kept: 0.0, last_wish: None }
+    }
+
     /// The pace the clock is really keeping, when the machine cannot run the simulation
     /// as fast as the speed asks; nothing when it is keeping up.
     pub fn falling_behind(&self) -> Option<f64> {
         let asked = self.speed.rate();
         (asked > 0.0 && self.kept > 0.0 && self.kept < 0.85 * asked).then_some(self.kept)
     }
+
+    /// Runs the clock at a speed. Pausing keeps the speed to go back to, and pausing a
+    /// paused clock goes back to it.
+    pub fn run_at(&mut self, speed: Speed) {
+        if speed != Speed::Paused {
+            self.speed = speed;
+        } else if self.speed == Speed::Paused {
+            self.speed = self.resume;
+        } else {
+            self.resume = self.speed;
+            self.speed = Speed::Paused;
+        }
+    }
+
+    /// Goes up by one each time the world is replaced.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+}
+
+/// The speed Space goes back to from a clock that began at `speed`.
+fn resuming(speed: Speed) -> Speed {
+    if speed == Speed::Paused { Speed::Slow } else { speed }
+}
+
+/// Puts another world in place of the one there is, and has every view and panel let go
+/// of what it held of the old one.
+pub fn replace(world: &mut World, game: Simulation, speed: Speed) {
+    let mut sim = world.resource_mut::<Sim>();
+    sim.game = game;
+    sim.speed = speed;
+    sim.resume = resuming(speed);
+    sim.kept = 0.0;
+    sim.held = false;
+    sim.last_wish = None;
+    sim.generation += 1;
+    // What was asked of the old world, by its ids, means nothing in the new one.
+    world.resource_mut::<Messages<crate::ui::Act>>().clear();
+    let old = drawn(world);
+    world.run_schedule(Replaced);
+    left_over(world, old);
+}
+
+/// Everything drawn in the world, with what it is called.
+fn drawn(world: &mut World) -> Vec<(Entity, String)> {
+    use logistically_assets::Model;
+    type Drawn = (Without<ChildOf>, Or<(With<Model>, With<Mesh3d>)>);
+    let mut drawn = world.query_filtered::<(Entity, Option<&Name>), Drawn>();
+    // The sea is every world's, and these patterns are only for reading models from.
+    let fixture = |name: &str| name == "Sea" || name.starts_with("parts of ") || name.starts_with("pattern ");
+    drawn
+        .iter(world)
+        .map(|(entity, name)| (entity, name.map_or("something with no name", |name| name.as_str()).to_owned()))
+        .filter(|(_, name)| !fixture(name))
+        .collect()
+}
+
+/// Complains of anything still drawn that was drawn for the old world, so that a view
+/// that keeps things and does not listen for [`Replaced`] is found out the first time.
+fn left_over(world: &mut World, old: Vec<(Entity, String)>) {
+    let all = old.len();
+    let mut left: Vec<String> =
+        old.into_iter().filter(|(entity, _)| world.get_entity(*entity).is_ok()).map(|(_, name)| name).collect();
+    if left.is_empty() {
+        info!("World {}: all {all} things drawn for the last one are gone", world.resource::<Sim>().generation);
+        return;
+    }
+    let count = left.len();
+    left.sort();
+    left.dedup();
+    left.truncate(8);
+    warn!("{count} things drawn for the last world are still there: {}", left.join(", "));
 }
 
 impl std::ops::Deref for Sim {
@@ -163,18 +274,19 @@ pub struct SimPlugin;
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         let launch = app.world().resource::<Launch>().clone();
-        // The land as the simulation opens it: its calendar begins in spring, not at New Year.
-        let mut world = Simulation::opening_land(launch.seed, 1870);
-        if launch.demo {
-            demo(&mut world, launch.days);
-        }
+        let game = if launch.menu {
+            backdrop(launch.seed)
+        } else {
+            let mut land = Simulation::opening_land(launch.seed, START_YEAR);
+            if launch.demo {
+                demo(&mut land, launch.days);
+            }
+            Simulation::on(land, launch.seed)
+        };
         let speed = launch.speed.unwrap_or(Speed::Slow);
-        app.insert_resource(Sim {
-            game: Simulation::on(world, launch.seed),
-            speed,
-            resume: if speed == Speed::Paused { Speed::Slow } else { speed },
-            kept: 0.0,
-        })
+        app.insert_resource(Sim::new(game, speed))
+        .init_schedule(Replaced)
+        .add_systems(Replaced, |mut line: ResMut<crate::ground::SnowLine>| line.0 = None)
         .add_systems(Update, ((speed_keys, tick).chain(), snow_line.after(tick)));
     }
 }
@@ -213,7 +325,7 @@ fn speed_keys(keys: Res<ButtonInput<KeyCode>>, mut sim: ResMut<Sim>) {
 pub fn tick(time: Res<Time>, mut sim: ResMut<Sim>) {
     let real = f64::from(time.delta_secs());
     let asked = (sim.speed.rate() * real).min(MOST_HOURS_PER_FRAME * 3600.0);
-    if asked <= 0.0 || real <= 0.0 {
+    if asked <= 0.0 || real <= 0.0 || sim.held {
         sim.kept = 0.0;
         return;
     }
@@ -245,14 +357,14 @@ fn snow_line(
     rig: Res<crate::camera::Rig>,
     mut line: ResMut<crate::ground::SnowLine>,
     mut since: Local<f32>,
-    mut told: Local<bool>,
+    mut told: Local<Option<u32>>,
 ) {
     *since += time.delta_secs();
-    if *told && *since < SNOW_EVERY {
+    if *told == Some(sim.generation) && *since < SNOW_EVERY {
         return;
     }
     *since = 0.0;
-    *told = true;
+    *told = Some(sim.generation);
     let lies = sim
         .climate()
         .snow_line(sim.now(), f64::from(rig.focus.x), f64::from(rig.focus.z))
@@ -262,9 +374,16 @@ fn snow_line(
     }
 }
 
+/// The world behind the title screen: a company that has made a start.
+pub fn backdrop(seed: u32) -> Simulation {
+    let mut land = Simulation::opening_land(seed, START_YEAR);
+    demo(&mut land, BACKDROP_DAYS);
+    Simulation::on(land, seed)
+}
+
 /// Orders a winding few kilometres from one end of the starting track, then runs the
 /// clock, so there is something to look at without touching the mouse.
-fn demo(world: &mut World, days: i64) {
+fn demo(world: &mut Land, days: i64) {
     let Some(start) = world.anchors().first().copied() else {
         return;
     };

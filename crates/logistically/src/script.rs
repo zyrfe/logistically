@@ -3,7 +3,8 @@
 //! `--do` takes steps separated by commas, carried out one after another a few frames
 //! apart, through the same inputs a player uses:
 //!
-//! - `key:T` presses and lets go of a key (a letter, `space`, `esc`, `back`).
+//! - `key:T` presses and lets go of a key (a letter, `space`, `esc`, `back`, `enter`, `up`,
+//!   `down`, `left`, `right`).
 //! - `point:A:S` holds the pointer on the ground A metres ahead of and S metres to the
 //!   left of the newest free end of track; `point:home:E:S` is E metres east and S
 //!   metres south of where the company starts; `point:line:A:S` is A metres along the
@@ -17,6 +18,14 @@
 //! - `click` presses the left button where the pointer is.
 //! - `lift:N` holds the far end of the track being aimed N metres above the ground, as
 //!   holding R or F would.
+//! - `type:WORDS` types letters into whatever is taking them: a seed, or a saved game's
+//!   name (which cannot hold a comma here).
+//! - `save:NAME` saves the game under a name, over any of that name, and `load:NAME` loads
+//!   the newest saved game whose name begins so (`load:autosave` for an autosave), without
+//!   asking about unsaved play. Pressing the menu's own buttons does ask. Whenever a world
+//!   is being made or read, the script waits for it, and for the map of a new game's seed.
+//! - `shot:NAME` takes a picture there and then, called NAME.png and put beside the one
+//!   the run ends with.
 //! - `wait:N` lets N frames pass; `days:N` runs the simulation N days at once,
 //!   and `until:YYYY-MM-DD` runs it to the start of a day.
 //! - `notes` prints the company's whole log, and the state of every works and train, to
@@ -51,6 +60,9 @@
 //! - `joint:N` picks the Nth joint of the plan whose panel is open, as its button does,
 //!   and `joint:N:STEPS` then raises it that many half metres (lowers it, if negative);
 //!   `joint:off` lets it go.
+//! - `hover:WORDS` holds the pointer on the first button whose label begins with the words,
+//!   to see its tip, and `hover:off` takes it away; `scroll:N` moves every panel that has
+//!   more in it than can be seen N points down.
 //! - `cover:STAGE:RADIUS` is another shortcut, for checking how clearing is drawn: it
 //!   brings every tree or rock within RADIUS metres of where the pointer is held (or of
 //!   where the camera looks, with the pointer off) to a stage at once, with no work done
@@ -62,13 +74,22 @@
 use crate::{
     Launch,
     camera::Rig,
+    launcher::{Launcher, Order},
     sim::Sim,
     ui::{Act, Pick, Press},
 };
 use logistically_core::{GameTime, Span};
 use logistically_land::{Attach, End, ProjectId, Proposal, World};
 use logistically_sim::{SiteRole, SiteView, Standing};
-use bevy::{input::InputSystems, math::DVec2, prelude::*};
+use bevy::{
+    input::{
+        ButtonState, InputSystems,
+        keyboard::{Key, KeyboardInput, NativeKeyCode},
+    },
+    math::DVec2,
+    prelude::*,
+    window::PrimaryWindow,
+};
 use std::collections::VecDeque;
 
 /// Frames before the first step, and between steps.
@@ -79,13 +100,27 @@ const GAP: u32 = 3;
 #[derive(Resource, Default)]
 pub struct ScriptedPointer(pub Option<DVec2>);
 
+/// The steps still to be played.
 #[derive(Resource)]
-struct Script {
+pub struct Script {
     steps: VecDeque<String>,
     wait: u32,
+    /// Frames since the last step was carried out and its wait was over.
+    done_for: u32,
     held_key: Option<KeyCode>,
     held_button: bool,
 }
+
+impl Script {
+    /// Frames gone by since the script had nothing left to do.
+    pub fn done_for(&self) -> u32 {
+        self.done_for
+    }
+}
+
+/// The playing of a step, before anything reads what it pressed.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Played;
 
 pub struct ScriptPlugin;
 
@@ -98,8 +133,9 @@ impl Plugin for ScriptPlugin {
             steps.push_front("select-train".into());
         }
         app.init_resource::<ScriptedPointer>()
-            .insert_resource(Script { steps, wait: START, held_key: None, held_button: false })
-            .add_systems(PreUpdate, play.after(InputSystems));
+            .insert_resource(Script { steps, wait: START, done_for: 0, held_key: None, held_button: false })
+            .add_systems(crate::sim::Replaced, |mut pointer: ResMut<ScriptedPointer>| pointer.0 = None)
+            .add_systems(PreUpdate, play.in_set(Played).after(InputSystems));
     }
 }
 
@@ -119,7 +155,20 @@ fn key_named(name: &str) -> Option<KeyCode> {
         "esc" => KeyCode::Escape,
         "back" => KeyCode::Backspace,
         "enter" => KeyCode::Enter,
+        "up" => KeyCode::ArrowUp,
+        "down" => KeyCode::ArrowDown,
+        "left" => KeyCode::ArrowLeft,
+        "right" => KeyCode::ArrowRight,
         "b" => KeyCode::KeyB,
+        "h" => KeyCode::KeyH,
+        "i" => KeyCode::KeyI,
+        "k" => KeyCode::KeyK,
+        "m" => KeyCode::KeyM,
+        "n" => KeyCode::KeyN,
+        "o" => KeyCode::KeyO,
+        "u" => KeyCode::KeyU,
+        "x" => KeyCode::KeyX,
+        "?" => KeyCode::Slash,
         "c" => KeyCode::KeyC,
         "p" => KeyCode::KeyP,
         "l" => KeyCode::KeyL,
@@ -146,8 +195,13 @@ fn play(
     mut rig: ResMut<Rig>,
     mut tool: ResMut<crate::tool::Tool>,
     selection: Res<crate::inspect::Selection>,
-    pressable: Query<(&Press, &Children)>,
+    pressable: Query<(Entity, &Press, &Children)>,
     labels: Query<&Text>,
+    mut launcher: ResMut<Launcher>,
+    mut typing: MessageWriter<KeyboardInput>,
+    window: Single<Entity, With<PrimaryWindow>>,
+    mut panels: (ResMut<crate::shell::ScriptedHover>, MessageWriter<crate::shell::Wheel>),
+    mut pictures: ResMut<crate::shot::Asked>,
 ) {
     // Let go of whatever the last step pressed.
     if let Some(key) = script.held_key.take() {
@@ -156,11 +210,17 @@ fn play(
     if std::mem::take(&mut script.held_button) {
         buttons.release(MouseButton::Left);
     }
+    // What comes next is meant for the world that is on its way.
+    if launcher.is_busy() {
+        script.done_for = 0;
+        return;
+    }
     if script.wait > 0 {
         script.wait -= 1;
         return;
     }
     let Some(step) = script.steps.pop_front() else {
+        script.done_for += 1;
         return;
     };
     script.wait = GAP;
@@ -234,6 +294,24 @@ fn play(
             }
             _ => warn!("--do: {step:?} should be point:AHEAD:ASIDE, and needs a free end of track"),
         },
+        "type" => {
+            for letter in parts[1..].join(":").chars() {
+                let text = letter.to_string();
+                for state in [ButtonState::Pressed, ButtonState::Released] {
+                    typing.write(KeyboardInput {
+                        key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
+                        logical_key: Key::Character(text.as_str().into()),
+                        state,
+                        text: (state == ButtonState::Pressed).then(|| text.as_str().into()),
+                        repeat: false,
+                        window: *window,
+                    });
+                }
+            }
+        }
+        "shot" if parts.len() > 1 => pictures.0.push(parts[1..].join(":")),
+        "save" if parts.len() > 1 => launcher.order(Order::Save(parts[1..].join(":"))),
+        "load" if parts.len() > 1 => launcher.order(Order::Load(parts[1..].join(":"))),
         "wait" => script.wait += number(1).unwrap_or(0.0) as u32,
         "days" => {
             let until = sim.seconds() + number(1).unwrap_or(0.0) * 86_400.0;
@@ -316,20 +394,37 @@ fn play(
             }
             None => warn!("--do: no place for {step:?}"),
         },
+        "scroll" => {
+            panels.1.write(crate::shell::Wheel(number(1).unwrap_or(0.0) as f32));
+        }
+        "hover" if parts.get(1) == Some(&"off") => panels.0.0 = None,
+        "hover" => {
+            let wanted = parts[1..].join(":").to_lowercase();
+            panels.0.0 = pressable
+                .iter()
+                .find(|(.., children)| {
+                    let label = children.iter().find_map(|child| labels.get(child).ok());
+                    label.is_some_and(|text| text.to_lowercase().starts_with(&wanted))
+                })
+                .map(|(button, ..)| button);
+            if panels.0.0.is_none() {
+                warn!("--do: no button begins {wanted:?}");
+            }
+        }
         "press" | "press-last" => {
             let wanted = parts[1..].join(":").to_lowercase();
             let label = |children: &Children| {
                 children.iter().find_map(|child| labels.get(child).ok()).map(|text| text.to_lowercase())
             };
             let mut begins =
-                pressable.iter().filter(|(_, children)| label(children).is_some_and(|text| text.starts_with(&wanted)));
+                pressable.iter().filter(|(.., children)| label(children).is_some_and(|text| text.starts_with(&wanted)));
             let found = if parts[0] == "press" { begins.next() } else { begins.last() };
             match found {
-                Some((press, _)) => {
+                Some((_, press, _)) => {
                     acts.write(press.0);
                 }
                 None => {
-                    let there: Vec<String> = pressable.iter().filter_map(|(_, children)| label(children)).collect();
+                    let there: Vec<String> = pressable.iter().filter_map(|(.., children)| label(children)).collect();
                     warn!("--do: no button begins {wanted:?}; there are {there:?}");
                 }
             }

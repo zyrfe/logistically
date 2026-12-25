@@ -78,6 +78,60 @@ needs, in the owner's words and order:
 Performance is not to be worried about at the start: if the game can only run at 100
 times real time and not 3,600, so be it. Faster ways of running the clock come later.
 
+## The country
+
+Decided by the owner on 25 December 2026.
+
+1. **The map is opened up significantly**: 1,024 km or more along each edge, roughly
+   square, "not long strips".
+2. **The game starts in January by default.** The year from January is the fiscal year.
+3. **More trains do not necessarily mean more traffic, but can unlock more economic
+   output.** Industries are to be modelled so that this is true.
+4. **A launcher** in the manner of Transport Tycoon Deluxe: new game, continue, load a
+   saved game; a new game shows map seeds that can be cycled through.
+5. **Dirt roads and trails connect the towns**, plausibly: they follow the terrain and
+   must deal with obstacles. A river with no bridge may be impassable, which means huge
+   detours, or small towns that spring up only to serve the traffic across it.
+6. **Towns spawn in logical places.** Something like a tensor describes how viable a
+   town is at each location, and towns are more likely where it is high. "Nobody is
+   settling a large town in the middle of a desert, it just won't survive."
+7. **Water is a resource** that people and industry need. It is drawn from a body of
+   water or a river, and rivers may be seasonal.
+8. **The interface, the reports and the fit and finish keep growing.** What people need
+   to run a transport business is well known from the games that came before; "be
+   creative and dig deep".
+9. **In wild, largely unregulated country roads go where they want to go**, "akin to
+   slime molds finding their way". A road runs in a straight line on level ground only
+   if the settlements are themselves laid out on a grid.
+10. **Land claims change that.** When claims start to appear, roads must veer round
+   things that are not obstacles. The map itself can be carved into arbitrary ownership
+   polygons. Where a model is followed it may be the Quebec style (thin strips running
+   back from a river) or the block and grid style of the Midwest, "or both".
+11. **There are governing bodies above the towns**, akin to states or provinces, and they
+   may have different strategies for allocating land.
+
+## Charting a line
+
+Decided by the owner on 25 December 2026. When the player is charting out a path, they
+are to see what it would cost, in these terms:
+
+1. **Terrain modification**, "including but not limited to blasting, tunnelling,
+   requirements for fill or other shoring, think civil engineering here, bridges are
+   just one component".
+2. **Land acquisition or rights costs**, "presented with options for both should the
+   owner be willing to negotiate. We may need to simulate owners and how that property
+   passes down through inheritance, transfer/sale, bankruptcy, etc."
+3. **Presumed risks** "due to weather patterns, hazards like landslides or avalanches,
+   where these should be advised and can be remediated by adjusting the path or adding
+   additional structures (at additional cost)".
+4. **Operating and maintenance costs**, "where some options may require significant
+   upkeep (e.g. fancy bridge) versus an alternative like just filling in a gorge or
+   valley which could have higher up-front costs".
+5. **Construction time**, approximated "in some kind of unit like 'experienced crew
+   days', where 'crew' is some kind of unit like 100 people. As technology improves, a
+   team of 10 people might do 20 units of work per day, as they have heavy equipment and
+   such. It's just a baseline."
+
 ## Landscape and planned construction
 
 Decided by the owner on 24 December 2026.
@@ -114,6 +168,7 @@ Decided by the owner on 24 December 2026.
 | `logistically_economy` | Businesses and their needs and rates, proposals and contracts, ownership, the ledger. |
 | `logistically_towns` | Plots, land value, growth around stations, population, labour and company towns. |
 | `logistically_climate` | Seasons and weather as a function of place and time: temperature by latitude, elevation and day of the year, passing weather, snow lying and melting, sunrise and sunset. Answers the `Sky` question in `logistically_core`. |
+| `logistically_region` | The country at large, at a coarse grain: rivers and lakes and how they run through the year, where water can be had, how well a town could live at each place, the provinces and how each surveys and grants its land, and the roads and trails between towns. Reads the ground and the sky through `logistically_core`. |
 | `logistically_sim` | The whole simulation in one headless value: owns one of each subsystem above, advances them together and carries goods, people and money between them. The only simulation crate that depends on the others. |
 | `logistically_assets` | The Blender pipeline's game side: models loaded by name with stand-ins when missing. |
 | `logistically` | The Bevy game: terrain and track drawing, camera, tools, HUD. |
@@ -147,15 +202,9 @@ rules of its own.
   as we go").
 - Whether rates are negotiable, and how.
 - The shape of proposals between the player and businesses.
-- How large the map is, what shape, and how far north it lies. Time (above) asks for a
-  map huge enough that latitude alone leaves parts of it free of snow; the land is 65 km
-  square today, about half a degree of latitude, so only elevation tells. A scoping pass
-  proposes a strip 1,048 km north to south by 262 km east to west (about 9.4 degrees,
-  7 to 9 C from end to end) with home at the origin in the middle, reached in stages:
-  the larger extent first, then snow drawn from the climate, then terrain with ranges
-  and a coast (today's generator repeats the same hills and makes 1% sea), a floating
-  origin for drawing beyond about 100 km from home, towns generated by region as the
-  line nears them, and rivers last. Not decided: the strip, and the origin's latitude.
+- Where on the map the company begins and how far north the map lies. The map is to be
+  1,024 km or more square (see The country); at that size it spans about 9.4 degrees of
+  latitude, 7 to 9 C from end to end. Home is at 43 N until the owner says otherwise.
 - Whether a town the railway has not reached should already hold station ground and
   trackside lots in the railway's name. `logistically_towns` plats every town round a station
   point and keeps those lots for the railway from the start; the game shows them as
@@ -173,11 +222,11 @@ rules of its own.
   crate's benchmark (`examples/scale.rs`), and understanding block signals and keeping
   refuges added 5 to 10% more (about 36 ms a game hour against a 24 ms target), on a
   machine that was not idle either time.
-- How often trains should run. A service can now be given a timetable (see Trains by
-  the clock), which cures a train shuttling empty: a passenger train booked twice a day
-  carries the same people for about 7% of the fuel and repairs of one running free. But
-  the number of travellers and the freight on offer do not answer to how often a train
-  calls, so nothing yet rewards running more of them.
+- How service is rewarded. The owner has set the direction (see The country): more trains
+  do not of themselves bring more traffic, but better service can unlock more output.
+  A service can be given a timetable (see Trains by the clock), which cures a train
+  shuttling empty; what a works or a town does with better service is being built and is
+  Provisional until confirmed.
 
 ## Provisional
 
@@ -465,3 +514,61 @@ owner; each stands until confirmed or changed.
   it need; a train that grows quicker keeps its old, longer bookings until its timetable
   is set again; and the first bookings of a new timetable use all-day averages of how
   long stops take, so quoted waits can shift in its first week or two.
+- **Where towns are** (`logistically_region`): the whole map is surveyed once in cells of
+  about 4 km. Each cell has five layers from 0 to 1: fresh water through the driest
+  months, land that feeds people, ground to build on, ways of getting about before the
+  railway, and a climate people will bear. Want of water, of building ground or of a
+  bearable climate is fatal; land, ways and plentiful water make up for one another. Rain
+  stands in for wells and small brooks, at no more than 0.6 of a river. Each cell also has
+  a carrying capacity: about a quarter of the people the country round could feed (14 to
+  the square kilometre on the best ploughland), more where boats, a harbour or a pass
+  bring in trade, and never more than the water allows. Towns are drawn from a seed,
+  likelier where viability is high; size is the capacity times luck, cut down by the
+  trade that larger neighbours take. A test country of 1,048 km gives about 500 to 600
+  towns, a dozen or so of them over 10,000 people and the largest 65,000 to 80,000, which
+  may be too large for "vast land, small towns". Mines, junctions and ferries are added
+  as attractions or proposals and are supplied from outside, so a camp can stand in a
+  desert. All the numbers are judgement or recalled figures, in `viability::Rules`. Not
+  yet joined to the simulation, and not yet tried on the game's own terrain and climate.
+- **Regions of climate** (`logistically_climate`): the country runs from desert to wet.
+  Every seed has a dry quarter and a wet one, 350 to 410 km from home on different sides
+  of it, and a direction in which rain goes over from winter to summer, all bent by
+  seeded noise. In the three seeds measured, 8 to 12% of the map at sea level has under
+  250 mm a year, 10 to 14% has 250 to 500, and 5 to 12% has over 1,400. Within 48 km of
+  the origin the weather is exactly the reference climate; the regions have full play
+  from 160 km. Dry country has fewer and lighter falls, clearer skies, summers up to 3 C
+  hotter and a wider daily swing. Rain increases with height to 2,500 m and lessens
+  above, most steeply in dry country, so mountains in a desert are far wetter than the
+  plain. `Sky::normals` gives each month's mean temperature and water directly, and the
+  weather averages to it within 3% and 0.3 C over 800 years. `Kind::of` and `describe`
+  turn normals into a name and a sentence. The climate does not see the terrain, so there
+  is no rain shadow and deserts do not line up with mountains. The usual sky still never
+  rains; at home that makes forecasts of earthwork at most 1% too hopeful in any month.
+- **Roads** (`logistically_region`): roads are found over a 1,024 m grid by least hours
+  for a loaded wagon, the largest places first, and a road already made counts for 0.6 of
+  new ground, so trunks form. Every place that can be reached is joined; a further road
+  is made where trade repays it or the way round costs four times the direct way. A river
+  is forded up to 0.75 m deep and 1.5 m/s, and ferried up to 1,000 m wide and 2 m/s where
+  it can be forded in fewer than eight months; otherwise there is no way over. Lakes and
+  the sea are never crossed and no bridge exists at the start; a bridge can be added and
+  the routes it changes are found again. Traffic is people times people over the square
+  of the hours between them; 5 wagons a day make a wagon road and a quarter of one a cart
+  track, and less is a pack trail, as is ground too steep for wheels. A ford or ferry
+  with 5 wagons a day and no place within 8 km calls for a settlement. A team hauls 1
+  tonne on a wagon road at 4 km/h and 0.75 on a cart track at 3.2, and comes home empty.
+  A ford a little too deep is simply shut and wagons go the long way round; mud, snow and
+  ice do not yet affect the roads. Not yet joined to the simulation; trade strength and
+  the class thresholds were set on made-up towns.
+- **Water** (`logistically_region`): rivers and lakes are worked out from the ground and
+  the climate's monthly normals on cells of about 1 km (4 km for a preview), the same
+  every year. Snow lies until the thaw; some rain sinks and comes out later as springs,
+  a tenth of it evenly all year. A stream is a river from a mean of 1 m3/s and is dry in
+  a month below 0.07. A hollow 30 m deep and 12 km2 wide is a lake if its climate can
+  fill it, and otherwise a salt lake, a seasonal lake or a pan; shallower ones are taken
+  as cut through. Rivers are narrower and deeper where hills shut them in, fords are at
+  riffles, and ice bears a wagon at 25 cm. Up to 30% of a river's flow may be taken at
+  any place, half of a lake's outflow, and half of what sinks into 3 km2 round a well.
+  Upstream takes first; at one place people come first, then locomotives, then works.
+  Salt water supplies nothing, and wells do not lower rivers. A town uses 25 litres a
+  head a day without mains and 200 with them. There are no drought or flood years. Not
+  yet joined to the simulation, and the rivers are not yet carved into the fine ground.

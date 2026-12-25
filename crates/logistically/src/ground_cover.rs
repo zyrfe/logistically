@@ -160,7 +160,16 @@ impl Plugin for GroundCoverPlugin {
             .add_systems(Startup, |mut stock: ResMut<Stock>| {
                 stock.want(MIXES.iter().flat_map(|mix| mix.of).map(|(key, _)| (*key).to_owned()));
             })
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (put_together, prune, dress).chain().after(crate::sim::tick));
+    }
+}
+
+/// The world has been replaced: what grew on it goes.
+fn forget(mut commands: Commands, mut cover: ResMut<GroundCover>) {
+    let layers = std::mem::take(&mut *cover).layers;
+    for dressing in layers.into_iter().flat_map(HashMap::into_values).flatten() {
+        commands.entity(dressing.entity).despawn();
     }
 }
 

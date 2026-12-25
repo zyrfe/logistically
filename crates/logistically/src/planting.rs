@@ -219,6 +219,7 @@ impl Plugin for PlantingPlugin {
         app.init_resource::<Stock>()
             .init_resource::<Clear>()
             .add_systems(Startup, lay_in)
+            .add_systems(crate::sim::Replaced, |mut clear: ResMut<Clear>| *clear = Clear::default())
             .add_systems(Update, (gather, keep_clear.after(crate::sim::tick)));
     }
 }

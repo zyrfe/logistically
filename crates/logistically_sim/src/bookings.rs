@@ -26,6 +26,7 @@ use crate::timetable::{Booked, Hours, Departure, Timetable, day_words};
 use crate::{Refusal, Simulation, TrainId};
 use logistically_core::{GameTime, Span, TimeOfDay, Weekday, Weekdays};
 use logistically_rail::{DirEdge, Network, TrackPos};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ pub(crate) const WEEK: i64 = 7 * DAY;
 const TRIES: usize = 80;
 
 /// One train's passage along a chain, in seconds after it leaves its last stop.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Visit {
     pub chain: usize,
     /// It runs the way the chain does.
@@ -51,7 +52,7 @@ pub(crate) struct Visit {
 }
 
 /// A leg of a service as the sections it runs over.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Path {
     pub visits: Vec<Visit>,
     pub seconds: f64,
@@ -59,7 +60,7 @@ pub(crate) struct Path {
 }
 
 /// A section held for a while, in seconds after the turn is booked to begin.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Slot {
     pub section: Arc<Section>,
     pub forward: bool,
@@ -72,7 +73,7 @@ pub(crate) struct Slot {
 }
 
 /// A wait in a loop on the way.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Hold {
     pub leg: usize,
     /// Which visit of the leg it comes at the end of.
@@ -87,7 +88,7 @@ pub(crate) struct Hold {
     pub with: TrainId,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Crossing {
     pub with: TrainId,
     pub place: Arc<str>,
@@ -98,7 +99,7 @@ pub(crate) struct Crossing {
 
 /// When one side of a conflict has the section, in seconds after the departure of the train
 /// the conflict was found for, without margins.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Side {
     pub from: i64,
     pub to: i64,
@@ -106,7 +107,7 @@ pub(crate) struct Side {
     rests: Option<i64>,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Conflict {
     pub with: TrainId,
     pub section: Arc<Section>,
@@ -139,7 +140,7 @@ impl Conflict {
 }
 
 /// One departure of a timetable, worked out.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Working {
     pub departure: Departure,
     /// Arrival at and departure from each stop, the first again at the end.
@@ -209,7 +210,7 @@ impl Busy {
 }
 
 /// What was booked, by every train, for as long as that stood.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Edition {
     pub from: GameTime,
     /// The far future, for the one in force.
@@ -218,7 +219,7 @@ pub(crate) struct Edition {
 }
 
 /// One train's part of an edition.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Drawn {
     pub train: TrainId,
     /// Its timetable, the first turn made to it, and the bookings of each departure.

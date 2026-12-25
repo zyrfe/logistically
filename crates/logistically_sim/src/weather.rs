@@ -14,10 +14,11 @@ use logistically_core::{Conditions, GameTime, Sky};
 use logistically_economy::Category;
 use logistically_land::alignment::{Segment, direction};
 use logistically_rail::{EdgeCondition, EdgeId};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What lies on one stretch of track.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 struct Rails {
     /// How many times deeper than in the open snow comes to lie on the worst of it, where
     /// the wind drifts it into cuttings, and how much of it lies so, in metres.
@@ -49,7 +50,7 @@ struct Seen {
 const DRIFT_LOOK: f64 = 50.0;
 
 /// What the line remembers of the weather.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct LineWeather {
     rails: BTreeMap<EdgeId, Rails>,
     /// Some stretch is not as it is on a fine day.
@@ -483,11 +484,11 @@ mod tests {
     use super::*;
     use logistically_core::{Calendar, Span};
 
-    /// A line with some snow country overhead, taken to the middle of winter.
+    /// A line with some snow country overhead, taken to the middle of its second winter.
     fn midwinter(latitude: f64) -> Simulation {
         let mut sim = Simulation::new(1870, 1870);
         sim.climate = Climate::new(1870, sim.calendar(), latitude);
-        sim.run_for(Span::days(290));
+        sim.run_for(Span::days(400));
         sim
     }
 
@@ -497,11 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn a_game_begins_on_the_first_of_april() {
+    fn a_game_begins_on_the_first_of_january() {
         let sim = Simulation::new(1870, 1870);
-        assert_eq!(sim.date(), "1 Apr 1870");
+        assert_eq!(sim.date(), "1 Jan 1870");
         assert_eq!(sim.now(), GameTime(0));
-        assert_eq!(*sim.climate().calendar(), Calendar::starting(1870, 4, 1));
+        assert_eq!(*sim.climate().calendar(), Calendar::starting(1870, 1, 1));
         assert!((sim.climate().latitude(0.0) - sim.rules.home_latitude).abs() < 1e-9);
     }
 

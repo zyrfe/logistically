@@ -464,7 +464,8 @@ fn a_departure_that_no_move_would_clear_stays_where_it_was_asked_for_and_the_pla
     let waits: i64 = sim.train_bookings(town).unwrap().crossings.iter().map(|c| c.wait.0).sum();
     assert!(waits > 0);
     assert!(times.iter().all(|(left, _)| *left <= sim.rules.on_time_within), "{times:?}");
-    assert!(times.iter().all(|(_, home)| *home <= 300), "{times:?}");
+    // Home within six minutes: loads and weather move the running time by a little.
+    assert!(times.iter().all(|(_, home)| *home <= 360), "{times:?}");
     // A little drift in how long the trains take has not made a conflict of it.
     let graph = sim.train_graph(&run, since, sim.now()).unwrap();
     assert!(graph.conflicts.is_empty(), "{:?}", graph.conflicts);

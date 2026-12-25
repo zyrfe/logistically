@@ -27,6 +27,7 @@ impl Plugin for DirectoryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Shown>()
             .add_systems(Startup, spawn)
+            .add_systems(crate::sim::Replaced, |mut shown: ResMut<Shown>| *shown = Shown::default())
             .add_systems(Update, list.after(crate::sim::tick));
     }
 }

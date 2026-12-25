@@ -184,6 +184,8 @@ impl Simulation {
     /// Mail bags appear at every town station, with a shed to keep them in.
     fn start_mail(&mut self) -> Outcome<()> {
         self.people.carries_mail = true;
+        let now = self.now();
+        self.people.mail_since.get_or_insert(now);
         for i in 0..self.stations.len() {
             if self.stations[i].town.is_some() {
                 self.ensure_store(crate::TerminalId(i as u32), self.mail)?;

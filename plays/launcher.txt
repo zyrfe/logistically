@@ -1,0 +1,33 @@
+# From the title screen into a game and back: a new game among the seeds on offer, some
+# days of it, a save, the title screen again, and Continue. It needs `--menu`, since a
+# scripted run otherwise goes straight into a game, and a folder for its saves:
+#
+#   cargo run -- --menu --saves /tmp/launcher-saves --speed paused --play plays/launcher.txt --shot shots/launcher.png
+#
+# It stops in the game it saved, on the day it was saved. The script waits by itself for a
+# country being made or a game being read. Steps are explained in
+# crates/logistically/src/script.rs.
+
+# New Game, by the keyboard: past the seed on offer to the next two, back one, any seed at
+# all, and then one typed in.
+press:New Game, wait:5
+key:right, wait:5, key:right, wait:5, key:left, wait:5
+press:Random, wait:5
+type:2024, wait:5
+press:Start the Game, wait:30
+
+# A few days, with a line planned toward the first town and the company's own gang on it.
+gangs
+key:t, point:0:0, click, point:700:60, click, point:700:-100, click, key:esc, key:esc, point:off, wait:10
+press:Crews, wait:10, press:Assign No. 1, wait:10, press:Start work now, wait:10
+days:12, wait:10
+
+# Esc, with nothing in hand, opens the menu. The first save asks for a name.
+key:esc, wait:5
+press:Save, wait:5
+type: second try, wait:5
+press:Save it, wait:10
+
+# Nothing has happened since, so it goes back without asking.
+press:Title Screen, wait:30
+press:Continue, wait:60

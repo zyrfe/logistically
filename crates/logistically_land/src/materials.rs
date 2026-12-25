@@ -3,38 +3,47 @@
 //!
 //! The land knows nothing of the catalogue. Whoever joins the two maps each [`Material`]
 //! to the goods that serve for it: either kind of rail for [`Material::Rail`], plain or
-//! creosoted sleepers for [`Material::Sleepers`], sawn lumber for [`Material::Timber`].
+//! creosoted sleepers for [`Material::Sleepers`], sawn lumber for [`Material::Timber`],
+//! building stone for [`Material::Stone`] and iron or steel shapes for [`Material::Iron`].
+use serde::{Deserialize, Serialize};
 
 /// A kind of supply that construction draws on.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Material {
     /// Rails with their fastenings, in tonnes.
     Rail,
     /// Sleepers (ties), in pieces.
     Sleepers,
-    /// Sawn timber for trestles, in cubic metres.
+    /// Sawn timber for trestles, culverts and sheds, in cubic metres.
     Timber,
+    /// Stone for masonry and walls, in cubic metres; in later years, concrete.
+    Stone,
+    /// Iron or steel for bridges, in tonnes.
+    Iron,
 }
 
 impl Material {
-    pub const ALL: [Material; 3] = [Material::Rail, Material::Sleepers, Material::Timber];
+    pub const ALL: [Material; 5] =
+        [Material::Rail, Material::Sleepers, Material::Timber, Material::Stone, Material::Iron];
 
     /// What it is counted in.
     pub fn unit(self) -> &'static str {
         match self {
-            Material::Rail => "t",
+            Material::Rail | Material::Iron => "t",
             Material::Sleepers => "pieces",
-            Material::Timber => "m3",
+            Material::Timber | Material::Stone => "m3",
         }
     }
 }
 
 /// A quantity of each material.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Materials {
     pub rail: f64,
     pub sleepers: f64,
     pub timber: f64,
+    pub stone: f64,
+    pub iron: f64,
 }
 
 impl Materials {
@@ -43,6 +52,8 @@ impl Materials {
             Material::Rail => self.rail,
             Material::Sleepers => self.sleepers,
             Material::Timber => self.timber,
+            Material::Stone => self.stone,
+            Material::Iron => self.iron,
         }
     }
 
@@ -51,6 +62,8 @@ impl Materials {
             Material::Rail => &mut self.rail,
             Material::Sleepers => &mut self.sleepers,
             Material::Timber => &mut self.timber,
+            Material::Stone => &mut self.stone,
+            Material::Iron => &mut self.iron,
         }
     }
 
@@ -83,6 +96,8 @@ impl Materials {
             rail: self.rail * factor,
             sleepers: self.sleepers * factor,
             timber: self.timber * factor,
+            stone: self.stone * factor,
+            iron: self.iron * factor,
         }
     }
 
@@ -105,12 +120,12 @@ mod tests {
 
     #[test]
     fn shortfalls_are_found_material_by_material() {
-        let need = Materials { rail: 2.0, sleepers: 30.0, timber: 0.0 };
-        let held = Materials { rail: 3.0, sleepers: 10.0, timber: 5.0 };
+        let need = Materials { rail: 2.0, sleepers: 30.0, timber: 0.0, ..Materials::default() };
+        let held = Materials { rail: 3.0, sleepers: 10.0, timber: 5.0, ..Materials::default() };
         assert_eq!(need.first_short(&held), Some(Material::Sleepers));
-        assert_eq!(need.short_of(held), Materials { rail: 0.0, sleepers: 20.0, timber: 0.0 });
+        assert_eq!(need.short_of(held), Materials { rail: 0.0, sleepers: 20.0, timber: 0.0, ..Materials::default() });
         let mut left = held;
         left.take(need);
-        assert_eq!(left, Materials { rail: 1.0, sleepers: 0.0, timber: 5.0 });
+        assert_eq!(left, Materials { rail: 1.0, sleepers: 0.0, timber: 5.0, ..Materials::default() });
     }
 }

@@ -68,6 +68,9 @@ pub const DEFAULT_STRIKES_TO_BREACH: u32 = 3;
 pub const FIXED_WAGE_SHARE: f64 = 0.5;
 /// Share of profit a prospect offers a railway that finances it, in the ask it posts.
 pub const ASK_PROFIT_SHARE: f64 = 0.2;
+/// A shipper's store this full, as a share of what it holds, is full: it could make no
+/// more, so it is not charged for traffic it had no room to offer. Judgement.
+pub const STORE_FULL_SHARE: f64 = 0.95;
 /// Length of the deal a prospect asks for.
 pub const ASK_MONTHS: u32 = 60;
 /// Share of its expected volume a prospect guarantees in the ask it posts.

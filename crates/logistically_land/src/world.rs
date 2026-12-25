@@ -32,8 +32,9 @@ use crate::{
     clearing::{self, Clearing},
     cover::{Cover, Work},
     earthworks::{self, Caps, Existing, Profile, Strip, Survey, Volumes},
-    gangs::{self, Gang, WorkPattern},
+    gangs::{self, Gang, ManHours, WorkPattern},
     geology::Dug,
+    linework::LineWork,
     materials::{Material, Materials},
     project::{Project, ProjectId, ProjectNews},
     rules::Rules,
@@ -43,12 +44,14 @@ use crate::{
     track::{EdgeId, EdgeState, End, NodeId, Side, TrackGraph},
 };
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     f64::consts::{PI, TAU},
 };
 use logistically_core::{Calendar, GameTime, Money, SEA_LEVEL, Sky, Span, Steady};
 
+#[derive(Serialize, Deserialize)]
 pub struct Company {
     pub funds: Money,
     pub crews: u32,
@@ -251,7 +254,7 @@ pub struct Built {
     pub end: Option<Anchor>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum JobStatus {
     /// Finished track does not reach either end yet.
     NoAccess,
@@ -283,7 +286,7 @@ pub enum JobStatus {
 }
 
 /// An ordered piece of construction: one edge, from plan to open track.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub edge: EdgeId,
     pub status: JobStatus,
@@ -404,7 +407,7 @@ impl Railhead {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Event {
     Started(EdgeId),
     Opened(EdgeId),
@@ -438,6 +441,7 @@ struct Resolved {
     near: Vec<EdgeId>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct World {
     pub terrain: Terrain,
     /// The trees and rocks standing on the land, and what has been done to them. Made
@@ -445,6 +449,7 @@ pub struct World {
     pub cover: Cover,
     pub track: TrackGraph,
     pub company: Company,
+    #[serde(skip)]
     pub rules: Rules,
     pub calendar: Calendar,
     pub now: GameTime,
@@ -464,11 +469,25 @@ pub struct World {
     pub(crate) project_news: Vec<ProjectNews>,
     /// Slopes that finished ends of new ground run out in, until the track beyond is graded
     /// over them: by node, the edge each belongs to and what is in it.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) slopes: HashMap<NodeId, (EdgeId, Strip)>,
     /// The most spoil there has been on hand at once since a project last started.
     pub(crate) most_spoil: f64,
     /// Whether this is a sketch: see [`World::sketch`].
+    #[serde(skip)]
     pub(crate) sketch: bool,
+    /// What was taken where, kept only by sketches whose work is to be laid out along the
+    /// line: see [`crate::appraisal`].
+    #[serde(skip)]
+    pub(crate) log: Option<Vec<Entry>>,
+}
+
+/// Something that a stretch of an edge took.
+pub(crate) struct Entry {
+    pub edge: EdgeId,
+    /// Metres from its A end, or none if it was for the edge as a whole.
+    pub stretch: Option<(f64, f64)>,
+    pub took: Tally,
 }
 
 /// What digging a stretch of line moved and took.
@@ -478,8 +497,9 @@ pub(crate) struct Digging {
     pub rock: f64,
     /// Which ends had a slope beyond them.
     pub slopes: [bool; 2],
-    /// Crew hours for boring.
+    /// Crew hours for boring, and man-hours for gangs with the tools of 1870.
     pub bore_hours: f64,
+    pub bore_work: ManHours,
     /// Still to be paid.
     pub dollars: f64,
 }
@@ -542,6 +562,7 @@ impl World {
             slopes: HashMap::new(),
             most_spoil: 0.0,
             sketch: false,
+            log: None,
         }
     }
 
@@ -790,8 +811,8 @@ impl World {
     pub(crate) fn survey_piece(&self, segment: Segment, caps: Caps, keep: &[Existing]) -> Piece {
         let rules = &self.rules;
         let structures = structure::plan(&self.terrain, &segment, rules);
-        let (survey, profile) = self.measure(&segment, caps, keep, &structures, rules.survey_step);
-        let clearing = Clearing::survey(&self.cover, &self.terrain, &segment, rules, keep, &structures);
+        let (survey, profile) = self.measure(&segment, caps, keep, &structures, &[], rules.survey_step);
+        let clearing = Clearing::survey(&self.cover, &self.terrain, &segment, rules, keep, &structures, &[]);
         Piece { segment, survey, structures, profile, clearing }
     }
 
@@ -803,10 +824,11 @@ impl World {
         caps: Caps,
         keep: &[Existing],
         structures: &[Structure],
+        works: &[LineWork],
         step: i32,
     ) -> (Survey, Profile) {
         let geology = Some(self.cover.geology());
-        earthworks::survey_parted(&self.terrain, segment, &self.rules.formation, caps, step, keep, structures, geology)
+        earthworks::survey_parted(&self.terrain, segment, &self.rules.formation, caps, step, keep, structures, works, geology)
     }
 
     /// Checks and prices pieces of new track from `start`, ending on existing track at
@@ -1510,7 +1532,7 @@ impl World {
             EdgeState::Building { from, progress } => along(from, length, progress, length),
             EdgeState::Open => return Materials::default(),
         };
-        laying(&self.rules, &edge.structures, stretch).0
+        laying(&self.rules, &edge.structures, &edge.works, stretch).materials
     }
 
     /// The trestle bents on an edge, for drawing, spaced about [`Rules::bent_spacing`]
@@ -1735,9 +1757,16 @@ impl World {
         let expected = self.expected(index, window, caps);
         let Some(edge) = self.track.edge(id) else {
             let moved = Volumes::default();
-            return Digging { moved, rock: 0.0, slopes: [false; 2], bore_hours: 0.0, dollars: 0.0 };
+            return Digging {
+                moved,
+                rock: 0.0,
+                slopes: [false; 2],
+                bore_hours: 0.0,
+                bore_work: ManHours::default(),
+                dollars: 0.0,
+            };
         };
-        let (segment, structures) = (edge.segment, edge.structures.clone());
+        let (segment, structures, works) = (edge.segment, edge.structures.clone(), edge.works.clone());
         let by_gangs = self.rules.labour.is_some();
         let (moved, rock) = if self.sketch {
             (expected.volumes(), if by_gangs { expected.rock } else { 0.0 })
@@ -1752,10 +1781,12 @@ impl World {
                 caps,
                 &keep,
                 &structures,
+                &works,
                 by_gangs.then(|| self.cover.geology()),
             )
         };
-        let (bore, bore_dollars, bore_hours) = boring(&self.rules, &structures, window);
+        let bored = structure::boring(&self.rules, &structures, segment.length, window);
+        let (bore, bore_dollars) = (bored.spoil, bored.dollars);
 
         // A project's own spoil is on hand with the rest, and serves its own fill first.
         let project = self.jobs[index].project;
@@ -1781,22 +1812,27 @@ impl World {
         self.most_spoil = self.most_spoil.max(company.spoil);
         let dollars = moved.total() * self.rules.earth_cost + borrowed * self.rules.borrow_cost + bore_dollars;
 
+        company.used.add(bored.bill.materials);
         if let Some(edge) = self.track.edge_mut(id) {
             edge.moved.add(moved);
             edge.bored += bore;
-            let tally = &mut edge.tally;
+        }
+        let (earth_cost, borrow_cost) = (self.rules.earth_cost, self.rules.borrow_cost);
+        self.note(id, Some(window), |tally| {
             tally.earth += moved.cut - rock;
             tally.rock += rock;
             tally.bored += bore;
             tally.fill += moved.fill;
             tally.fill_own += from_own;
             tally.fill_brought += borrowed;
-            tally.costs.earth += Money::dollars((moved.total() - rock) * self.rules.earth_cost);
-            tally.costs.rock += Money::dollars(rock * self.rules.earth_cost);
-            tally.costs.fill_brought += Money::dollars(borrowed * self.rules.borrow_cost);
+            tally.costs.earth += Money::dollars((moved.total() - rock) * earth_cost);
+            tally.costs.rock += Money::dollars(rock * earth_cost);
+            tally.costs.fill_brought += Money::dollars(borrowed * borrow_cost);
             tally.costs.structures += Money::dollars(bore_dollars);
-        }
-        Digging { moved, rock, slopes: [caps.start, caps.end], bore_hours, dollars }
+            tally.materials.add(bored.bill.materials);
+        });
+        let slopes = [caps.start, caps.end];
+        Digging { moved, rock, slopes, bore_hours: bored.hours, bore_work: bored.work, dollars }
     }
 
     /// What a stretch of a job's edge is expected to move: what the survey found there,
@@ -1828,11 +1864,28 @@ impl World {
         due
     }
 
-    /// Adds to the count of what an edge has taken.
-    pub(crate) fn note(&mut self, id: EdgeId, add: impl FnOnce(&mut Tally)) {
+    /// Adds to the count of what an edge has taken, on a stretch of it or as a whole.
+    pub(crate) fn note(&mut self, id: EdgeId, stretch: Option<(f64, f64)>, add: impl FnOnce(&mut Tally)) {
+        let mut took = Tally::default();
+        add(&mut took);
         if let Some(edge) = self.track.edge_mut(id) {
-            add(&mut edge.tally);
+            edge.tally.add(&took);
         }
+        if let Some(log) = &mut self.log {
+            log.push(Entry { edge: id, stretch, took });
+        }
+    }
+
+    /// Opens an edge to trains.
+    pub(crate) fn open_edge(&mut self, id: EdgeId) {
+        let now = self.now;
+        if let Some(edge) = self.track.edge_mut(id) {
+            edge.state = EdgeState::Open;
+            edge.opened = Some(now);
+            edge.structures.iter_mut().for_each(|st| st.built = Some(now));
+            edge.works.iter_mut().for_each(|w| w.built = Some(now));
+        }
+        self.events.push(Event::Opened(id));
     }
 
     /// One crew's hour on one job. Each step grades a stride of ground and lays track
@@ -1870,8 +1923,10 @@ impl World {
             let graded = self.jobs[index].graded.clamp(progress, length);
             let ahead = graded > progress;
             let lay_to = (progress + self.rules.stride).min(if ahead { graded } else { length });
-            let (needs, lay_dollars, lay_hours) =
-                laying(&self.rules, &structures, along(from, length, progress, lay_to));
+            let over = along(from, length, progress, lay_to);
+            // Bare crews build no works but bridges and tunnels.
+            let laying = laying(&self.rules, &structures, &[], over);
+            let (needs, lay_dollars, lay_hours) = (laying.materials, laying.dollars(), laying.hours);
             let short = if self.rules.supply_materials && !self.sketch {
                 needs.first_short(&self.jobs[index].stock)
             } else {
@@ -1905,7 +1960,7 @@ impl World {
                 // A bare crew clears its way as it goes, and nothing is made of it.
                 let mut cleared = self.clear_to(id, window, clearing::HAULED);
                 cleared.add(&self.clear_worked(id, window, digging.slopes));
-                self.note(id, |tally| tally.clearing.add(&cleared));
+                self.note(id, Some(window), |tally| tally.clearing.add(&cleared));
             }
 
             let mut opened = false;
@@ -1920,17 +1975,15 @@ impl World {
                 job.used.add(needs);
                 self.company.used.add(needs);
                 let track_cost = Money::dollars(step * self.rules.track_cost_here());
-                self.note(id, |tally| {
+                self.note(id, Some(over), |tally| {
                     tally.materials.add(needs);
                     tally.costs.track += track_cost;
                     tally.costs.structures += Money::dollars(lay_dollars);
                 });
-                let edge = self.track.edge_mut(id).expect("the edge was just read");
                 if lay_to >= length {
-                    edge.state = EdgeState::Open;
-                    self.events.push(Event::Opened(id));
+                    self.open_edge(id);
                     opened = true;
-                } else {
+                } else if let Some(edge) = self.track.edge_mut(id) {
                     edge.state = EdgeState::Building {
                         from,
                         progress: lay_to,
@@ -1958,36 +2011,52 @@ pub(crate) fn along(from: End, length: f64, near: f64, far: f64) -> (f64, f64) {
     }
 }
 
-/// What laying track over a stretch of an edge takes, the stretch given from its A end:
-/// the supplies, and the dollars and crew hours for raising any trestle on it.
-pub(crate) fn laying(rules: &Rules, structures: &[Structure], (a, b): (f64, f64)) -> (Materials, f64, f64) {
-    let mut materials = rules.track_materials().scaled(b - a);
-    let (mut dollars, mut hours) = (0.0, 0.0);
+/// What laying track over a stretch of an edge takes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Laying {
+    /// Supplies to be brought to the railhead.
+    pub materials: Materials,
+    /// Dollars for raising the bridges on it, and for sheds and galleries over it.
+    pub bridges: f64,
+    pub guards: f64,
+    /// Crew hours for the bridges.
+    pub hours: f64,
+    /// Man-hours for all of that, for gangs with the tools of 1870.
+    pub work: ManHours,
+}
+
+impl Laying {
+    pub fn dollars(&self) -> f64 {
+        self.bridges + self.guards
+    }
+}
+
+/// What laying track over a stretch of an edge takes beyond the laying itself, the stretch
+/// given from its A end.
+pub(crate) fn laying(rules: &Rules, structures: &[Structure], works: &[LineWork], (a, b): (f64, f64)) -> Laying {
+    let mut out = Laying { materials: rules.track_materials().scaled(b - a), ..Laying::default() };
     for st in structures.iter().filter(|st| st.kind == StructureKind::Trestle) {
         let length = st.overlap(a, b);
         if length > 0.0 {
             let rates = rules.structure_rates(st);
-            materials.timber += rates.timber * length;
-            dollars += rates.dollars * length;
-            hours += rates.hours * length;
+            out.materials.timber += rates.timber * length;
+            out.materials.stone += rates.stone * length;
+            out.materials.iron += rates.iron * length;
+            out.bridges += rates.dollars * length;
+            out.hours += rates.hours * length;
+            if let Some(labour) = &rules.labour {
+                out.work.add(&labour.structure_work(rules, st).scaled(length));
+            }
         }
     }
-    (materials, dollars, hours)
-}
-
-/// What boring the tunnels in a stretch of an edge takes: the spoil, dollars and hours.
-fn boring(rules: &Rules, structures: &[Structure], (a, b): (f64, f64)) -> (f64, f64, f64) {
-    let (mut bore, mut dollars, mut hours) = (0.0, 0.0, 0.0);
-    for st in structures.iter().filter(|st| st.kind == StructureKind::Tunnel) {
-        let length = st.overlap(a, b);
-        if length > 0.0 {
-            let rates = rules.structure_rates(st);
-            bore += rates.bore * length;
-            dollars += rates.dollars * length;
-            hours += rates.hours * length;
+    if let Some(labour) = &rules.labour {
+        for (_, bill) in rules.works_in(labour, works, (a, b), true) {
+            out.guards += bill.dollars;
+            out.work.add(&bill.work);
+            out.materials.add(bill.materials);
         }
     }
-    (bore, dollars, hours)
+    out
 }
 
 /// Looks for somewhere level, not far from the middle of the map and comfortably above

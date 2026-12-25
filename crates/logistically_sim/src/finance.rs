@@ -9,13 +9,14 @@
 //! creditors and every order the player gives is refused.
 use crate::trains::Phase;
 use crate::{Outcome, PLAYER, Refusal, Simulation};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use logistically_core::{GameTime, Money, PartyId, SiteId, Span, TrainId};
 use logistically_economy::{Category, LoanId, Totals};
 
 /// What a sum of money was spent on or earned by, for the accounts of trains, sites and
 /// the line.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum About {
     Train(TrainId),
     Site(SiteId),
@@ -24,7 +25,7 @@ pub(crate) enum About {
 }
 
 /// One sum booked against a train, a site or the line. Income is positive.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Record {
     pub time: GameTime,
     pub about: About,
@@ -32,7 +33,7 @@ pub(crate) struct Record {
     pub amount: Money,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Finance {
     /// The bank, as a party.
     pub bank: Option<PartyId>,

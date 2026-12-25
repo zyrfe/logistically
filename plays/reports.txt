@@ -1,0 +1,35 @@
+# Every report, list and map of the company, opened one after another: play it after
+# `opening.txt`, whose company has something to report. To see one of them, stop there:
+#
+#   cargo run -- --speed paused --play plays/opening.txt --do "key:o,wait:20" --shot shots/money.png
+#
+# Money, page by page.
+key:o, wait:20
+press:Income statement, wait:15, press:Quarters, wait:15, press:Fiscal years, wait:15, press:Months, wait:15
+press:Balance sheet, wait:15
+press:Cash flow, wait:15
+press:By train, wait:15
+press:By route, wait:15
+
+# The lists. Pressing a heading sorts, and pressing it again turns the order round.
+key:x, wait:15, press:Net, wait:10, press:Net, wait:10
+key:h, wait:15, press:Calls a week, wait:10
+key:i, wait:15, press:On the line, wait:15, press:All, wait:15
+key:p, wait:15, press:People, wait:10, scroll:200, wait:5
+key:u, wait:15
+key:k, wait:15
+
+# The news, all of it and of one kind.
+key:n, wait:15, press:Show more, wait:15, press:Business, wait:15
+
+# The map: near, far, and with a layer left out.
+key:m, wait:60, press:Nearer, wait:30, press:Whole country, wait:60, press:Names, wait:15
+press:Names, wait:10, press:Our line, wait:30
+
+# The list of keys, and away with it.
+key:?, wait:15, key:esc, wait:10
+
+# Speeds, size and a tip.
+press:1 min, wait:10, press:Pause, wait:10
+press:A+, wait:10, press:A-, wait:10
+hover:Stations, wait:20, hover:off, wait:5

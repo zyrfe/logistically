@@ -9,6 +9,7 @@
 //! - [`stock`]: a quantity of one commodity sitting somewhere, and the book of them.
 //! - [`ground`]: the question "how high is the land here", asked without the terrain crate.
 //! - [`rng`]: seeded random numbers, so runs repeat.
+//! - [`saved`]: collections written to a saved game in a settled order.
 //! - [`weather`]: the question "what is the weather doing here", asked without the climate
 //!   crate.
 pub mod cargo;
@@ -16,6 +17,7 @@ pub mod ground;
 pub mod id;
 pub mod money;
 pub mod rng;
+pub mod saved;
 pub mod stock;
 pub mod time;
 pub mod weather;
@@ -27,4 +29,4 @@ pub use money::Money;
 pub use rng::Rng;
 pub use stock::{Stock, Stocks};
 pub use time::{Calendar, Date, GameTime, Span, TimeOfDay, Weekday, Weekdays};
-pub use weather::{Conditions, Sky, Steady};
+pub use weather::{Conditions, Normals, Sky, Steady};

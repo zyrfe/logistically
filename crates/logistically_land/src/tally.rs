@@ -1,11 +1,12 @@
 //! What a piece of construction takes: earth, labour, supplies and money. The same count
 //! is kept while the work is done and while an estimate works it out on a sketch, so the
 //! two can be laid side by side.
+use serde::{Deserialize, Serialize};
 use crate::{cover::Work, gangs::ManHours, materials::Materials};
 use logistically_core::Money;
 
 /// Dollars, by what they are for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct Costs {
     /// Felling, grubbing and breaking up what stands on the ground.
     pub clearing: Money,
@@ -16,8 +17,12 @@ pub struct Costs {
     /// Digging fill from beside the line, on top of placing it.
     pub fill_brought: Money,
     pub track: Money,
-    /// Trestles and tunnels.
+    /// Bridges, viaducts, tunnels and culverts.
     pub structures: Money,
+    /// Walls, benches and drains that hold the ground.
+    pub shoring: Money,
+    /// Sheds, galleries, riprap and the like, against snow, rock and water.
+    pub protection: Money,
     pub turnouts: Money,
     /// Pay beyond an ordinary day's: lamps, late shifts, time lost to weather, and what a
     /// contract gang costs over the company's own.
@@ -27,9 +32,12 @@ pub struct Costs {
 }
 
 impl Costs {
-    fn parts(&self) -> [Money; 9] {
+    fn parts(&self) -> [Money; 11] {
         let c = self;
-        [c.clearing, c.earth, c.rock, c.fill_brought, c.track, c.structures, c.turnouts, c.premiums, c.board]
+        [
+            c.clearing, c.earth, c.rock, c.fill_brought, c.track, c.structures, c.shoring, c.protection, c.turnouts,
+            c.premiums, c.board,
+        ]
     }
 
     pub fn total(&self) -> Money {
@@ -43,6 +51,8 @@ impl Costs {
         self.fill_brought += other.fill_brought;
         self.track += other.track;
         self.structures += other.structures;
+        self.shoring += other.shoring;
+        self.protection += other.protection;
         self.turnouts += other.turnouts;
         self.premiums += other.premiums;
         self.board += other.board;
@@ -51,7 +61,7 @@ impl Costs {
 
 /// Everything one or more pieces of line have taken, or would take. Volumes are solid
 /// cubic metres.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Tally {
     /// Cut, parted into earth and rock. With bare crews it is all counted as earth.
     pub earth: f64,
@@ -66,13 +76,16 @@ pub struct Tally {
     pub fill_brought: f64,
     /// Trees and rocks cleared.
     pub clearing: Work,
-    /// Kilograms of blasting powder, for clearing and for cuttings.
+    /// Kilograms of blasting powder, for clearing, cuttings and tunnels.
     pub powder: f64,
     pub materials: Materials,
     pub turnouts: u32,
     /// Man-hours of work done, as with the tools it was done with, by day and in fair
     /// weather. None are counted for bare crews.
     pub hours: ManHours,
+    /// The same work in the man-hours it would take with the hand tools of 1870, whatever it
+    /// was done with: what crew-days are counted in. See [`crate::Practice::crew_day`].
+    pub work: ManHours,
     pub costs: Costs,
 }
 
@@ -99,6 +112,7 @@ impl Tally {
         self.materials.add(other.materials);
         self.turnouts += other.turnouts;
         self.hours.add(&other.hours);
+        self.work.add(&other.work);
         self.costs.add(&other.costs);
     }
 }

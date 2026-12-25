@@ -1,7 +1,7 @@
 //! Works production over time, built from the shipped data.
 use logistically_core::{Catalog, CommodityId, GameTime, PartyId, SiteId, Stocks};
 use logistically_industry::{
-    Deposit, IndustryData, Report, Stall, Works, WorksError, WorksKindId, load_default, tuning,
+    Cause, Deposit, IndustryData, Report, Stall, Works, WorksError, WorksKindId, load_default, tuning,
 };
 
 struct World {
@@ -561,4 +561,83 @@ fn one_early_logging_camp_keeps_the_first_sawmill_busy_without_a_glut() {
     let sawn = mill.capacity / saw.work * saw.input_amount(logs);
     assert!(sawn <= cut && sawn >= 0.9 * cut, "the camp cuts {cut:.0} m3 of logs a day; the mill saws {sawn:.0}");
     assert!(mill.workers < camp.workers, "a mill keeps fewer hands than the camp that feeds it");
+}
+
+fn lost(report: &Report, cause: Cause) -> f64 {
+    report.lost.iter().filter(|(c, _)| *c == cause).map(|(_, d)| d).sum()
+}
+
+#[test]
+fn a_works_says_how_much_of_its_time_each_shortage_cost_it() {
+    let mut w = World::new();
+    let mut mill = w.build("sawmill", 0, None);
+    let recipe = w.recipe("saw_lumber");
+    mill.run_only(recipe).unwrap();
+    // 33 a day of logs' worth of sawing at 1.8 of logs each: four days' logs, then none.
+    let logs = w.id("logs");
+    w.fill(&mill, "lumber", 0.0, 10_000.0);
+    w.fill(&mill, "logs", 1e6, 1e6);
+    let daily = mill.advance(day(1.0), 1.0, &mut w.stocks).unwrap().consumed_of(logs);
+    w.fill(&mill, "logs", daily * 4.0, 1e6);
+    let report = mill.advance(day(11.0), 0.5, &mut w.stocks).unwrap();
+    // At half its hands the logs last eight days, and half of those are lost to hands.
+    assert!(close(report.ran, 4.0), "{report:?}");
+    assert!(close(lost(&report, Cause::Hands), 4.0), "{report:?}");
+    assert!(close(lost(&report, Cause::Input(logs)), 2.0), "{report:?}");
+}
+
+#[test]
+fn a_full_store_is_blamed_for_the_time_it_cost_however_the_time_is_cut_up() {
+    let once = |cuts: u32| {
+        let mut w = World::new();
+        let mut mill = w.build("sawmill", 0, None);
+        let recipe = w.recipe("saw_lumber");
+        mill.run_only(recipe).unwrap();
+        w.fill(&mill, "logs", 1e6, 1e6);
+        let lumber = w.id("lumber");
+        let (mut ran, mut full) = (0.0, 0.0);
+        for i in 1..=cuts {
+            let r = mill.advance(day(30.0 * f64::from(i) / f64::from(cuts)), 1.0, &mut w.stocks).unwrap();
+            assert!(close(r.ran + r.lost.iter().map(|l| l.1).sum::<f64>(), r.days), "{r:?}");
+            ran += r.ran;
+            full += lost(&r, Cause::StoreFull(lumber));
+        }
+        (ran, full)
+    };
+    let (ran, full) = once(1);
+    // Its store holds ten days' work.
+    assert!(close(ran, tuning::STOCK_BUFFER_DAYS) && close(full, 20.0), "{ran} {full}");
+    let (ran, full) = once(97);
+    assert!((ran - 10.0).abs() < 1e-3 && (full - 20.0).abs() < 1e-3, "{ran} {full}");
+}
+
+#[test]
+fn a_works_on_short_time_makes_less_and_says_its_customers_are_why() {
+    let mut w = World::new();
+    let mut mill = w.build("sawmill", 0, None);
+    let recipe = w.recipe("saw_lumber");
+    mill.run_only(recipe).unwrap();
+    w.fill(&mill, "logs", 1e6, 1e6);
+    w.fill(&mill, "lumber", 0.0, 1e6);
+    mill.set_orders(0.6);
+    let report = mill.advance(day(10.0), 1.0, &mut w.stocks).unwrap();
+    assert!(close(report.ran, 6.0) && close(lost(&report, Cause::Orders), 4.0), "{report:?}");
+}
+
+#[test]
+fn a_works_given_more_plant_of_the_same_kind_makes_more_and_wants_more_hands() {
+    let mut w = World::new();
+    let mut mill = w.build("sawmill", 0, None);
+    let recipe = w.recipe("saw_lumber");
+    mill.run_only(recipe).unwrap();
+    w.fill(&mill, "logs", 1e6, 1e6);
+    w.fill(&mill, "lumber", 0.0, 1e6);
+    let lumber = w.id("lumber");
+    let before = mill.advance(day(10.0), 1.0, &mut w.stocks).unwrap().produced_of(lumber);
+    let hands = mill.workers();
+    mill.resize(&w.data, 1.5, &mut w.stocks).unwrap();
+    let after = mill.advance(day(20.0), 1.0, &mut w.stocks).unwrap().produced_of(lumber);
+    assert!(close(after, before * 1.5), "{before} then {after}");
+    assert_eq!(mill.workers(), (f64::from(hands) * 1.5).round() as u32);
+    assert_eq!(mill.mix()[0].1 + mill.mix().iter().skip(1).map(|m| m.1).sum::<f64>(), 1.0, "it still makes what it made");
 }

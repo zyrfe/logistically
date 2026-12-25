@@ -18,6 +18,7 @@ use crate::bookings::{Busy, ConflictView, Working, minutes};
 use crate::turns::{Turn, TurnTime};
 use crate::{Outcome, Refusal, Rules, Simulation, TrainId};
 use logistically_core::{Calendar, GameTime, Span, TimeOfDay, Weekday, Weekdays};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 const DAY: i64 = Span::DAY.0;
@@ -34,14 +35,14 @@ const FROM_MONDAY: [Weekday; 7] = [
 ];
 
 /// A time a train leaves its first stop, on each of a set of days.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Departure {
     pub days: Weekdays,
     pub at: TimeOfDay,
 }
 
 /// When a service runs.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct Timetable {
     pub departures: Vec<Departure>,
     /// For each stop of the service, how long after a turn's booked departure the train
@@ -186,7 +187,7 @@ pub struct TimetableProposal {
 }
 
 /// A service's timetable, and where it has got to in it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Booked {
     pub table: Timetable,
     /// When the next turn to begin is booked to.

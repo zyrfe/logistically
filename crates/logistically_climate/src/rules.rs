@@ -17,6 +17,9 @@ pub struct Rules {
     pub temperature: Temperature,
     pub weather: Weather,
     pub water: Water,
+    /// Left out of what was written before there were regions.
+    #[serde(default)]
+    pub regions: Regions,
     pub snow: Snow,
     pub frost: Frost,
     pub daylight: Daylight,
@@ -90,6 +93,14 @@ pub struct Weather {
     pub winter_spread: f64,
     /// The share of all hours that are wet: about one in eight in the east.
     pub wet_hours: f64,
+    /// How the share of wet hours follows the water that falls, as a power of it, where
+    /// there is more or less than at home. At 1 dry country would have few falls as heavy
+    /// as home's; at 0 as many, all lighter. A judgement between: Las Vegas has about a
+    /// tenth of New York's water and a sixth of its wet days.
+    pub wet_hours_follow: f64,
+    /// The largest share of wet hours in any season anywhere: a judgement, after the
+    /// winters of the coast of Washington.
+    pub most_wet_hours: f64,
     /// How far short of raining the sky clouds over, in spreads of the storm pattern.
     pub cloud_margin: f64,
     /// Rain or snow heavier than this, in millimetres of water an hour, is a storm.
@@ -116,6 +127,68 @@ pub struct Water {
     pub per_kilometre: f64,
     /// The height above which it rises no further, metres.
     pub rises_to: f64,
+}
+
+/// Regions of moisture, away from home. All of it is judgement, but for what is said of a
+/// source; lengths are in kilometres, since they are of the size of the country.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Regions {
+    /// Whether there are any. Without them the whole map has the climate of its latitude.
+    pub varied: bool,
+    /// Within this distance of the origin the climate is the reference one, exactly. Snow
+    /// at a place is taken from the four grid points about it, so this is the 48 km that
+    /// is promised with the diagonal of the grid (45 km) added.
+    pub home: f64,
+    /// The distance at which the regions have full play.
+    pub blended: f64,
+    /// The middles of the dry quarter and the wet one lie between these distances from
+    /// home; the edge of the map is at 524.
+    pub nearest: f64,
+    pub farthest: f64,
+    /// How wide each is: at this distance from the middle six tenths of it is left.
+    pub radius: f64,
+    /// The natural logarithm of what the middle of each has in water against home: -2.2
+    /// is a ninth and 0.7 twice.
+    pub driest: f64,
+    pub wettest: f64,
+    /// The size of the drifts of moisture between, and their spread as a logarithm.
+    pub drift_size: f64,
+    pub drift: f64,
+    /// How far places are shifted to bend the outlines of the regions, and over what
+    /// distance the bending changes.
+    pub bend: f64,
+    pub bend_size: f64,
+    /// How far from home, in one direction, rain comes wholly in the summer season, and in
+    /// the other in the winter one. Between, it goes from home's share to either.
+    pub season_width: f64,
+    /// The part of the way towards winter rain at which rain is even over the year.
+    pub even_at: f64,
+    pub season_size: f64,
+    pub season_drift: f64,
+    /// How far the wet season rises above the average, and the dry one falls below it, at
+    /// either end. Sacramento has 97 mm in January and next to none in July (normals);
+    /// Denver's plains have five times as much in May to July as in midwinter.
+    pub summer_rain: f64,
+    pub winter_rain: f64,
+    /// The least and most a year may have at sea level, millimetres. Yuma has about 80,
+    /// the coast of Washington 2,500 and more.
+    pub least: f64,
+    pub most: f64,
+    /// The height, in metres, above which less falls again, by how much for each
+    /// kilometre, and the share it falls to at the least.
+    pub rises_to: f64,
+    pub falls_per_kilometre: f64,
+    pub falls_to: f64,
+    /// A season with home's water divided by this is as parched as can be.
+    pub parched_at: f64,
+    /// What full dryness adds to midsummer, degrees, and to the daily swing, as a share of
+    /// it, beyond what the clearer sky does.
+    pub parched_heat: f64,
+    pub parched_swing: f64,
+    /// What it adds to the share gained with each kilometre of height. Mountains in dry
+    /// country are far wetter than the plains below: Nevada's have three to five times as
+    /// much.
+    pub parched_per_kilometre: f64,
 }
 
 /// Snow lying on the ground.
@@ -247,6 +320,8 @@ impl Default for Rules {
                 summer_spread: 2.7,
                 winter_spread: 0.2,
                 wet_hours: 0.125,
+                wet_hours_follow: 0.75,
+                most_wet_hours: 0.4,
                 cloud_margin: 1.0,
                 storm_rate: 2.0,
             },
@@ -259,6 +334,7 @@ impl Default for Rules {
                 per_kilometre: 0.4,
                 rises_to: 3000.0,
             },
+            regions: Regions::default(),
             snow: Snow {
                 mixed_band: 1.0,
                 melt_winter: 2.0,
@@ -294,6 +370,40 @@ impl Default for Rules {
                 usual_level: 25.0,
                 usual_kept: 1024,
             },
+        }
+    }
+}
+
+impl Default for Regions {
+    fn default() -> Self {
+        Regions {
+            varied: true,
+            home: 94.0,
+            blended: 160.0,
+            nearest: 350.0,
+            farthest: 410.0,
+            radius: 190.0,
+            driest: 2.2,
+            wettest: 0.7,
+            drift_size: 380.0,
+            drift: 0.25,
+            bend: 70.0,
+            bend_size: 260.0,
+            season_width: 420.0,
+            even_at: 0.45,
+            season_size: 450.0,
+            season_drift: 0.3,
+            summer_rain: 0.75,
+            winter_rain: 0.88,
+            least: 70.0,
+            most: 2600.0,
+            rises_to: 2500.0,
+            falls_per_kilometre: 0.25,
+            falls_to: 0.4,
+            parched_at: 5.0,
+            parched_heat: 3.0,
+            parched_swing: 0.3,
+            parched_per_kilometre: 0.6,
         }
     }
 }

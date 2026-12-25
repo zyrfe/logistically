@@ -7,6 +7,13 @@ fn climate(seed: u64) -> Climate {
     Climate::new(seed, Calendar::new(1870), 45.0)
 }
 
+/// A climate with no regions: only latitude and height tell one place from another.
+fn even(seed: u64) -> Climate {
+    let mut rules = Rules::default();
+    rules.regions.varied = false;
+    Climate::with_rules(seed, Calendar::new(1870), 45.0, rules)
+}
+
 /// Noon on a day counted from 1 January 1870.
 fn noon(day: i64) -> GameTime {
     GameTime(0) + Span::days(day) + Span::hours(12)
@@ -192,7 +199,7 @@ fn snow_lies_above_the_snow_line_and_not_just_below_it() {
 
 #[test]
 fn a_permanent_snowfield_is_not_lost_when_a_new_winter_is_begun() {
-    let sky = climate(8);
+    let sky = even(8);
     let z = sky.z_of(55.0);
     for day in 365..3 * 365 {
         let before = sky.conditions(noon(day), 0.0, z, 4000.0).snow_depth;
@@ -269,7 +276,7 @@ fn the_year_has_the_rain_and_the_wet_hours_the_rules_say() {
 
 #[test]
 fn the_ground_freezes_after_the_air_and_thaws_after_it() {
-    let sky = climate(12);
+    let sky = even(12);
     let outlook = sky.outlook(0.0, sky.z_of(48.0), 200.0);
     let (freezes, thaws) = outlook.frozen_season().expect("the ground freezes in the north");
     let cold = |day: u32| outlook.days[day as usize - 1].temperature < 0.0;

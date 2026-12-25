@@ -7,8 +7,9 @@
 //! the column of another year. High ground, where snow may last a summer, is given two
 //! more years beforehand to build its snowfield.
 use crate::pattern::{Passing, Pattern};
+use crate::region::Regions;
 use crate::rules::Rules;
-use crate::season::{Air, Normals, Season, warmth_of_hour};
+use crate::season::{Air, Local, Season, warmth_of_hour};
 use logistically_core::{Calendar, GameTime, Span};
 use std::sync::OnceLock;
 
@@ -25,6 +26,7 @@ pub struct Basis<'a> {
     pub rules: &'a Rules,
     pub calendar: &'a Calendar,
     pub pattern: &'a Pattern,
+    pub regions: &'a Regions,
 }
 
 impl Basis<'_> {
@@ -127,7 +129,7 @@ impl Passage {
     fn run(
         &self,
         basis: Basis,
-        normals: &Normals,
+        local: &Local,
         elevation: f64,
         days: usize,
         pack: &mut Pack,
@@ -139,11 +141,11 @@ impl Passage {
         for day in 0..days {
             let noon = GameTime(0) + Span::days(self.start + day as i64) + Span::hours(12);
             let season = Season::at(rules, basis.calendar, noon);
-            let sun = (1.0 - normals.half * season.dark) / 2.0;
+            let sun = (1.0 - local.half * season.dark) / 2.0;
             let melt = rules.snow.melt_winter + (rules.snow.melt_summer - rules.snow.melt_winter) * sun;
             let air: [Air; STEPS_PER_DAY] = std::array::from_fn(|n| {
                 let passing = self.at(day * STEPS_PER_DAY + n, 0.5);
-                normals.air(rules, season, hours[n], passing, basis.pattern.mean_wetness, elevation)
+                local.air(rules, season, hours[n], passing, basis.pattern, elevation)
             });
             each(day, &air, pack.lying());
             let snow = pack.depth;
@@ -159,7 +161,7 @@ impl Passage {
 pub struct Column {
     x: f64,
     z: f64,
-    normals: Normals,
+    local: Local,
     passage: Passage,
     /// The years before this one, oldest first, for high ground only.
     before: OnceLock<Vec<Passage>>,
@@ -175,7 +177,7 @@ impl Column {
         Column {
             x,
             z,
-            normals: Normals::at(basis.rules, latitude),
+            local: Local::at(basis.rules, latitude, basis.regions.at(x, z)),
             passage: Passage::new(basis, x, z, start),
             before: OnceLock::new(),
             levels: (0..levels).map(|_| OnceLock::new()).collect(),
@@ -214,12 +216,12 @@ impl Column {
     ) -> Lying {
         let mut pack = Pack::default();
         let snow = &basis.rules.snow;
-        if self.normals.midsummer(basis.rules, elevation) < snow.lasting_below {
+        if self.local.midsummer(basis.rules, elevation) < snow.lasting_below {
             let before = self.before.get_or_init(|| {
                 let mut start = self.start();
                 let mut years: Vec<Passage> = (0..snow.lead_in_years)
                     .map(|_| {
-                        start = basis.year_start(start - 1, self.normals.half < 0.0);
+                        start = basis.year_start(start - 1, self.local.half < 0.0);
                         Passage::new(basis, self.x, self.z, start)
                     })
                     .collect();
@@ -229,10 +231,10 @@ impl Column {
             for (n, year) in before.iter().enumerate() {
                 let end = before.get(n + 1).map_or(self.start(), |next| next.start);
                 let days = (end - year.start) as usize;
-                year.run(basis, &self.normals, elevation, days, &mut pack, |_, _, _| {});
+                year.run(basis, &self.local, elevation, days, &mut pack, |_, _, _| {});
             }
         }
-        self.passage.run(basis, &self.normals, elevation, days, &mut pack, each);
+        self.passage.run(basis, &self.local, elevation, days, &mut pack, each);
         pack.lying()
     }
 }

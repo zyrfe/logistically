@@ -1,10 +1,11 @@
 //! The train dynamics: tractive effort against rolling, grade, curve and air
 //! resistance, and braking. Cheap closed forms; no per-vehicle forces.
+use serde::{Deserialize, Serialize};
 use crate::Rules;
 use crate::vehicle::{BrakeKind, Brakes, VehicleKind};
 
 /// What a consist can do, summed over its vehicles.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Consist {
     /// Including loads, kg.
     pub mass: f64,

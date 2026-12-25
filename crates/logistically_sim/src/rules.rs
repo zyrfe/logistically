@@ -2,7 +2,7 @@
 //! subsystems keep their own (land, rail, industry, handling, economy and towns each
 //! have a rules or tuning module); what is here is how they are wired together and how
 //! a new map is laid out. First guesses for about 1870; expect them to move.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use logistically_core::{Handling, HandlingSet, Money};
 use logistically_handling::{EquipmentKind, StoreKind};
 use logistically_rail::{BrakeKind, Brakes, HoldSpec, Traction, VehicleKind};
@@ -18,11 +18,16 @@ pub struct Price {
     pub make: f64,
     /// Dollars a unit is worth to a works that uses it.
     pub worth_as_input: f64,
+    /// Units a month the dealers of a town sell to the country round it, however small
+    /// the town. Judgement: a market takes what about one works of 1870 makes.
+    pub country_a_month: f64,
+    /// Units a month each household of the town buys.
+    pub household_a_month: f64,
 }
 
 /// A kind of business the map can hold as a prospect: the works it would build and the
 /// recipe it would run.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 pub struct ProspectKind {
     /// Works kind key in the industry data.
     pub works: &'static str,
@@ -194,7 +199,8 @@ pub struct Rules {
     pub told_kept_after: f64,
 
     // ---- The calendar and the weather ------------------------------------------------
-    /// The day a new game begins: month and day of the month.
+    /// The day a new game begins: month and day of the month. The company's year runs from
+    /// January, so its first yearly statement is of a whole year.
     pub opening_day: (u32, u32),
     /// Degrees north of the middle of the map.
     pub home_latitude: f64,
@@ -294,8 +300,8 @@ pub struct Rules {
     /// with passenger trains.
     pub freight_service: f64,
     pub passenger_service: f64,
-    /// Journeys a month each resident of a station town makes to other towns on the
-    /// same passenger service.
+    /// Journeys there and back a month each resident of a station town would make to a
+    /// great city, on a journey costing `journey_usual`; a smaller place draws fewer.
     pub trips_per_person_month: f64,
     /// Fare for one journey, whatever its length, in dollars.
     pub fare: f64,
@@ -322,6 +328,83 @@ pub struct Rules {
     /// minutes lost at each end, for working out commutes.
     pub commute_speed: f64,
     pub commute_overhead: f64,
+
+    // ---- What travellers and the post office go by ----------------------------------
+    /// The hours of the day people will set out and arrive in, as clock hours. Trains at
+    /// other hours bring nobody. Judgement.
+    pub travel_from: f64,
+    pub travel_until: f64,
+    /// Hours it costs to get to one station and from the other. Judgement.
+    pub station_hours: f64,
+    /// Dollars an hour of a traveller's day is worth to them: what a labourer earns.
+    pub hour_worth: f64,
+    /// What an hour of the gap between trains counts for, against an hour on the train:
+    /// with a timetable, when one can stay at home till the train is due, and without.
+    pub booked_gap_weighs: f64,
+    pub unbooked_gap_weighs: f64,
+    /// What an hour spent waiting for a late train counts for.
+    pub waiting_weighs: f64,
+    /// Hours a night away counts for, when there is no train back; and the hours one must
+    /// have in the other town for the journey to be worth making. Judgement.
+    pub night_away_hours: f64,
+    pub errand_hours: f64,
+    /// Journeys fall as the hours they cost rise, by this power.
+    pub journey_elasticity: f64,
+    /// The hours a journey costs at which people travel as often as
+    /// `trips_per_person_month` has it, and the most times oftener they ever will.
+    pub journey_usual: f64,
+    pub trips_most: f64,
+    /// People of a town with this many people in it who draw half the visitors a great
+    /// city would. Judgement.
+    pub town_draws_half: f64,
+    /// Days a week the post office wants the mail to go.
+    pub mail_days_a_week: f64,
+    /// Share of the letters that go by stage when the trains never keep the mail.
+    pub mail_by_stage: f64,
+    /// Calls a week that make a station as good as any for goods. Judgement.
+    pub calls_a_week_enough: f64,
+    /// Days of calls and of goods standing that service is judged on.
+    pub service_days: u32,
+
+    // ---- Markets ----------------------------------------------------------------------
+    /// Months of their sales the dealers' yards hold. Full, they buy no more. Judgement.
+    pub yard_months: f64,
+    /// How full the yards are when dealers begin to pay less, and the share of the price
+    /// they give when the yards are all but full. Judgement.
+    pub glut_from: f64,
+    pub glut_price: f64,
+    /// A store this full has no room.
+    pub store_full: f64,
+
+    // ---- What owners of works do about their service ---------------------------------
+    /// All judgement. Months of its record a works keeps, and how many of the last its
+    /// owners go by when they think of changing its plant.
+    pub record_months: usize,
+    pub plant_months: usize,
+    /// A cause of lost time is named as what limits a works when it cost this share.
+    pub limit_shown_from: f64,
+    /// They enlarge a works that ran at this share of its plant or better, whose store
+    /// was full no more than this share of the time, and whose customers would take at
+    /// least this share of what more it would make.
+    pub plant_ran: f64,
+    pub plant_store_full: f64,
+    pub plant_sold: f64,
+    /// Plant is added or taken out by this much of a works as first built, up to so many
+    /// times that and down to so little.
+    pub plant_step: f64,
+    pub plant_most: f64,
+    pub plant_least: f64,
+    /// They cut back a works that lost this share of its time for want of trains.
+    pub plant_idle: f64,
+    /// Months of costs they keep in hand, and days new plant takes to put in.
+    pub plant_reserve_months: f64,
+    pub plant_build_days: i64,
+    /// Short time: how full its dealers' yards are when a works goes on it, and when it
+    /// comes off; how much is cut or restored each month, and the least it works.
+    pub short_time_from: f64,
+    pub full_time_from: f64,
+    pub short_time_step: f64,
+    pub short_time_least: f64,
 
     // ---- Company towns --------------------------------------------------------------
     /// Rent a month for a company house, in dollars.
@@ -389,17 +472,20 @@ pub struct Rules {
     pub first_train: &'static [&'static str],
 }
 
-/// The prices the generated businesses trade at.
+/// The prices the generated businesses trade at, and how much a market takes. Lumber: the
+/// United States sawed some 13,000 million board feet for its 39 million people about 1870,
+/// or 0.3 cubic metres a month for each household of 4.5; the country round a small town
+/// that is being built buys far more. The rest is judgement.
 pub const PRICES: &[Price] = &[
     // Worth to a sawmill was $6.50: more than the mill could pay once its lumber had
     // paid for sawing and freight, so a mill fed at the offered rates lost money.
-    Price { key: "logs", market: 4.0, make: 0.8, worth_as_input: 5.5 },
-    Price { key: "lumber", market: 16.0, make: 2.0, worth_as_input: 20.0 },
-    Price { key: "sleepers", market: 0.6, make: 0.15, worth_as_input: 0.9 },
-    Price { key: "pit_props", market: 5.0, make: 1.0, worth_as_input: 8.0 },
-    Price { key: "limestone", market: 2.5, make: 0.5, worth_as_input: 4.0 },
-    Price { key: "steam_coal", market: 3.5, make: 0.9, worth_as_input: 5.0 },
-    Price { key: "iron_ore", market: 4.0, make: 1.2, worth_as_input: 6.0 },
+    Price { key: "logs", market: 4.0, make: 0.8, worth_as_input: 5.5, country_a_month: 1700.0, household_a_month: 0.5 },
+    Price { key: "lumber", market: 16.0, make: 2.0, worth_as_input: 20.0, country_a_month: 1300.0, household_a_month: 0.3 },
+    Price { key: "sleepers", market: 0.6, make: 0.15, worth_as_input: 0.9, country_a_month: 4000.0, household_a_month: 0.0 },
+    Price { key: "pit_props", market: 5.0, make: 1.0, worth_as_input: 8.0, country_a_month: 900.0, household_a_month: 0.0 },
+    Price { key: "limestone", market: 2.5, make: 0.5, worth_as_input: 4.0, country_a_month: 3000.0, household_a_month: 0.1 },
+    Price { key: "steam_coal", market: 3.5, make: 0.9, worth_as_input: 5.0, country_a_month: 1200.0, household_a_month: 0.3 },
+    Price { key: "iron_ore", market: 4.0, make: 1.2, worth_as_input: 6.0, country_a_month: 1500.0, household_a_month: 0.0 },
 ];
 
 pub const LOGGING: ProspectKind = ProspectKind {
@@ -493,7 +579,7 @@ impl Default for Rules {
             told_kept_after: 24.0,
             // Judgement: construction can begin at once, with the whole of a building
             // season ahead.
-            opening_day: (4, 1),
+            opening_day: (1, 1),
             // Provisional: the owner has not chosen. Southern Minnesota, central New York.
             home_latitude: 43.0,
             // Judgement: up to the rail head and a little over.
@@ -565,7 +651,9 @@ impl Default for Rules {
 
             freight_service: 0.3,
             passenger_service: 0.5,
-            trips_per_person_month: 0.4,
+            // Judgement: as many travellers on two trains a day as there were when every
+            // resident of a station town set out 0.4 times a month whatever the service.
+            trips_per_person_month: 0.36,
             platform_kept_clear: 0.25,
             fare: 0.6,
             passenger_tonnes: 0.08,
@@ -579,6 +667,56 @@ impl Default for Rules {
             road_reach: 40_000.0,
             commute_speed: 8.0,
             commute_overhead: 15.0,
+
+            travel_from: 5.0,
+            travel_until: 22.0,
+            station_hours: 0.5,
+            // $30 a month for some 26 days of ten hours.
+            hour_worth: 0.12,
+            // Wardman's review of British practice (2016) has a minute of headway count
+            // for a minute of travel when trains are frequent, and for 0.33 to 0.53 when
+            // they are two hours apart and people go by the timetable. Judgement that the
+            // lower figure holds for longer gaps, and the higher without a timetable.
+            booked_gap_weighs: 0.33,
+            unbooked_gap_weighs: 1.0,
+            // The same source: waiting is customarily valued at twice the time aboard.
+            waiting_weighs: 2.0,
+            night_away_hours: 5.0,
+            errand_hours: 3.0,
+            // The same source: British practice uses 0.70 to 1.10 for this. Judgement
+            // that travellers of 1870 were much the same.
+            journey_elasticity: 0.9,
+            // Judgement: two trains a day each way at good hours, a day return.
+            journey_usual: 9.0,
+            trips_most: 1.5,
+            town_draws_half: 500.0,
+            // Judgement: every day but Sunday.
+            mail_days_a_week: 6.0,
+            mail_by_stage: 0.7,
+            calls_a_week_enough: 6.0,
+            service_days: 35,
+
+            yard_months: 1.0,
+            glut_from: 0.5,
+            glut_price: 0.5,
+            store_full: 0.95,
+
+            record_months: 24,
+            plant_months: 6,
+            limit_shown_from: 0.05,
+            plant_ran: 0.85,
+            plant_store_full: 0.05,
+            plant_sold: 0.75,
+            plant_step: 0.25,
+            plant_most: 2.0,
+            plant_least: 0.5,
+            plant_idle: 0.5,
+            plant_reserve_months: 2.0,
+            plant_build_days: 60,
+            short_time_from: 0.65,
+            full_time_from: 0.4,
+            short_time_step: 0.2,
+            short_time_least: 0.2,
 
             company_rent: 4.0,
 
@@ -629,6 +767,13 @@ impl Default for Rules {
 }
 
 impl Rules {
+    /// Wages and upkeep a month of a works with these hands and this much money in its
+    /// plant.
+    pub fn works_month_costs(&self, workers: u32, plant: Money) -> Money {
+        let wage = self.wage_unskilled * (1.0 - self.skilled_share) + self.wage_skilled * self.skilled_share;
+        Money::dollars(f64::from(workers) * wage) + plant.scaled(self.upkeep_share)
+    }
+
     pub fn price(&self, key: &str) -> Option<&Price> {
         self.prices.iter().find(|p| p.key == key)
     }

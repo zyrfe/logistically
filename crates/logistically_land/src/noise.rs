@@ -1,6 +1,10 @@
 //! Gradient noise and the shape of the untouched land.
+use crate::relief::{
+    self, Point,
+    tuning::{HANDOVER, HANDOVER_VALLEY, HANDOVER_WANDER, HOME},
+};
 
-fn hash(ix: i32, iz: i32, seed: u32) -> u32 {
+pub(crate) fn hash(ix: i32, iz: i32, seed: u32) -> u32 {
     let mut h = seed
         ^ (ix as u32).wrapping_mul(0x8515_7AF5)
         ^ (iz as u32).wrapping_mul(0x27D4_EB2F);
@@ -66,33 +70,114 @@ pub fn ridged(x: f64, z: f64, octaves: u32, seed: u32) -> f32 {
     sum / total
 }
 
-fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The land before anyone touches it. Broad basins and uplands, rolling hills everywhere,
-/// and mountain ranges only where a slow-varying mask allows them, so there is open
-/// country to cross and high ground to get round or through.
+/// The land before anyone touches it, wholly given by its seed. Round home it is rolling
+/// hills with ranges here and there ([`home_shape`]); beyond, the country at large
+/// ([`crate::relief`]) with hills and crags of the same kind standing on it.
 #[derive(Clone, Copy, Debug)]
 pub struct Generator {
     pub seed: u32,
 }
 
+/// Bends the coordinates a little so features do not line up with the axes.
+fn bend(x: f64, z: f64, s: u32) -> (f64, f64) {
+    (
+        x + 900.0 * f64::from(fbm(x / 6000.0, z / 6000.0, 2, s ^ 0x11)),
+        z + 900.0 * f64::from(fbm(x / 6000.0 + 31.7, z / 6000.0 - 12.3, 2, s ^ 0x12)),
+    )
+}
+
+/// The land near home, in bent coordinates: broad basins and uplands, rolling hills
+/// everywhere, and mountain ranges only where a slow-varying mask allows them. Saved games
+/// and scripted plays stand on it, so it may not change by a bit.
+pub(crate) fn home_shape(wx: f64, wz: f64, s: u32) -> f32 {
+    let continent = fbm(wx / 30_000.0, wz / 30_000.0, 3, s ^ 0x01);
+    let range = smoothstep(0.02, 0.45, fbm(wx / 18_000.0, wz / 18_000.0, 3, s ^ 0x02));
+    let hills = fbm(wx / 3500.0, wz / 3500.0, 4, s ^ 0x03);
+    let detail = fbm(wx / 500.0, wz / 500.0, 3, s ^ 0x04);
+    let ridge = ridged(wx / 7000.0, wz / 7000.0, 5, s ^ 0x05);
+    60.0 + continent * 140.0
+        + hills * (25.0 + 90.0 * range)
+        + ridge * ridge * 900.0 * range
+        + detail * (2.0 + 6.0 * range)
+}
+
+/// The land away from home, in bent coordinates.
+fn country_shape(country: Point, wx: f64, wz: f64, s: u32) -> f32 {
+    // The same hills as home's, so that where the two meet they are one landscape. They
+    // stand mostly above the grid's height, which is that of the valley floors.
+    let hills = fbm(wx / 3500.0, wz / 3500.0, 4, s ^ 0x03) + 0.3;
+    let detail = fbm(wx / 500.0, wz / 500.0, 3, s ^ 0x04);
+    let crags = if country.crags > 0.5 {
+        let ridge = ridged(wx / 7000.0, wz / 7000.0, 5, s ^ 0x05);
+        country.crags * ridge * ridge
+    } else {
+        0.0
+    };
+    country.height + country.hills * hills + crags + detail * (0.8 + 0.025 * country.hills + 0.006 * country.crags)
+}
+
 impl Generator {
     pub fn height(&self, x: f64, z: f64) -> f32 {
         let s = self.seed;
-        // Bend the coordinates a little so features do not line up with the axes.
-        let wx = x + 900.0 * f64::from(fbm(x / 6000.0, z / 6000.0, 2, s ^ 0x11));
-        let wz = z + 900.0 * f64::from(fbm(x / 6000.0 + 31.7, z / 6000.0 - 12.3, 2, s ^ 0x12));
-        let continent = fbm(wx / 30_000.0, wz / 30_000.0, 3, s ^ 0x01);
-        let range = smoothstep(0.02, 0.45, fbm(wx / 18_000.0, wz / 18_000.0, 3, s ^ 0x02));
-        let hills = fbm(wx / 3500.0, wz / 3500.0, 4, s ^ 0x03);
-        let detail = fbm(wx / 500.0, wz / 500.0, 3, s ^ 0x04);
-        let ridge = ridged(wx / 7000.0, wz / 7000.0, 5, s ^ 0x05);
-        60.0 + continent * 140.0
-            + hills * (25.0 + 90.0 * range)
-            + ridge * ridge * 900.0 * range
-            + detail * (2.0 + 6.0 * range)
+        let (wx, wz) = bend(x, z, s);
+        let out = x * x + z * z;
+        if out <= HOME * HOME {
+            return home_shape(wx, wz, s);
+        }
+        let country = relief::with(s, |relief| relief.at(wx, wz));
+        let mut own = 1.0;
+        if out < (HOME + HANDOVER_WANDER + HANDOVER).powi(2) {
+            let wander = 0.5 + 0.5 * f64::from(perlin(x / 40_000.0, z / 40_000.0, s ^ 0x21)).clamp(-1.0, 1.0);
+            let from = HOME + HANDOVER_WANDER * wander;
+            let sooner = 1.0 + (HANDOVER_VALLEY - 1.0) * country.valley;
+            own = smoothstep(0.0, 1.0, ((out.sqrt() - from) / HANDOVER) as f32 * sooner);
+            if own <= 0.0 {
+                return home_shape(wx, wz, s);
+            }
+        }
+        let country = country_shape(country, wx, wz, s);
+        if own >= 1.0 {
+            return country;
+        }
+        let home = home_shape(wx, wz, s);
+        home + (country - home) * own
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The old generator's heights at 5,109 points within 48 km of the origin, hashed bit
+    /// by bit before the map was enlarged.
+    #[test]
+    fn home_is_what_it_was_to_the_last_bit() {
+        for (seed, was) in [
+            (1870, 0x75F0_9FF1_B0AE_4BD0),
+            (1, 0xD310_33A8_6CD4_1F72),
+            (7, 0xD3E4_B052_AEBB_2799),
+            (42, 0x09FE_3FEF_3EC3_FCAE),
+            (0xDEAD_BEEF, 0x13C8_6B2F_87E8_A88Au64),
+        ] {
+            let land = Generator { seed };
+            let mut hash = 0xCBF2_9CE4_8422_2325u64;
+            for iz in -40..=40 {
+                for ix in -40..=40 {
+                    let (x, z) = (f64::from(ix) * 1187.3 + 0.37 * f64::from(iz), f64::from(iz) * 1193.9);
+                    if x * x + z * z > 48_000.0 * 48_000.0 {
+                        continue;
+                    }
+                    for byte in land.height(x, z).to_bits().to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+                    }
+                }
+            }
+            assert_eq!(hash, was, "seed {seed}");
+        }
     }
 }

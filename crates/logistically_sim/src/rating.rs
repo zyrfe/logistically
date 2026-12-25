@@ -5,6 +5,7 @@
 //! slow speed a loaded train climbs at, up the hardest place on the way (the ruling
 //! grade), on the rails and in the cold of an ordinary winter's day. Trains are loaded to
 //! the rating and no further, so that one which leaves can get there.
+use serde::{Deserialize, Serialize};
 use crate::trains::{Service, Stop};
 use crate::{Outcome, Refusal, Simulation, TerminalId, TrainId};
 use glam::DVec2;
@@ -13,7 +14,7 @@ use logistically_rail::physics::{self, Consist, Track};
 use logistically_rail::{Call, Destination, Dir, EdgeId, EdgePass, Extent, KindId, TrackPos};
 
 /// The hardest place on one leg, and what the engine can take over it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Ruling {
     /// Rise over run, the way the train goes.
     pub grade: f64,
@@ -25,7 +26,7 @@ pub(crate) struct Ruling {
 }
 
 /// How the railway says a leg would be run, with nothing else on the line.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct LegPlan {
     /// Seconds from setting out to coming to a stand.
     pub seconds: f64,
@@ -40,7 +41,7 @@ pub(crate) struct LegPlan {
 }
 
 /// What is known of one leg of a service before it is run.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct LegWork {
     pub ruling: Option<Ruling>,
     pub plan: Option<LegPlan>,

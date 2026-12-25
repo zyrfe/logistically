@@ -26,4 +26,4 @@ pub use data::{
 pub use deposit::{Deposit, DepositError, Reserve, Survey};
 pub use load::{LoadError, load_default, load_dir, load_sources};
 pub use validate::{Problem, availability, validate};
-pub use works::{Refused, Report, Stall, Works, WorksError};
+pub use works::{Cause, Refused, Report, Stall, Works, WorksError, add_lost};

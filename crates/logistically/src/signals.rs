@@ -39,7 +39,15 @@ pub struct SignalsPlugin;
 impl Plugin for SignalsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Posts>()
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, (keep, set_arms).chain().after(crate::sim::tick));
+    }
+}
+
+/// The world has been replaced: its signals go.
+fn forget(mut commands: Commands, mut posts: ResMut<Posts>) {
+    for (_, entity) in std::mem::take(&mut *posts).standing {
+        commands.entity(entity).despawn();
     }
 }
 

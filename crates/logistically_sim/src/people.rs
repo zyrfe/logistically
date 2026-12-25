@@ -3,6 +3,7 @@
 use crate::map::SiteKind;
 use crate::trains::Phase;
 use crate::{Outcome, PLAYER, Refusal, Simulation, TerminalId};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use logistically_core::{GameTime, Money, PartyId, SiteId, TownId};
 use logistically_economy::Category;
@@ -12,14 +13,14 @@ use logistically_towns::{
 };
 
 /// The farms and trades round a town, as an employer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Hinterland {
     pub site: SiteId,
     pub town: TownId,
     pub openings: [u32; 2],
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct People {
     pub hinterland: Vec<Hinterland>,
     /// Daily trips by passenger train from towns to sites, as last worked out.
@@ -30,6 +31,8 @@ pub(crate) struct People {
     /// The post office, as a party, and whether the railway carries the mail.
     pub post_office: Option<PartyId>,
     pub carries_mail: bool,
+    /// Since when it has carried it.
+    pub mail_since: Option<GameTime>,
     /// When the towns were last brought up to date.
     pub last_day: Option<GameTime>,
 }
@@ -147,16 +150,21 @@ impl Simulation {
             };
             let t = TerminalId(i as u32);
             let mut service: f64 = 0.0;
+            // Each service counts by how well it can be relied on: goods trains by how
+            // often anything calls, passenger trains by how easy they make a journey.
+            let (regular, ease) = (self.regularity(t), self.ease_of_travel(town));
             for (stops, passengers) in &routes {
                 if stops.contains(&t) {
-                    service += self.rules.freight_service;
+                    service += self.rules.freight_service * regular;
                     if *passengers {
-                        service += self.rules.passenger_service;
+                        service += self.rules.passenger_service * ease;
                     }
                 }
             }
             if service > 0.0 {
-                out.push(TownConditions { town, service: service.min(1.0), goods: town_tuning::DEFAULT_GOODS });
+                // What wagons bring any town, and what the trains bring this one.
+                let goods = town_tuning::DEFAULT_GOODS + (1.0 - town_tuning::DEFAULT_GOODS) * self.town_supplied(town);
+                out.push(TownConditions { town, service: service.min(1.0), goods });
             }
         }
         out
@@ -273,7 +281,12 @@ impl Simulation {
 
     /// Travellers and mail turning up at platforms and post offices, by the hour.
     pub(crate) fn run_platforms(&mut self) {
+        // Nobody comes down to the station in the night.
+        let (from, until) = (self.rules.travel_from, self.rules.travel_until);
+        let hour = self.calendar().time_of_day(self.now()).as_hours();
+        let awake = if (from..until).contains(&hour) { 24.0 / (until - from) } else { 0.0 };
         let hours = self.rules.days_per_month * 24.0;
+        let kept = self.mail_kept_lately();
         let home_station = self.station_of(self.home_town);
         for i in 0..self.stations.len() {
             let t = TerminalId(i as u32);
@@ -284,7 +297,7 @@ impl Simulation {
             if let Some(platform) = self.stations[i].store_for(self.passengers)
                 && self.routes().iter().any(|(stops, passengers)| *passengers && stops.contains(&t))
             {
-                let mut people = population * self.rules.trips_per_person_month / hours;
+                let mut people = self.journeys_from(town) * awake / hours;
                 if Some(t) == home_station {
                     let coming: f64 = self
                         .people
@@ -293,7 +306,7 @@ impl Simulation {
                         .filter(|(to, _)| self.station_of(**to).is_some_and(|b| self.passenger_link(t, b)))
                         .map(|(_, n)| *n)
                         .sum();
-                    people += coming / hours;
+                    people += coming * awake / hours;
                 }
                 let put = self.stocks.put(platform, people.min(self.room_to_wait(platform)));
                 crate::Tally::add(&mut self.tally.came, self.passengers, put);
@@ -301,7 +314,9 @@ impl Simulation {
             if self.people.carries_mail
                 && let Some(bags) = self.stations[i].store_for(self.mail)
             {
-                let tonnes = population * self.rules.mail_per_person_month / hours;
+                // Letters go by the stage when the train cannot be relied on.
+                let by_stage = self.rules.mail_by_stage * (1.0 - kept);
+                let tonnes = population * self.rules.mail_per_person_month * (1.0 - by_stage) / hours;
                 let put = self.stocks.put(bags, tonnes.min(self.room_to_wait(bags)));
                 crate::Tally::add(&mut self.tally.came, self.mail, put);
             }

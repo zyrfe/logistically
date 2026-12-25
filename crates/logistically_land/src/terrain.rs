@@ -2,18 +2,21 @@
 //! where they have been changed.
 use crate::noise::Generator;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
 };
 use logistically_core::Ground;
 
+mod saved;
+
 /// Metres between height samples.
 pub const CELL: f32 = 2.0;
 /// Samples along one side of a stored tile.
 pub const TILE: i32 = 64;
 /// The world runs from `-WORLD_HALF` to `WORLD_HALF` metres on both axes.
-pub const WORLD_HALF: f64 = 32_768.0;
+pub const WORLD_HALF: f64 = 524_288.0;
 
 /// A hasher for tile coordinates: they are already well spread, so mixing is enough.
 #[derive(Default)]
@@ -66,7 +69,7 @@ pub struct StoredTile<'a> {
 }
 
 /// An inclusive rectangle of samples.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct SampleRect {
     pub min: (i32, i32),
     pub max: (i32, i32),
@@ -377,5 +380,28 @@ mod tests {
             .unwrap();
         let there = terrain.height_at(f64::from(slanted.x), f64::from(slanted.z));
         assert!((slanted.y - there).abs() < 0.5);
+    }
+
+    /// Half a million metres out, samples are still told apart, edits still land where they
+    /// were made, and a ray finds the ground to within what an `f32` can say of a place.
+    #[test]
+    fn the_far_corners_of_the_map_are_as_exact_as_home() {
+        let mut terrain = Terrain::new(7);
+        for (sx, sz) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (ix, iz) = (sx * 260_001, sz * 259_999);
+            let (x, z) = (f64::from(ix) * 2.0, f64::from(iz) * 2.0);
+            assert!(x.abs() < WORLD_HALF && z.abs() < WORLD_HALF);
+            let beside = terrain.sample(ix + 1, iz);
+            assert_eq!(terrain.height_at(x, z), terrain.sample(ix, iz));
+            terrain.set_sample(ix, iz, 700.0);
+            assert_eq!(terrain.height_at(x, z), 700.0);
+            assert_eq!(terrain.sample(ix + 1, iz), beside);
+            let (rx, rz) = (x + 401.0, z + 333.0);
+            let ground = terrain.height_at(rx, rz);
+            let from = Vec3::new(rx as f32, ground + 900.0, rz as f32);
+            let hit = terrain.raycast(from, Vec3::NEG_Y, 5_000.0).unwrap();
+            assert!((hit.y - ground).abs() < 0.1, "{} against {ground}", hit.y);
+        }
+        assert_eq!(terrain.stored_tiles(), 4);
     }
 }

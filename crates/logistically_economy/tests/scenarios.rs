@@ -672,3 +672,62 @@ fn a_works_keeps_its_working_capital_in_hand_when_it_opens() {
     assert_eq!(b.invested, Money::dollars(6_000.0), "only the works is sunk");
     assert_eq!(total_cost(&e, b.party, Category::Capital), Money::dollars(6_000.0));
 }
+
+/// A colliery that guaranteed the railway 600 tonnes a month to the city.
+fn guaranteed_colliery() -> (Economy, SiteId) {
+    let mine = SiteId(10);
+    let mut e = world();
+    let need = Need::output(COAL, CITY, 1000.0, Money::dollars(4.0), Money::dollars(1.0));
+    let id = e.add_business(spec(10, mine, need, 100.0, 0.0, 50_000.0, true)).unwrap();
+    e.report_site(SiteStatus::new(mine, 1.0).with_stock(COAL, 0.0, 400.0)).unwrap();
+    e.refresh_offers(&AltTable::new());
+    let terms = shapes::traffic_guarantee(Flow::new(COAL, Some(mine), Some(CITY)), Money::dollars(1.0), 600.0, Money::dollars(0.5), 24);
+    let (_, verdict) = e.propose(PLAYER, Counterparty::Business(id), terms).unwrap();
+    assert_eq!(verdict, Verdict::Accept);
+    month(&mut e, &AltTable::new(), &[(mine, CITY, COAL, 600.0, PLAYER)]);
+    (e, mine)
+}
+
+#[test]
+fn a_shipper_pays_no_penalty_for_goods_the_railway_carried_to_another_customer() {
+    let (mut e, mine) = guaranteed_colliery();
+    month(&mut e, &AltTable::new(), &[(mine, TOWN, COAL, 700.0, PLAYER)]);
+    assert_eq!(total_income(&e, PLAYER, Category::Penalty), Money::ZERO);
+    // It does pay when it had nothing to send anywhere.
+    month(&mut e, &AltTable::new(), &[(mine, TOWN, COAL, 100.0, PLAYER)]);
+    assert_eq!(total_income(&e, PLAYER, Category::Penalty), Money::dollars(250.0));
+}
+
+#[test]
+fn a_shipper_whose_store_the_railway_let_fill_up_pays_no_penalty() {
+    let (mut e, mine) = guaranteed_colliery();
+    e.report_site(SiteStatus::new(mine, 1.0).with_stock(COAL, 400.0, 400.0)).unwrap();
+    month(&mut e, &AltTable::new(), &[]);
+    assert_eq!(total_income(&e, PLAYER, Category::Penalty), Money::ZERO);
+    // Nor for what it carted to the station and no train took.
+    e.report_site(SiteStatus::new(mine, 1.0).with_stock(COAL, 100.0, 400.0).with_goods_at_station(COAL, 500.0)).unwrap();
+    month(&mut e, &AltTable::new(), &[]);
+    assert_eq!(total_income(&e, PLAYER, Category::Penalty), Money::ZERO);
+}
+
+#[test]
+fn goods_sold_where_the_dealers_have_too_many_fetch_less() {
+    let (mut e, mine) = guaranteed_colliery();
+    let party = PartyId(10);
+    let full = total_income(&e, party, Category::Sales);
+    e.set_price_share(CITY, COAL, 0.5);
+    month(&mut e, &AltTable::new(), &[(mine, CITY, COAL, 600.0, PLAYER)]);
+    assert_eq!(total_income(&e, party, Category::Sales) - full, full.scaled(0.5));
+}
+
+#[test]
+fn a_business_that_enlarges_pays_for_it_and_needs_more_moved() {
+    let (mut e, mine) = guaranteed_colliery();
+    let id = e.business_at(mine).unwrap().id;
+    let cash = e.cash(PartyId(10));
+    e.resize_business(id, 1.25, Money::dollars(125.0), Money::dollars(3_000.0)).unwrap();
+    assert_eq!(e.cash(PartyId(10)), cash - Money::dollars(3_000.0));
+    let b = e.business(id).unwrap();
+    assert_eq!(b.needs[0].per_month, 1250.0);
+    assert_eq!(b.fixed_per_month, Money::dollars(125.0));
+}

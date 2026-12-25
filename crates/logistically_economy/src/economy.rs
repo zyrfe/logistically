@@ -6,7 +6,7 @@
 //!
 //! Month-end settlement lives in `settle.rs`; this file holds the inputs, proposals,
 //! signing and ownership.
-use crate::EconomyError;
+use crate::{EconomyError, shapes, tuning};
 use crate::business::{Business, BusinessId, BusinessSpec, Direction, Policy, SiteStatus, Stage};
 use crate::deal::{
     Clause, Condition, Counterparty, Deal, DealId, DealStatus, Flow, Proposal, ProposalId,
@@ -15,20 +15,21 @@ use crate::deal::{
 use crate::judge::{self, Verdict, View};
 use crate::ledger::{Category, Ledger};
 use crate::pricing::{self, AltTransport, Offer};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use logistically_core::{Calendar, CommodityId, GameTime, Money, PartyId, SiteId, Span};
 
 /// Whether businesses and public bodies haggle. The owner has left this open; with
 /// `TakeItOrLeaveIt` every proposal is simply accepted or refused, and objections are
 /// still reported so the player knows why.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Negotiation {
     Negotiable,
     TakeItOrLeaveIt,
 }
 
 /// Cargo that arrived. Wired from the trains and handling crates.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Delivery {
     pub time: GameTime,
     pub from: SiteId,
@@ -40,7 +41,7 @@ pub struct Delivery {
 }
 
 /// Something that happened, for the game to show or act on.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Event {
     BusinessFounded(BusinessId),
     BusinessStruggling(BusinessId),
@@ -84,13 +85,16 @@ pub enum Event {
     },
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Economy {
     pub(crate) calendar: Calendar,
     pub(crate) negotiation: Negotiation,
     pub(crate) now: GameTime,
     pub(crate) next_close: GameTime,
     pub(crate) businesses: Vec<Business>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) by_site: HashMap<SiteId, BusinessId>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) by_party: HashMap<PartyId, BusinessId>,
     pub(crate) bodies: Vec<PublicBody>,
     pub(crate) railways: Vec<PartyId>,
@@ -99,14 +103,20 @@ pub struct Economy {
     /// Active deals with clauses counting a railway's traffic, by (railway, commodity,
     /// origin), so a delivery finds its clauses without scanning every deal. Flows open
     /// at the origin are filed under `None`.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) by_carriage: HashMap<(PartyId, CommodityId, Option<SiteId>), Vec<usize>>,
     /// Active deals by counterparty party.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) by_counterparty: HashMap<PartyId, Vec<usize>>,
     pub(crate) ledger: Ledger,
     pub(crate) offers: Vec<Offer>,
     /// Per business, per need: the alternative cost last seen.
     pub(crate) alternatives: Vec<Vec<Option<Money>>>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     pub(crate) market_prices: HashMap<(SiteId, CommodityId), Money>,
+    /// The share of its price a commodity fetches in each market whose dealers have more
+    /// than they can sell. Those not listed fetch all of it.
+    pub(crate) price_shares: BTreeMap<(SiteId, CommodityId), f64>,
     pub(crate) arrivals: Vec<(PartyId, SiteId, GameTime)>,
     pub(crate) events: Vec<Event>,
 }
@@ -131,6 +141,7 @@ impl Economy {
             offers: Vec::new(),
             alternatives: Vec::new(),
             market_prices: HashMap::new(),
+            price_shares: BTreeMap::new(),
             arrivals: Vec::new(),
             events: Vec::new(),
         }
@@ -338,6 +349,62 @@ impl Economy {
     /// The market price in force at a site for a commodity, after competition.
     pub fn market_price(&self, site: SiteId, commodity: CommodityId) -> Option<Money> {
         self.market_prices.get(&(site, commodity)).copied()
+    }
+
+    /// The dealers of a market will now give this share (0 to 1) of the price for a
+    /// commodity: less than all of it when they have more in hand than they can sell.
+    pub fn set_price_share(&mut self, site: SiteId, commodity: CommodityId, share: f64) {
+        if share >= 1.0 || !share.is_finite() {
+            self.price_shares.remove(&(site, commodity));
+        } else {
+            self.price_shares.insert((site, commodity), share.max(0.0));
+        }
+    }
+
+    pub fn price_share(&self, site: SiteId, commodity: CommodityId) -> f64 {
+        self.price_shares.get(&(site, commodity)).copied().unwrap_or(1.0)
+    }
+
+    /// An open business has paid `cost` out of its own till to change its plant: from now
+    /// on every need of it is `by` times what it was, and its costs by the month are
+    /// `fixed_per_month`.
+    pub fn resize_business(&mut self, id: BusinessId, by: f64, fixed_per_month: Money, cost: Money) -> Result<(), EconomyError> {
+        if !(by.is_finite() && by > 0.0) || fixed_per_month < Money::ZERO || cost < Money::ZERO {
+            return Err(EconomyError::NegativeAmount);
+        }
+        let b = self.businesses.get_mut(id.index()).ok_or(EconomyError::UnknownBusiness)?;
+        for need in &mut b.needs {
+            need.per_month *= by;
+        }
+        b.fixed_per_month = fixed_per_month;
+        b.invested += cost;
+        let party = b.party;
+        self.ledger.transfer(self.now, Some(party), None, cost, Category::Capital, None)
+    }
+
+    /// An open business asks any railway to put up `amount` toward more plant, for the
+    /// share of profit a prospect would give, at the rate it pays now. False if it is
+    /// asking already, or has nothing it would ship.
+    pub fn ask_for_capital(&mut self, id: BusinessId, amount: Money) -> bool {
+        let asking = self
+            .proposals
+            .iter()
+            .any(|p| p.status == ProposalStatus::Open && p.from_counterparty && p.counterparty == Counterparty::Business(id));
+        let Some(b) = self.businesses.get(id.index()).filter(|b| b.is_open() && !asking) else {
+            return false;
+        };
+        let Some((i, n)) = b.needs.iter().enumerate().find(|(_, n)| n.direction == Direction::Out) else {
+            return false;
+        };
+        let (from, to) = b.ends(n);
+        let agreed = self.active_deals().filter(|d| d.counterparty_party == b.party).find_map(|d| d.terms.rate_for(n.commodity, from, to));
+        let Some(rate) = agreed.or_else(|| self.offers.iter().find(|o| o.business == id && o.need == i).map(|o| o.per_unit)) else {
+            return false;
+        };
+        let flow = Flow::new(n.commodity, Some(from), Some(to));
+        let terms = shapes::revenue_share_venture(flow, rate, amount, tuning::ASK_PROFIT_SHARE, tuning::ASK_MONTHS);
+        self.post_ask(id, terms);
+        true
     }
 
     /// Events since the last call.
@@ -644,8 +711,17 @@ impl Economy {
                 .market_prices
                 .get(&(n.counterpart, n.commodity))
                 .copied()
-                .unwrap_or(n.counterpart_price),
+                .unwrap_or(n.counterpart_price)
+                .scaled(self.price_share(n.counterpart, n.commodity)),
         }
+    }
+
+    /// What a business gets for a unit of an output sold at a place: the price it reckons
+    /// on, as far as the dealers there will give it.
+    pub(crate) fn proceeds_at(&self, b: &Business, need: usize, to: SiteId) -> Money {
+        let n = &b.needs[need];
+        let price = self.market_prices.get(&(n.counterpart, n.commodity)).copied().unwrap_or(n.counterpart_price);
+        price.scaled(self.price_share(to, n.commodity))
     }
 
     /// Units a month that businesses other than `except` ship on a flow.

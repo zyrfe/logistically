@@ -15,6 +15,7 @@ use crate::{
     terrain::{CELL, Sampler, Terrain, between_samples},
 };
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Metres between the points at which the depth of earth is worked out.
@@ -89,7 +90,7 @@ impl Default for GeologyRules {
 
 /// Something dug out, parted into earth and rock: cubic metres, or metres of depth where
 /// a single column is asked about.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Dug {
     pub earth: f64,
     pub rock: f64,

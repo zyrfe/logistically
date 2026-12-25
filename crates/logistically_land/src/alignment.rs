@@ -4,12 +4,13 @@
 //! heading is `(cos, sin)` in `(x, z)`. Positive curvature turns toward increasing
 //! heading.
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
 /// Below this curvature a segment is treated as straight (a radius of 1000 km).
 const STRAIGHT: f64 = 1e-6;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Segment {
     pub start: DVec2,
     pub heading: f64,

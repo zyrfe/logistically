@@ -21,6 +21,7 @@ use crate::trains::{Phase, Service};
 use crate::{Simulation, TrainId};
 use logistically_core::{GameTime, Span};
 use logistically_rail::{TrackPos, TrainStatus};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
@@ -31,7 +32,7 @@ const TRY_EVERY: i64 = 300;
 const TRIES: usize = 24;
 
 /// A wait in a loop still to come.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Waiting {
     pub at: TrackPos,
     /// Which visit of the leg it comes at the end of.
@@ -45,7 +46,7 @@ pub(crate) struct Waiting {
 }
 
 /// What keeps a train from setting out.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Kept {
     /// The train whose booking it is.
     pub train: TrainId,

@@ -1,4 +1,5 @@
-//! Screenshots: F2 at any time, or `--shot PATH` to take one and quit.
+//! Screenshots: F2 at any time, or `--shot PATH` to take one and quit. A script can take
+//! more on the way, with its step `shot:NAME`.
 use crate::{Launch, camera::Offscreen};
 use bevy::{
     prelude::*,
@@ -24,7 +25,22 @@ pub struct ShotPlugin;
 
 impl Plugin for ShotPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (on_key, on_launch));
+        app.init_resource::<Asked>().add_systems(Update, (on_key, on_script, on_launch));
+    }
+}
+
+/// Pictures a script has asked for, by name.
+#[derive(Resource, Default)]
+pub struct Asked(pub Vec<String>);
+
+/// Takes the pictures a script asks for, beside the one the run ends with.
+fn on_script(mut asked: ResMut<Asked>, launch: Res<Launch>, mut commands: Commands, offscreen: Option<Res<Offscreen>>) {
+    if asked.0.is_empty() {
+        return;
+    }
+    let folder = launch.shot.as_ref().and_then(|path| path.parent()).unwrap_or(std::path::Path::new("shots"));
+    for name in asked.0.drain(..) {
+        save(&mut commands, folder.join(format!("{name}.png")), offscreen.as_deref());
     }
 }
 
@@ -74,6 +90,7 @@ fn on_launch(
     mut frame: Local<u32>,
     mut stage: Local<Stage>,
     mut exits: MessageWriter<AppExit>,
+    script: Res<crate::script::Script>,
 ) {
     let Some(path) = &launch.shot else {
         return;
@@ -81,7 +98,8 @@ fn on_launch(
     *frame += 1;
     match *stage {
         Stage::Settling => {
-            if *frame >= SETTLE.max(crate::script::length(&launch) + 10) {
+            // A script can take longer than its steps say: it waits for worlds being made.
+            if *frame >= SETTLE.max(crate::script::length(&launch) + 10) && script.done_for() >= 10 {
                 // An older picture of the same name would be taken for the new one.
                 let _ = std::fs::remove_file(path);
                 save(&mut commands, path.clone(), offscreen.as_deref());

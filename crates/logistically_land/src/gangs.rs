@@ -40,6 +40,8 @@ use crate::{
     cover::{ClearingRules, Work},
     earthworks::{Caps, Volumes},
     geology::Dug,
+    linework::Category,
+    practice::Bill,
     project::{ProjectId, ProjectState},
     rules::{Labour, OutfitId},
     structure::{Structure, StructureKind},
@@ -48,6 +50,7 @@ use crate::{
     world::{Company, Event, Job, JobStatus, Piece, Proposal, World, along, laying},
 };
 use logistically_core::{Calendar, Conditions, GameTime, Money, Sky, Span, TimeOfDay, Weekdays};
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, hash::BuildHasherDefault};
 
 /// Metres too short to matter.
@@ -56,7 +59,7 @@ const EPS: f64 = 1e-6;
 /// The hours that are worked: which days, from when, for how long, and in how many
 /// shifts. Shifts follow one another without a gap, each worked by a fresh turn of as
 /// many men, and a shift belongs to the day it starts on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct WorkPattern {
     /// When the first shift starts.
     pub start: TimeOfDay,
@@ -138,11 +141,11 @@ impl Default for WorkPattern {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct GangId(pub u32);
 
 /// What a gang did in the last hour.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum GangStatus {
     /// It has no job.
     NoWork,
@@ -161,7 +164,7 @@ impl GangStatus {
 }
 
 /// Work of one sort, as the weather and the light see it.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 enum Task {
     /// Clearing and earthwork.
     Earth,
@@ -176,7 +179,7 @@ impl Task {
 }
 
 /// A gang of men.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Gang {
     pub id: GangId,
     name: String,
@@ -265,7 +268,7 @@ impl Gang {
 }
 
 /// The man-hours a piece of construction takes, by day and in fair weather.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ManHours {
     /// Trees, rocks lying on the ground, brush, and trimming the formation.
     pub clearing: f64,
@@ -275,13 +278,40 @@ pub struct ManHours {
     pub rock: f64,
     pub tunnels: f64,
     pub track: f64,
+    /// Timber framed and raised: trestles, culverts and sheds.
     pub trestles: f64,
+    /// Stone and concrete.
+    pub masonry: f64,
+    /// Iron and steel.
+    pub iron: f64,
     pub turnouts: f64,
 }
 
 impl ManHours {
     pub fn total(&self) -> f64 {
-        self.clearing + self.earth + self.rock + self.tunnels + self.track + self.trestles + self.turnouts
+        self.clearing
+            + self.earth
+            + self.rock
+            + self.tunnels
+            + self.track
+            + self.trestles
+            + self.masonry
+            + self.iron
+            + self.turnouts
+    }
+
+    pub fn scaled(&self, by: f64) -> ManHours {
+        ManHours {
+            clearing: self.clearing * by,
+            earth: self.earth * by,
+            rock: self.rock * by,
+            tunnels: self.tunnels * by,
+            track: self.track * by,
+            trestles: self.trestles * by,
+            masonry: self.masonry * by,
+            iron: self.iron * by,
+            turnouts: self.turnouts * by,
+        }
     }
 
     pub fn add(&mut self, other: &ManHours) {
@@ -291,6 +321,8 @@ impl ManHours {
         self.tunnels += other.tunnels;
         self.track += other.track;
         self.trestles += other.trestles;
+        self.masonry += other.masonry;
+        self.iron += other.iron;
         self.turnouts += other.turnouts;
     }
 }
@@ -332,7 +364,7 @@ pub(crate) fn man_hours(
 }
 
 /// A gang's time on one job, in a forecast.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Stint {
     pub gang: GangId,
     pub edge: EdgeId,
@@ -342,14 +374,14 @@ pub struct Stint {
 }
 
 /// Working hours in which a job stood idle for one reason.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct HeldUp {
     pub why: JobStatus,
     pub hours: f64,
 }
 
 /// What is expected of one job.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct JobForecast {
     pub edge: EdgeId,
     /// When ground is first broken, or was. None if not before the forecast ends.
@@ -740,6 +772,7 @@ impl World {
             slopes: self.slopes.clone(),
             most_spoil: c.spoil,
             sketch: true,
+            log: None,
         }
     }
 
@@ -1196,7 +1229,7 @@ impl World {
                 let id = gang.id;
                 self.company.funds -= cost;
                 if let Some(edge) = self.piece_waiting_for(id) {
-                    self.note(edge, |tally| tally.costs.board += cost);
+                    self.note(edge, None, |tally| tally.costs.board += cost);
                 }
             }
         }
@@ -1305,7 +1338,7 @@ impl World {
         let edge = gang.owed_on;
         self.company.funds -= cost;
         if let Some(edge) = edge {
-            self.note(edge, |tally| tally.costs.premiums += cost);
+            self.note(edge, None, |tally| tally.costs.premiums += cost);
         }
     }
 
@@ -1338,6 +1371,7 @@ impl World {
         }
         let length = edge.segment.length;
         let turnouts = self.jobs[index].turnouts;
+        let year = self.calendar.date(self.now).year;
         let graded = graded_from(&self.jobs[index].spans, length, from);
         if turnouts == 0 && graded <= progress + EPS {
             return Err(JobStatus::NoAccess);
@@ -1350,25 +1384,23 @@ impl World {
             let cost = Money::dollars(f64::from(turnouts) * self.rules.turnout_cost);
             self.company.funds -= cost;
             let gang = &mut self.company.gangs[g];
-            let hours = f64::from(turnouts) * labour.turnout_man_hours / labour.equipment(gang.outfit).track;
-            gang.owed[Task::Lay as usize] += hours;
+            let work = ManHours { turnouts: f64::from(turnouts) * labour.turnout_man_hours, ..ManHours::default() };
+            let hours = self.rules.practice.as_worked(&work, &labour.equipment(gang.outfit), year);
+            gang.owed[Task::Lay as usize] += hours.total();
             gang.owed_on = Some(id);
-            self.note(id, |tally| {
+            let at = along(from, length, 0.0, 1.0);
+            self.note(id, Some(at), |tally| {
                 tally.turnouts += turnouts;
-                tally.hours.turnouts += hours;
+                tally.hours.add(&hours);
+                tally.work.add(&work);
                 tally.costs.turnouts += cost;
             });
             return Ok(());
         }
         let lay_to = (progress + self.rules.stride).min(graded);
         let stretch = along(from, length, progress, lay_to);
-        let (needs, dollars, _) = laying(&self.rules, &edge.structures, stretch);
-        let trestles: f64 = edge
-            .structures
-            .iter()
-            .filter(|st| st.kind == StructureKind::Trestle)
-            .map(|st| st.overlap(stretch.0, stretch.1).max(0.0) * labour.structure_man_hours(st))
-            .sum();
+        let laid = laying(&self.rules, &edge.structures, &edge.works, stretch);
+        let needs = laid.materials;
         let supplied = self.rules.supply_materials && !self.sketch;
         let job = &mut self.jobs[index];
         if supplied && let Some(wants) = needs.first_short(&job.stock) {
@@ -1391,25 +1423,25 @@ impl World {
         self.begin(index, from);
         let step = lay_to - progress;
         let track_dollars = step * self.rules.track_cost_here();
-        self.company.funds -= Money::dollars(track_dollars + dollars);
+        self.company.funds -= Money::dollars(track_dollars + laid.dollars());
         let gang = &mut self.company.gangs[g];
-        let hours = step * labour.track_man_hours / labour.equipment(gang.outfit).track;
-        gang.owed[Task::Lay as usize] += hours + trestles;
+        let mut work = laid.work;
+        work.track += step * labour.track_man_hours;
+        let hours = self.rules.practice.as_worked(&work, &labour.equipment(gang.outfit), year);
+        gang.owed[Task::Lay as usize] += hours.total();
         gang.owed_on = Some(id);
-        self.note(id, |tally| {
+        self.note(id, Some(stretch), |tally| {
             tally.materials.add(needs);
-            tally.hours.track += hours;
-            tally.hours.trestles += trestles;
+            tally.hours.add(&hours);
+            tally.work.add(&work);
             tally.costs.track += Money::dollars(track_dollars);
-            tally.costs.structures += Money::dollars(dollars);
+            tally.costs.structures += Money::dollars(laid.bridges);
+            tally.costs.protection += Money::dollars(laid.guards);
         });
-        if let Some(edge) = self.track.edge_mut(id) {
-            if lay_to >= length - EPS {
-                edge.state = EdgeState::Open;
-                self.events.push(Event::Opened(id));
-            } else {
-                edge.state = EdgeState::Building { from, progress: lay_to };
-            }
+        if lay_to >= length - EPS {
+            self.open_edge(id);
+        } else if let Some(edge) = self.track.edge_mut(id) {
+            edge.state = EdgeState::Building { from, progress: lay_to };
         }
         Ok(())
     }
@@ -1486,23 +1518,49 @@ impl World {
         let step = to - face;
         let clearing_toil = cleared.toil_with(&clearing, &gear);
         let rock_toil = Work::in_rock(digging.rock).toil_with(&clearing, &gear);
-        let mut hours = ManHours {
-            clearing: clearing_toil.man_hours,
-            earth: (digging.moved.total() - digging.rock) * labour.earth_man_hours / gear.earth,
-            rock: rock_toil.man_hours,
+        let mut work = ManHours {
+            clearing: cleared.toil(&clearing).man_hours,
+            earth: (digging.moved.total() - digging.rock) * labour.earth_man_hours,
+            rock: Work::in_rock(digging.rock).toil(&clearing).man_hours,
             ..ManHours::default()
         };
         match task {
-            Task::Bore => hours.tunnels = step * labour.tunnel_man_hours,
-            _ => hours.clearing += step * labour.clearing_man_hours,
+            Task::Bore => work.add(&digging.bore_work),
+            _ => work.clearing += step * labour.clearing_man_hours,
         }
+        // Culverts, walls and drains go in as the ground is dug. What they are made of is
+        // found beside the line and carted there, and never waits for a train.
+        let along_it = self.track.edge(id).map(|e| self.rules.works_in(labour, &e.works, window, false));
+        let mut built = Bill::default();
+        let (mut culverts, mut shoring, mut guards) = (0.0, 0.0, 0.0);
+        for (kind, bill) in along_it.unwrap_or_default() {
+            built.add(&bill);
+            *match kind.category() {
+                Category::Protection => &mut guards,
+                Category::Shoring => &mut shoring,
+                _ => &mut culverts,
+            } += bill.dollars;
+        }
+        work.add(&built.work);
+        self.company.used.add(built.materials);
+        // An outfit does not help alike with every tree and rock: those are reckoned one by
+        // one, and only the rest goes by trade.
+        let by_hand = work.clearing - cleared.toil(&clearing).man_hours;
+        let partly = ManHours { clearing: by_hand + clearing_toil.man_hours, rock: rock_toil.man_hours, ..work };
+        let year = self.calendar.date(self.now).year;
+        let hours = self.rules.practice.as_worked(&partly, &gear, year);
         let clearing_dollars = labour.clearing_cost(&clearing_toil);
         let rock_dollars = labour.rock_extra(digging.rock, &rock_toil);
-        self.company.funds -= Money::dollars(digging.dollars + clearing_dollars + rock_dollars);
-        self.note(id, |tally| {
+        self.company.funds -= Money::dollars(digging.dollars + clearing_dollars + rock_dollars + built.dollars);
+        self.note(id, Some(window), |tally| {
             tally.clearing.add(&cleared);
             tally.powder += clearing_toil.powder + rock_toil.powder;
             tally.hours.add(&hours);
+            tally.work.add(&work);
+            tally.materials.add(built.materials);
+            tally.costs.structures += Money::dollars(culverts);
+            tally.costs.shoring += Money::dollars(shoring);
+            tally.costs.protection += Money::dollars(guards);
             tally.costs.clearing += Money::dollars(clearing_dollars);
             tally.costs.rock += Money::dollars(rock_dollars);
         });
@@ -1527,8 +1585,16 @@ impl World {
     }
 }
 
-/// Where the tunnels on an edge are, measured from one of its ends.
+/// Where the tunnels on an edge are, measured from one of its ends. Shafts part a tunnel
+/// into several, since men can get in to work there.
 fn tunnels(structures: &[Structure], length: f64, end: End) -> Vec<(f64, f64)> {
-    let bored = structures.iter().filter(|st| st.kind == StructureKind::Tunnel);
-    bored.map(|st| along(end, length, st.from, st.to)).collect()
+    let mut bores = Vec::new();
+    for st in structures.iter().filter(|st| st.kind == StructureKind::Tunnel) {
+        let mut from = st.from;
+        for to in st.shafts_at().chain([st.to]) {
+            bores.push(along(end, length, from, to));
+            from = to;
+        }
+    }
+    bores
 }

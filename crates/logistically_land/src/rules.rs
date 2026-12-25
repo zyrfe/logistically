@@ -3,10 +3,12 @@
 use crate::{
     cover::{Equipment, Toil},
     earthworks::Formation,
-    gangs::WorkPattern,
+    gangs::{ManHours, WorkPattern},
     materials::Materials,
-    structure::{Structure, StructureKind},
+    practice::{Limit, Practice},
+    structure::{Design, Structure, StructureKind},
 };
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// What one metre of a bridge or tunnel takes beyond the track on it.
@@ -16,8 +18,10 @@ pub struct StructureRates {
     /// delivered.
     pub dollars: f64,
     pub hours: f64,
-    /// Cubic metres of timber.
+    /// Cubic metres of timber and of stone, and tonnes of iron.
     pub timber: f64,
+    pub stone: f64,
+    pub iron: f64,
     /// Cubic metres of spoil bored out.
     pub bore: f64,
 }
@@ -171,6 +175,10 @@ pub struct Rules {
     /// Length of the stretch of open track the company starts with.
     pub starting_track: f64,
 
+    /// The numbers behind the appraisal of a line and the works it chooses between: see
+    /// [`crate::practice`]. They come into force with `labour`.
+    pub practice: Arc<Practice>,
+
     /// How construction is worked by gangs of men, by the clock and in the weather. With
     /// none, a crew is a bare unit that works one job every hour of every day at the
     /// crew rates above, whatever the weather. See [`Rules::realistic`].
@@ -287,7 +295,7 @@ pub struct Labour {
 }
 
 /// Which of [`Labour::outfits`]: its place in the list.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
 pub struct OutfitId(pub usize);
 
 impl OutfitId {
@@ -306,8 +314,7 @@ pub struct Outfit {
     pub description: &'static str,
     /// Dollars to buy it for one gang, whatever its size.
     pub price: f64,
-    /// How much faster than by hand each kind of work goes with it. Boring tunnels and
-    /// raising trestles keep their own pace with any of them.
+    /// How much faster than by hand each kind of work goes with it.
     pub equipment: Equipment,
 }
 
@@ -397,6 +404,17 @@ impl Labour {
                 self.trestle_man_hours + self.trestle_man_hours_per_height * f64::from(structure.mean_height)
             }
             StructureKind::Tunnel => self.tunnel_man_hours,
+        }
+    }
+
+    /// The same by trade, for a bridge of any design.
+    pub(crate) fn structure_work(&self, rules: &Rules, structure: &Structure) -> ManHours {
+        match structure.kind {
+            StructureKind::Tunnel => ManHours { tunnels: self.tunnel_man_hours, ..ManHours::default() },
+            StructureKind::Trestle => match rules.practice.bridge(structure.design, f64::from(structure.mean_height)) {
+                Some(bill) => bill.work,
+                None => ManHours { trestles: self.structure_man_hours(structure), ..ManHours::default() },
+            },
         }
     }
 
@@ -496,6 +514,7 @@ impl Default for Rules {
             starting_funds: 500_000.0,
             starting_crews: 1,
             starting_track: 400.0,
+            practice: Arc::default(),
             labour: None,
         }
     }
@@ -519,7 +538,7 @@ impl Rules {
         Materials {
             rail: self.rail_per_metre,
             sleepers: self.sleepers_per_metre,
-            timber: 0.0,
+            ..Materials::default()
         }
     }
 
@@ -529,11 +548,37 @@ impl Rules {
         if self.supply_materials { self.track_labour() } else { self.track_cost }
     }
 
+    /// How large a bridge of a design may be in a year. None if it was not yet to be had.
+    pub fn bridge_limit(&self, design: Design, year: i32) -> Option<Limit> {
+        match design {
+            Design::Timber => Some(Limit {
+                year: 0,
+                height: self.max_trestle_height,
+                length: self.max_trestle_length,
+                span: self.practice.timber_span,
+            }),
+            _ => self.practice.limit(design, year),
+        }
+    }
+
     /// What one metre of a structure takes, beyond the track on it: dollars paid at the
     /// railhead, crew hours, timber, and spoil bored out.
     pub fn structure_rates(&self, structure: &Structure) -> StructureRates {
         let height = f64::from(structure.mean_height);
         match structure.kind {
+            StructureKind::Trestle if structure.design != Design::Timber => {
+                let bill = self.practice.bridge(structure.design, height).unwrap_or_default();
+                let supplies = bill.materials.stone * self.practice.stone_price(structure.design)
+                    + bill.materials.iron * self.practice.iron_price(structure.design);
+                StructureRates {
+                    dollars: bill.dollars - if self.supply_materials { supplies } else { 0.0 },
+                    // Bare crews are never given one to build; a gang's hours are in the bill.
+                    hours: bill.work.total() / 40.0,
+                    stone: bill.materials.stone,
+                    iron: bill.materials.iron,
+                    ..StructureRates::default()
+                }
+            }
             StructureKind::Trestle => {
                 let timber = self.trestle_timber + self.trestle_timber_per_height * height;
                 let labour = self.trestle_cost + self.trestle_cost_per_height * height;
@@ -541,14 +586,14 @@ impl Rules {
                     dollars: labour + if self.supply_materials { 0.0 } else { timber * self.timber_price },
                     hours: self.trestle_hours + self.trestle_hours_per_height * height,
                     timber,
-                    bore: 0.0,
+                    ..StructureRates::default()
                 }
             }
             StructureKind::Tunnel => StructureRates {
                 dollars: self.tunnel_cost,
                 hours: self.tunnel_hours,
-                timber: 0.0,
                 bore: self.bore_area,
+                ..StructureRates::default()
             },
         }
     }

@@ -45,6 +45,8 @@ fn the_company_begins_with_one_gang_which_works_days_and_rests_on_sunday() {
 #[test]
 fn one_gang_opens_the_line_to_the_camp_in_a_summer_and_the_forecast_says_when() {
     let mut sim = new_game();
+    // From 1 April: how much of a winter's work the frost takes is anybody's guess.
+    sim.run_for(Span::days(90));
     let camp = sim.works_sites("logging_camp")[0];
     let at = site_at(&sim, camp);
     order_line_to(&mut sim, at);

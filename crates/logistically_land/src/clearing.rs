@@ -8,7 +8,8 @@
 //! nothing is touched. The work then goes down the list as it comes to each thing.
 use crate::{
     cover::{Cover, Patch, Thing, Work},
-    earthworks::{Existing, works},
+    earthworks::{self, Existing},
+    linework::LineWork,
     rules::Rules,
     alignment::{Beyond, Segment},
     structure::{Structure, StructureKind},
@@ -17,6 +18,7 @@ use crate::{
     world::World,
 };
 use glam::DVec2;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Stages done to a thing: felled or drilled, hauled off or blasted, and taken out.
@@ -25,7 +27,7 @@ pub(crate) const HAULED: u8 = 2;
 pub(crate) const GONE: u8 = 3;
 
 /// One tree or rock that the work will do something to.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 struct Obstacle {
     thing: Thing,
     /// Metres along the alignment. Beyond an end it is an infinity, so that no stretch
@@ -42,7 +44,7 @@ impl Obstacle {
 }
 
 /// The trees and rocks in the way of an alignment. Copies share the list.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Clearing {
     /// In order along the alignment that was surveyed.
     obstacles: Arc<[Obstacle]>,
@@ -61,12 +63,13 @@ impl Clearing {
         rules: &Rules,
         keep: &[Existing],
         structures: &[Structure],
+        works: &[LineWork],
     ) -> Clearing {
         let formation = &rules.formation;
         let reach = f64::from(formation.max_reach);
         let mut ground = terrain.sampler();
         let mut worked =
-            |thing: &Thing| thing.stands_on(|p| works(&mut ground, segment, formation, keep, structures, p));
+            |thing: &Thing| thing.stands_on(|p| earthworks::works(&mut ground, segment, formation, keep, structures, works, p));
         let mut obstacles = Vec::new();
         for thing in cover.along(terrain, segment, (0.0, segment.length), reach) {
             let (s, _) = segment.project(thing.at);

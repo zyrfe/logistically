@@ -18,14 +18,16 @@
 //! other order.
 use crate::{
     alignment::Segment,
-    earthworks::{Caps, Survey},
+    choices::open_ends,
+    earthworks::Survey,
     gangs::{Forecast, Gang, GangId, WorkPattern},
     structure::{self, Structure, StructureKind},
     tally::Tally,
-    track::{Edge, EdgeId, EdgeState, End, NodeId},
+    track::{EdgeId, EdgeState, End, NodeId},
     world::{Built, JobStatus, Problem, Proposal, World},
 };
 use logistically_core::{GameTime, Money, SEA_LEVEL, Sky, Span, Steady};
+use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 
 /// Shorter than any stretch or height that matters, in metres.
@@ -35,10 +37,10 @@ const EPS: f64 = 1e-6;
 /// before it is given up as never finishing.
 const PATIENCE: i64 = 5;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 pub struct ProjectId(pub u32);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ProjectState {
     /// Only planned.
     Draft,
@@ -50,13 +52,13 @@ pub enum ProjectState {
 }
 
 /// Something that happened to a project: see [`World::take_project_news`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ProjectNews {
     Started(ProjectId),
     Finished(ProjectId),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     id: ProjectId,
     name: String,
@@ -142,7 +144,7 @@ pub enum Refusal {
 }
 
 /// Something the player should know before starting a project.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Warning {
     /// No gang is assigned to it; or, with no gangs in the rules, the company has no crews.
     /// It is priced as if one gang of the usual size with basic tools were.
@@ -159,7 +161,7 @@ pub enum Warning {
 }
 
 /// Where a project's fill comes from and its spoil goes, in solid cubic metres.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct MassBalance {
     pub cut_earth: f64,
     pub cut_rock: f64,
@@ -184,7 +186,7 @@ pub struct MassBalance {
 }
 
 /// What one piece of a project would take.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct PieceEstimate {
     pub edge: EdgeId,
     pub length: f64,
@@ -198,7 +200,7 @@ pub struct PieceEstimate {
 }
 
 /// What a gang assigned to a project has to do besides.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct OtherWork {
     pub gang: GangId,
     /// The job it is on and those in its queue, in order. It does these until the
@@ -207,7 +209,7 @@ pub struct OtherWork {
 }
 
 /// What a project would take, and when it would be done: from [`World::estimate`].
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Estimate {
     pub project: ProjectId,
     pub made: GameTime,
@@ -300,24 +302,27 @@ impl World {
         Some(Planned { project: id, built })
     }
 
-    /// Which ends of an edge finish in open ground, with no other track there.
-    fn open_ends(&self, edge: &Edge) -> Caps {
-        let open = |end: End| self.track.node(edge.node(end)).is_some_and(|n| n.edge_count() == 1);
-        Caps { start: open(End::A), end: open(End::B) }
-    }
-
-    /// Measures planned edges afresh, more closely than a proposal is.
-    fn survey_closely(&mut self, edges: &[EdgeId]) {
+    /// Measures planned edges afresh, more closely than a proposal is; where gangs are to
+    /// build them, having settled how each valley, ridge and stream on them is carried.
+    /// Returns every piece that may have changed.
+    fn survey_closely(&mut self, edges: &[EdgeId]) -> Vec<EdgeId> {
+        if self.rules.labour.is_some() {
+            let mut track = self.track.clone();
+            let changed = self.engineer(&mut track, edges);
+            self.track = track;
+            return changed;
+        }
         let keep = self.formation_to_keep(None);
         for &id in edges {
             let Some(edge) = self.track.edge(id) else { continue };
-            let caps = self.open_ends(edge);
+            let caps = open_ends(&self.track, edge);
             let step = self.rules.plan_survey_step;
-            let (survey, profile) = self.measure(&edge.segment, caps, &keep, &edge.structures, step);
+            let (survey, profile) = self.measure(&edge.segment, caps, &keep, &edge.structures, &edge.works, step);
             if let Some(edge) = self.track.edge_mut(id) {
                 (edge.survey, edge.profile) = (survey, profile);
             }
         }
+        edges.to_vec()
     }
 
     /// False if there is no such project.
@@ -425,17 +430,15 @@ impl World {
             return Err(Refusal::NotPlanned);
         }
         let Some(at) = self.track.node(node) else { return Err(Refusal::NotPlanned) };
-        let old_height = at.height;
         let mut edges: Vec<EdgeId> = at.forward.iter().chain(&at.back).copied().collect();
         edges.dedup();
         let keep = self.formation_to_keep(None);
-        let mut before = Vec::new();
+        let before = self.track.clone();
         for &id in &edges {
             let Some(edge) = self.track.edge(id) else { continue };
             let level = |end: End, now: f32| if edge.node(end) == node { height } else { now };
             let segment = Segment { h0: level(End::A, edge.segment.h0), h1: level(End::B, edge.segment.h1), ..edge.segment };
-            let piece = self.survey_piece(segment, self.open_ends(edge), &keep);
-            before.push((id, edge.clone()));
+            let piece = self.survey_piece(segment, open_ends(&self.track, edge), &keep);
             if let Some(edge) = self.track.edge_mut(id) {
                 edge.segment = piece.segment;
                 edge.survey = piece.survey;
@@ -451,7 +454,7 @@ impl World {
         if height < SEA_LEVEL + self.rules.freeboard {
             problems.push(Problem::UnderWater);
         }
-        for &id in &edges {
+        for id in self.survey_closely(&edges) {
             for problem in self.profile_problems(id) {
                 if !problems.contains(&problem) {
                     problems.push(problem);
@@ -459,23 +462,15 @@ impl World {
             }
         }
         if problems.is_empty() {
-            self.survey_closely(&edges);
             return Ok(());
         }
-        for (id, old) in before {
-            if let Some(edge) = self.track.edge_mut(id) {
-                *edge = old;
-            }
-        }
-        if let Some(n) = self.track.node_mut(node) {
-            n.height = old_height;
-        }
+        self.track = before;
         Err(Refusal::Problems(problems))
     }
 
     /// What is wrong with the height of a planned edge where it is, by the rules that a
     /// proposal is held to.
-    fn profile_problems(&self, id: EdgeId) -> Vec<Problem> {
+    pub(crate) fn profile_problems(&self, id: EdgeId) -> Vec<Problem> {
         let rules = &self.rules;
         let Some(edge) = self.track.edge(id) else { return Vec::new() };
         let mut problems = Vec::new();
@@ -502,10 +497,11 @@ impl World {
             }
             match st.kind {
                 StructureKind::Trestle => {
-                    if st.height > rules.max_trestle_height {
+                    let limit = rules.bridge_limit(st.design, self.calendar.date(self.now).year);
+                    if limit.is_none_or(|l| st.height > l.height) {
                         problems.push(Problem::TrestleTooHigh { height: st.height });
                     }
-                    if length > rules.max_trestle_length {
+                    if limit.is_none_or(|l| length > l.length) {
                         problems.push(Problem::TrestleTooLong { length });
                     }
                 }

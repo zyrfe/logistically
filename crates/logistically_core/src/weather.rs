@@ -44,10 +44,47 @@ impl Conditions {
     }
 }
 
+/// What a place can expect of each month of the year, January first: the long-run
+/// average, not any one year's weather.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Normals {
+    /// Mean air temperature, degrees Celsius.
+    pub temperature: [f64; 12],
+    /// Rain and snow together, millimetres of water in the month.
+    pub precipitation: [f64; 12],
+}
+
+impl Normals {
+    /// Fifteen degrees and 60 mm every month: a mild place with rain all year.
+    pub const FAIR: Normals = Normals { temperature: [15.0; 12], precipitation: [60.0; 12] };
+
+    /// Millimetres of water in a year.
+    pub fn yearly_precipitation(&self) -> f64 {
+        self.precipitation.iter().sum()
+    }
+
+    /// Mean temperature over the year, each month counted alike.
+    pub fn mean_temperature(&self) -> f64 {
+        self.temperature.iter().sum::<f64>() / 12.0
+    }
+
+    /// Months whose mean is above a temperature: above 5 C is a fair count of the months
+    /// in which crops grow.
+    pub fn months_above(&self, temperature: f64) -> usize {
+        self.temperature.iter().filter(|t| **t > temperature).count()
+    }
+}
+
 /// Plan coordinates are metres, `x` east and `z` south; `elevation` is metres above the
 /// sea. The same place and time always get the same answer.
 pub trait Sky {
     fn conditions(&self, time: GameTime, x: f64, z: f64, elevation: f64) -> Conditions;
+
+    /// What the place can expect month by month. A sky that knows no better says the same
+    /// mild thing of everywhere.
+    fn normals(&self, _x: f64, _z: f64, _elevation: f64) -> Normals {
+        Normals::FAIR
+    }
 }
 
 /// Weather that never changes: for tests, and for running a subsystem with no climate.

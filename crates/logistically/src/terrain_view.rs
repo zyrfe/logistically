@@ -23,13 +23,17 @@ use logistically_land::{CELL, Mark, SampleRect, TILE, Terrain, WORLD_HALF, noise
 /// Cells along one side of a patch.
 const SIDE: i32 = 64;
 /// The level of the single patch that covers the whole world.
-const TOP: u8 = 9;
+const TOP: u8 = 13;
 /// The first sample of the world on each axis.
 const ORIGIN: i32 = -(SIDE << TOP) / 2;
 /// A patch is split into four when the camera is nearer than this many times its size.
 const SPLIT: f32 = 2.2;
+/// From high up the whole country is in view, with neither haze nor near ground to draw:
+/// patches are split farther off, growing to this between these heights in metres.
+const SPLIT_HIGH: f32 = 5.0;
+const HIGH: (f32, f32) = (30_000.0, 250_000.0);
 /// Patches kept in memory, shown or not.
-const KEEP: usize = 700;
+const KEEP: usize = 900;
 /// Milliseconds a frame may spend building and rebuilding patches.
 const BUDGET_MS: f32 = 5.0;
 /// New patches built in one frame once the game is running, each on its own thread.
@@ -38,8 +42,12 @@ const AT_ONCE: usize = 6;
 /// ones wait, since a cutting is invisible from that far away.
 const PROMPT_LEVEL: u8 = 3;
 const PATIENCE: f32 = 2.5;
+/// Where vertices are farther apart than this, in metres, the woods and the dryness of
+/// the ground are averaged from this many places each way round each.
+const BLUR_FROM: f32 = 600.0;
+const BLUR: i32 = 4;
 /// Cuts across the sea's plane on each axis.
-const SEA_CUTS: u32 = 63;
+const SEA_CUTS: u32 = 255;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
@@ -120,8 +128,17 @@ pub struct TerrainViewPlugin;
 impl Plugin for TerrainViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
+            .add_systems(crate::sim::Replaced, forget)
             .add_systems(Update, update.after(crate::sim::tick));
     }
+}
+
+/// The world has been replaced: its ground goes, and the next update builds the new.
+fn forget(mut commands: Commands, mut view: ResMut<TerrainView>) {
+    for (_, patch) in view.patches.drain() {
+        commands.entity(patch.entity).despawn();
+    }
+    view.shown.clear();
 }
 
 fn setup(
@@ -152,6 +169,7 @@ fn setup(
 fn select(
     key: Key,
     eye: Vec3,
+    split: f32,
     terrain: &Terrain,
     patches: &HashMap<Key, Patch>,
     show: &mut Vec<Key>,
@@ -168,7 +186,7 @@ fn select(
     let distance = (near.with_y(ground) - eye).length();
     let ready = |k: &Key| patches.contains_key(k);
 
-    if key.level > 0 && distance < size * SPLIT {
+    if key.level > 0 && distance < size * split {
         let kids = key.children();
         for kid in kids.iter().filter(|k| !ready(k)) {
             want.push((distance, *kid));
@@ -180,7 +198,7 @@ fn select(
             // be nothing to fall back on the moment one of the four is missing.
             used.push(key);
             for kid in kids.into_iter().filter(|k| ready(k)) {
-                select(kid, eye, terrain, patches, show, used, want);
+                select(kid, eye, split, terrain, patches, show, used, want);
             }
             return;
         }
@@ -194,7 +212,7 @@ fn select(
     want.push((distance, key));
     if key.level > 0 {
         for kid in key.children().into_iter().filter(|k| ready(k)) {
-            select(kid, eye, terrain, patches, show, used, want);
+            select(kid, eye, split, terrain, patches, show, used, want);
         }
     }
 }
@@ -223,6 +241,7 @@ fn update(
     }
     let terrain = &sim.land.terrain;
     let eye = camera.translation;
+    let split = SPLIT + (SPLIT_HIGH - SPLIT) * smoothstep(HIGH.0, HIGH.1, eye.y);
 
     // The first frame builds everything it needs before showing anything; after that,
     // building is rationed.
@@ -233,7 +252,7 @@ fn update(
         show.clear();
         used.clear();
         let mut want = Vec::new();
-        select(Key::ROOT, eye, terrain, &view.patches, &mut show, &mut used, &mut want);
+        select(Key::ROOT, eye, split, terrain, &view.patches, &mut show, &mut used, &mut want);
         if want.is_empty() {
             break;
         }
@@ -375,12 +394,24 @@ pub fn woods(x: f64, z: f64, height: f32, steepness: f32) -> f32 {
         * (1.0 - smoothstep(0.05, 0.15, steepness))
 }
 
-/// What kind of ground lies at a point, for the shader to draw.
-fn weights(x: f32, z: f32, height: f32, steepness: f32, worked: Worked) -> [f32; 4] {
+/// What kind of ground lies at a point, for the shader to draw. Where vertices are too
+/// far apart to follow the woods, each stands for the whole of the ground round it.
+fn weights(x: f32, z: f32, spacing: f32, height: f32, steepness: f32, worked: Worked) -> [f32; 4] {
     let (x, z) = (f64::from(x), f64::from(z));
+    let across = if spacing > BLUR_FROM { BLUR } else { 1 };
+    let (mut wooded, mut dry) = (0.0, 0.0);
+    for j in 0..across {
+        for i in 0..across {
+            let off = |k: i32| (f64::from(2 * k + 1) / f64::from(2 * across) - 0.5) * f64::from(spacing);
+            let (x, z) = if across > 1 { (x + off(i), z + off(j)) } else { (x, z) };
+            wooded += woods(x, z, height, steepness);
+            dry += noise::fbm(x / 1300.0, z / 1300.0, 3, 99) * 0.5 + 0.5;
+        }
+    }
+    let share = 1.0 / (across * across) as f32;
     Weights {
-        woods: woods(x, z, height, steepness),
-        dry: noise::fbm(x / 1300.0, z / 1300.0, 3, 99) * 0.5 + 0.5,
+        woods: wooded * share,
+        dry: dry * share,
         dug: worked == Worked::Dug,
         filled: worked == Worked::Filled,
     }
@@ -493,7 +524,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
             normals.push(normal.to_array());
             // A depth of snow for each vertex, if the climate ever gives one, would be
             // looked up here and carried in an attribute of its own (see `SnowLine`).
-            kinds.push(weights(origin.x + x, origin.z + z, height, 1.0 - normal.y, worked));
+            kinds.push(weights(origin.x + x, origin.z + z, spacing, height, 1.0 - normal.y, worked));
             low = low.min(height);
             high = high.max(height);
         }

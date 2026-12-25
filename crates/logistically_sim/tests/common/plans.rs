@@ -80,6 +80,19 @@ pub fn buy_train(sim: &mut Simulation, keys: &[&str]) -> TrainId {
     panic!("the exchange siding was never clear");
 }
 
+/// Buys wagons, waiting up to two days for the train at work on the line to be off the
+/// exchange siding.
+pub fn buy_wagons(sim: &mut Simulation, keys: &[&str]) -> logistically_sim::CutId {
+    for _ in 0..4 * 48 {
+        match sim.buy_vehicles(keys) {
+            Ok(Bought::Wagons(cut)) => return cut,
+            Err(why) if why.0.contains("siding is occupied") => sim.run_for(Span::minutes(15)),
+            other => panic!("no wagons: {other:?}; {:?}", sim.credit()),
+        }
+    }
+    panic!("the exchange siding was never clear");
+}
+
 /// Buys wagons and has a train couple them on, waiting until it has.
 pub fn lengthen(sim: &mut Simulation, train: logistically_core::TrainId, keys: &[&str]) {
     keep_afloat(sim, Money::dollars(20_000.0));

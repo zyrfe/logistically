@@ -1,7 +1,16 @@
 //! Logistically: the game. Draws the simulation in `logistically_land` and takes the player's orders.
 //!
+//! With nothing asked for on the command line the game opens at its title screen; asking
+//! for a world, a script or a picture goes straight into a game.
+//!
 //! Command line:
 //!   --seed N          the world to generate (default 1870)
+//!   --menu            begin at the title screen whatever else is asked for, with this
+//!                     seed behind it and first on offer for a new game
+//!   --saves DIR       keep saved games in this folder and not the player's own. A
+//!                     scripted run without it saves to a folder of its own that nobody
+//!                     looks in, and does not save by itself
+//!   --size W,H        the size of the window, or of the picture (default 1600,900)
 //!   --demo            order a few kilometres of track and run the clock forward first
 //!   --days N          with --demo, how many days to run before showing anything
 //!   --shot PATH       save a screenshot once the view has settled, then quit
@@ -24,25 +33,34 @@
 //!   --preview A,S     hold the track tool on the last free end, aimed A metres ahead
 //!                     and S metres to the side, as if the cursor were there
 mod camera;
+mod chart;
+mod country;
 mod cover_view;
 mod diagram;
-mod directory;
+mod format;
 mod ground;
 mod ground_cover;
 mod hud;
 mod inspect;
+mod launcher;
 mod lineside;
+mod map;
 mod palette;
 mod places;
+mod notices;
 mod planting;
 mod projects;
+mod reports;
+mod saves;
 mod scenery;
 mod script;
 mod sheet;
+mod shell;
 mod shot;
 mod signals;
 mod sim;
 mod structures;
+mod table;
 mod terrain_view;
 mod timetable;
 mod tool;
@@ -52,7 +70,7 @@ mod ui;
 
 use bevy::prelude::*;
 
-/// The size the game's window opens at, in points.
+/// The size the game's window opens at if none is asked for, in points.
 pub const WINDOW: (u32, u32) = (1600, 900);
 
 /// What the command line asked for.
@@ -73,11 +91,22 @@ pub struct Launch {
     pub without: Vec<String>,
     /// Whether to open a window to watch even when only a screenshot was asked for.
     pub show: bool,
+    /// Whether to begin at the title screen.
+    pub menu: bool,
+    /// Where saved games are kept, if not in the player's own folder.
+    pub saves: Option<std::path::PathBuf>,
+    /// The size of the window, in points.
+    pub size: (u32, u32),
 }
 
 impl Launch {
     pub fn has(&self, part: &str) -> bool {
         !self.without.iter().any(|name| name == part)
+    }
+
+    /// Whether the run is played, or watched, by a script.
+    pub fn scripted(&self) -> bool {
+        self.shot.is_some() || !self.acts.is_empty()
     }
 
     /// A run that only takes a screenshot and quits has nobody watching it: it keeps
@@ -100,7 +129,7 @@ pub enum LookAt {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: logistically [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
+    let usage = "usage: logistically [--seed N] [--menu] [--saves DIR] [--size W,H] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -113,13 +142,29 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
         fps: false,
         without: Vec::new(),
         show: false,
+        menu: false,
+        saves: None,
+        size: WINDOW,
     };
+    // Whether anything was asked for that only means something in a game.
+    let mut straight_in = false;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
             args.next()
                 .ok_or_else(|| format!("{name} needs a value\n{usage}"))
         };
+        straight_in |= !["--menu", "--saves", "--size", "--fps", "--without", "--speed", "--show"].contains(&arg.as_str());
         match arg.as_str() {
+            "--menu" => launch.menu = true,
+            "--saves" => launch.saves = Some(value("--saves")?.into()),
+            "--size" => {
+                let text = value("--size")?;
+                let parts: Vec<u32> = text.split(',').filter_map(|p| p.parse().ok()).collect();
+                let &[width @ 640..=8192, height @ 480..=8192] = &parts[..] else {
+                    return Err(format!("--size takes W,H, from 640,480 to 8192,8192\n{usage}"));
+                };
+                launch.size = (width, height);
+            }
             "--seed" => {
                 launch.seed = value("--seed")?
                     .parse()
@@ -189,6 +234,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
             other => return Err(format!("unknown argument {other:?}\n{usage}")),
         }
     }
+    launch.menu |= !straight_in;
     Ok(launch)
 }
 
@@ -230,6 +276,7 @@ fn main() -> AppExit {
     };
     let fps = launch.fps;
     let hidden = launch.hidden();
+    let size = launch.size;
     if hidden {
         stay_awake();
     }
@@ -242,7 +289,7 @@ fn main() -> AppExit {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Logistically".into(),
-                        resolution: WINDOW.into(),
+                        resolution: size.into(),
                         visible: !hidden,
                         focused: !hidden,
                         ..default()
@@ -255,7 +302,7 @@ fn main() -> AppExit {
         .add_plugins((
             logistically_assets::ModelsPlugin::default(),
             ui::UiPlugin,
-            sim::SimPlugin,
+            (sim::SimPlugin, launcher::LauncherPlugin),
             script::ScriptPlugin,
             camera::CameraPlugin,
             (ground::GroundPlugin, terrain_view::TerrainViewPlugin),
@@ -266,7 +313,7 @@ fn main() -> AppExit {
             structures::StructuresPlugin,
             trains::TrainsPlugin,
             inspect::InspectPlugin,
-            directory::DirectoryPlugin,
+            (shell::ShellPlugin, reports::ReportsPlugin, chart::ChartPlugin, map::MapPlugin, notices::NoticesPlugin),
             shot::ShotPlugin,
         ))
         .add_plugins(signals::SignalsPlugin)
@@ -321,6 +368,19 @@ mod tests {
         assert!(args(&["--shot", "a.png"]).unwrap().hidden());
         assert!(!args(&["--shot", "a.png", "--show"]).unwrap().hidden());
         assert!(!args(&["--demo"]).unwrap().hidden());
+    }
+
+    #[test]
+    fn only_a_bare_run_opens_at_the_title_screen() {
+        assert!(args(&[]).unwrap().menu);
+        assert!(args(&["--fps", "--size", "1280,720"]).unwrap().menu);
+        for straight in [&["--seed", "4"][..], &["--demo"], &["--shot", "a.png"], &["--do", "key:c"], &["--at", "0,0"]] {
+            assert!(!args(straight).unwrap().menu, "{straight:?}");
+        }
+        let launch = args(&["--shot", "a.png", "--menu", "--saves", "there"]).unwrap();
+        assert!(launch.menu && launch.scripted());
+        assert_eq!(launch.saves.as_deref(), Some(std::path::Path::new("there")));
+        assert!(args(&["--size", "12"]).is_err());
     }
 
     #[test]

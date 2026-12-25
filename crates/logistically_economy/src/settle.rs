@@ -60,7 +60,7 @@ impl Economy {
         }
         if let Some((id, i)) = shipper.filter(|(id, _)| self.businesses[id.index()].is_open()) {
             let b = &self.businesses[id.index()];
-            let proceeds = self.counterpart_price(b, i).scaled(q);
+            let proceeds = self.proceeds_at(b, i, d.to).scaled(q);
             let making = b.unit_cost(&b.needs[i]).scaled(q);
             let party = b.party;
             self.ledger
@@ -153,13 +153,21 @@ impl Economy {
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
+        let own_site: HashMap<PartyId, SiteId> =
+            shipper.iter().map(|(id, _)| (self.businesses[id.index()].party, d.from)).collect();
         for k in candidates {
             let deal = &mut self.deals[k];
             for (ci, clause) in deal.terms.clauses.iter().enumerate() {
                 let Some(flow) = crate::economy::clause_flow(clause) else {
                     continue;
                 };
-                if !flow.matches(d.commodity, d.from, d.to) {
+                // A shipper that guarantees traffic, or agrees a rate, answers for what it
+                // gives the railway to carry, wherever the goods are then sent.
+                let shipped = matches!(clause, Clause::TrafficGuarantee { .. } | Clause::Rate { .. })
+                    && own_site.get(&deal.counterparty_party) == Some(&d.from)
+                    && flow.from == Some(d.from)
+                    && flow.commodity == d.commodity;
+                if !shipped && !flow.matches(d.commodity, d.from, d.to) {
                     continue;
                 }
                 deal.volume[ci] += q;
@@ -218,20 +226,26 @@ impl Economy {
         Ok(())
     }
 
-    /// Stock of a commodity waiting at a counterparty business's own site: traffic it
-    /// offered that was not carried.
+    /// Stock of a commodity waiting at a counterparty business's own site or standing at
+    /// the station for a train: traffic it offered that was not carried.
     fn waiting(&self, counterparty: Counterparty, commodity: CommodityId) -> Option<f64> {
         match counterparty {
             Counterparty::Business(id) => {
                 let b = &self.businesses[id.index()];
                 Some(if b.is_open() {
-                    b.status.stock(commodity).map_or(0.0, |s| s.quantity)
+                    b.status.waiting(commodity)
                 } else {
                     0.0
                 })
             }
             Counterparty::Public(_) => None,
         }
+    }
+
+    /// Whether a counterparty business has no room for more of a commodity: it stopped
+    /// making it for want of trains, and offered all it could.
+    fn is_full(&self, counterparty: Counterparty, commodity: CommodityId) -> bool {
+        matches!(counterparty, Counterparty::Business(id) if self.businesses[id.index()].status.is_full_of(commodity))
     }
 
     /// The contested price in each market: where two or more open businesses sell the
@@ -346,7 +360,7 @@ impl Economy {
                         let waiting = self.waiting(counterparty, flow.commodity).unwrap_or(0.0);
                         let open = !matches!(counterparty, Counterparty::Business(b) if !self.businesses[b.index()].is_open());
                         let short = (per_month - volume - waiting).max(0.0);
-                        if open && short > 0.0 {
+                        if open && short > 0.0 && !self.is_full(counterparty, flow.commodity) {
                             moves.push((
                                 deal.counterparty_party,
                                 Some(deal.railway),

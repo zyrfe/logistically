@@ -21,12 +21,12 @@ fn a_sensible_plan_ends_five_years_solvent_with_its_income_rising() {
     for y in &years {
         eprintln!("{}: trading {} net {}", y.period, y.trading_profit, y.net_change);
     }
-    // The first statement is of nine months, from April. One gang takes until the middle
-    // of June to reach the camp and logs move from late July, with wages and upkeep to
-    // pay meanwhile, so it closes a little down; trade pays its way in every year after,
-    // once the line is whole and the mill is sawing.
+    // The first statement is of the whole year, from January. One gang takes until the
+    // spring to reach the camp and the mill does not saw until after that, with wages and
+    // upkeep to pay meanwhile, so it closes about even; trade pays its way in every year
+    // after, once the line is whole and the mill is sawing.
     let first = years[0].trading_profit;
-    assert!(first < Money::ZERO && first > Money::dollars(-3_000.0), "first year: {first}");
+    assert!(first < Money::dollars(3_000.0) && first > Money::dollars(-3_000.0), "first year: {first}");
     assert!(years[1].trading_profit > years[0].trading_profit);
     assert!(years[4].trading_profit >= years[1].trading_profit);
     assert!(years[1..].iter().all(|y| y.trading_profit > Money::ZERO));
@@ -59,6 +59,13 @@ fn a_sensible_plan_ends_five_years_solvent_with_its_income_rising() {
     assert_eq!(kept.state, AidState::Kept);
     let credit = sim.credit();
     assert!(credit.cash > Money::ZERO && credit.bonds.len() == 1);
+
+    // Well served, the camp and the mill have both put in more plant, and the mill has not
+    // gone broke on logs it had no use for.
+    for site in [plan.camp, plan.sawmill] {
+        assert!(sim.plant_view(site).is_some_and(|p| p.size > 1.0), "{:?}", sim.plant_view(site));
+        assert!(sim.site_view(site).unwrap().state != "Failed", "{:?}", sim.site_view(site).unwrap().why);
+    }
 
     // Accounts for a works, a town and the whole line say where money came from.
     let mill = sim.site_account(plan.sawmill).unwrap();

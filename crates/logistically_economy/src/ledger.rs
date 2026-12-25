@@ -215,9 +215,12 @@ pub struct Bond {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
     entries: Vec<Entry>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     balances: HashMap<PartyId, Money>,
     period_start: GameTime,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     opening: HashMap<PartyId, Money>,
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     current: HashMap<PartyId, Totals>,
     statements: Vec<Statement>,
     loans: Vec<Loan>,

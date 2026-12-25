@@ -38,9 +38,10 @@ use crate::network::{DirEdge, EPS, Network, SignalId, SignalKind, UnitId, UnitKi
 use crate::railway::{Aspect, CutId, Destination, Held, Holder, LegEnd, Railway, TrainStatus};
 use crate::route::Step;
 use logistically_core::TrainId;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct UnitState {
     pub train: Option<TrainId>,
     pub cuts: Vec<CutId>,
@@ -53,7 +54,7 @@ pub(crate) struct UnitState {
 }
 
 /// Blocks: groups of units not separated by any signal.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Blocks {
     revision: u64,
     built: bool,

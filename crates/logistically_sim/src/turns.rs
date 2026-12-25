@@ -7,10 +7,11 @@ use crate::views::Amount;
 use crate::{Simulation, TerminalId, TrainId};
 use logistically_core::{CommodityId, GameTime, Span, TimeOfDay, VehicleId};
 use logistically_rail::KindId;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// One call of one turn.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Call {
     pub terminal: TerminalId,
     pub booked_arrival: Option<GameTime>,
@@ -23,7 +24,7 @@ pub(crate) struct Call {
     pub waited: i64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum TurnState {
     /// The train is out on it now.
     Running,
@@ -32,7 +33,7 @@ pub enum TurnState {
     Dropped,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Turn {
     /// When its timetable had it leave the first stop. A train without one has turns
     /// too, which nobody booked.
@@ -456,7 +457,7 @@ impl Simulation {
         }
     }
 
-    fn punctuality(&self, service: &Service) -> Option<PunctualityView> {
+    pub(crate) fn punctuality(&self, service: &Service) -> Option<PunctualityView> {
         let turns: Vec<&Turn> =
             service.turns.iter().rev().filter(|t| t.booked.is_some()).take(self.rules.punctuality_turns).collect();
         if turns.is_empty() {
