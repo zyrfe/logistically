@@ -1,0 +1,44 @@
+// The rolling stock of `rolling_stock.ron`, true to about 1870: same vehicles, lengths,
+// weights, holds and prices, with speeds, power, driving weight and brakes of the period.
+// It belongs with `logistically_rail::Rules::period()`; put it in place of
+// `rolling_stock.ron` when the railway is switched over to those rules.
+//
+// Speeds are what the road ran at, not what the wheels would stand. Freight: 20 mph
+// (8.9 m/s) at most, 12 to 15 being "ordinary working speeds" even in 1887 (Wellington,
+// The Economic Theory of the Location of Railways, par. 590). Coaches: 35 mph (15.6 m/s),
+// a judgement: averages of 18 to 22 mph with stops were usual in the early 1870s.
+//
+// `braked_tonnes` is the empty weight the brake shoes are set for; `air_brakes` means they
+// are worked from the engine, if every vehicle between has them too.
+[
+    // Baldwin's class 27 1/2 C (Illustrated Catalogue, 1881) is this engine: 16 x 24 in
+    // cylinders, 65,000 lb, of which 42,000 lb (19 t) on the drivers. With 60 in drivers
+    // and 130 psi the cylinders can pull 11,300 lbf (50 kN), a little more than a dry
+    // rail will take (47 kN). Power: enough to keep up the pull Baldwin rated it at
+    // (8,500 lbf) to 13 mph, the ordinary working speed; about 300 hp at the rail. No
+    // brakes on the engine itself; it carries the air pump. 45 mph at most.
+    (key: "loco_4_4_0", name: "4-4-0 locomotive", year: 1850, price: 9500,
+     length: 10.2, tare_tonnes: 30.0, max_speed: 20.0,
+     power_kw: 225.0, tractive_effort_kn: 50.0, drivers_tonnes: 19.0, air_brakes: true),
+    // Half its 20 t is water and fuel, which the brakes cannot count on.
+    (key: "tender_4_4_0", name: "Tender", year: 1850, price: 1500,
+     length: 7.0, tare_tonnes: 20.0, max_speed: 20.0,
+     braked_tonnes: 10.0, air_brakes: true),
+    (key: "flatcar", name: "Flatcar", year: 1850, price: 550,
+     length: 10.0, tare_tonnes: 7.5, max_speed: 8.9, braked_tonnes: 7.5,
+     accepts: [BreakBulk, HeavyLong], max_tonnes: 18.0, max_cubic_metres: 40.0),
+    (key: "log_car", name: "Log car", year: 1850, price: 500,
+     length: 10.0, tare_tonnes: 7.0, max_speed: 8.9, braked_tonnes: 7.0,
+     accepts: [HeavyLong], max_tonnes: 20.0, max_cubic_metres: 45.0),
+    (key: "boxcar", name: "Boxcar", year: 1850, price: 700,
+     length: 9.6, tare_tonnes: 9.0, max_speed: 8.9, braked_tonnes: 9.0,
+     accepts: [BreakBulk, Perishable], max_tonnes: 15.0, max_cubic_metres: 45.0),
+    (key: "gondola", name: "Gondola", year: 1850, price: 600,
+     length: 9.6, tare_tonnes: 8.0, max_speed: 8.9, braked_tonnes: 8.0,
+     accepts: [DryBulk, HeavyLong], max_tonnes: 18.0, max_cubic_metres: 22.0),
+    // Westinghouse's straight air brake, on passenger trains from 1869.
+    (key: "coach", name: "Coach", year: 1850, price: 3200,
+     length: 18.0, tare_tonnes: 22.0, max_speed: 15.6,
+     braked_tonnes: 22.0, air_brakes: true,
+     accepts: [Passenger], max_tonnes: 5.0, max_cubic_metres: 90.0),
+]

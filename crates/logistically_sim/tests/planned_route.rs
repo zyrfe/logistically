@@ -10,15 +10,16 @@ use logistically_sim::TerminalId;
 fn a_route_planned_from_its_stops_keeps_the_mill_sawing() {
     let mut sim = new_game();
     let plan = sensible_opening(&mut sim);
-    let train = sim.line.works_train.unwrap();
-    // Camp, home (where the mill is), the market town, and home again on the way back.
+    // Camp, home (where the mill is) and the market town: a train for each half.
     let (camp, home, market) = (TerminalId(0), TerminalId(1), TerminalId(2));
-    let stops = sim.plan_service(&[camp, home, market, home]).unwrap();
+    let logs_way = sim.plan_service(&[camp, home]).unwrap();
+    let town_way = sim.plan_service(&[home, market]).unwrap();
     let named = |key: &str| sim.commodity(key).unwrap();
-    assert!(stops[0].load.contains(&named("logs")), "{:?}", stops[0]);
-    assert!(stops[1].load.contains(&named("lumber")), "{:?}", stops[1]);
-    assert!(stops.iter().all(|stop| stop.load.contains(&named("passengers"))), "{stops:?}");
-    sim.set_service(train, stops).unwrap();
+    assert!(logs_way[0].load.contains(&named("logs")), "{:?}", logs_way[0]);
+    assert!(town_way[0].load.contains(&named("lumber")), "{:?}", town_way[0]);
+    assert!(town_way.iter().all(|stop| stop.load.contains(&named("passengers"))), "{town_way:?}");
+    sim.set_service(plan.log_train, logs_way).unwrap();
+    sim.set_service(plan.town_train, town_way).unwrap();
 
     let before = sim.log().len();
     run_days(&mut sim, 120);

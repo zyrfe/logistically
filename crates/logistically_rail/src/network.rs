@@ -10,7 +10,9 @@
 //! The network is also divided into *units*, the smallest pieces of track a train can
 //! hold: each node is one unit, and each edge is split into segments by its signals.
 //! Units are what the interlocking in `crate::sim` reserves.
+use crate::conditions::EdgeCondition;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 macro_rules! local_id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -364,10 +366,27 @@ pub(crate) struct EdgeFast {
     pub grade: f64,
     /// 1 / minimum radius.
     pub curvature: f64,
+    /// The edge's own limit, or a temporary one if that is lower.
     pub speed_limit: f64,
+    /// From the edge's `EdgeCondition`.
+    pub adhesion: f64,
+    pub resistance: f64,
+    pub closed: bool,
 }
 
 impl EdgeFast {
+    fn new(spec: &EdgeSpec, condition: &EdgeCondition) -> Self {
+        Self {
+            length: spec.length,
+            grade: (spec.height_to - spec.height_from) / spec.length,
+            curvature: 1.0 / spec.min_radius,
+            speed_limit: condition.speed_limit.map_or(spec.speed_limit, |v| v.min(spec.speed_limit)),
+            adhesion: condition.adhesion,
+            resistance: condition.resistance,
+            closed: condition.closed,
+        }
+    }
+
     pub fn grade(&self, dir: Dir) -> f64 {
         match dir {
             Dir::Forward => self.grade,
@@ -386,6 +405,8 @@ pub struct Network {
     /// Indexed like `signals`: placed by the railway at a junction.
     automatic: Vec<bool>,
     locations: Vec<Option<Location>>,
+    /// Edges on which running is not as usual.
+    conditions: BTreeMap<EdgeId, EdgeCondition>,
     pub(crate) units: Vec<UnitKind>,
     /// Bumped whenever units or their connections change, so derived tables (blocks)
     /// know to rebuild.
@@ -427,12 +448,7 @@ impl Network {
         let id = EdgeId(self.edges.len() as u32);
         let seg = self.new_unit(UnitKind::Segment(id));
         let (from, to) = (spec.from, spec.to);
-        self.fast.push(EdgeFast {
-            length: spec.length,
-            grade: (spec.height_to - spec.height_from) / spec.length,
-            curvature: 1.0 / spec.min_radius,
-            speed_limit: spec.speed_limit,
-        });
+        self.fast.push(EdgeFast::new(&spec, &self.condition(id)));
         self.edges.push(Some(Edge {
             spec,
             signals: Vec::new(),
@@ -485,6 +501,7 @@ impl Network {
             .and_then(Option::take)
             .ok_or(NetworkError::NoSuchEdge)?;
         self.fast[id.index()] = EdgeFast::default();
+        self.conditions.remove(&id);
         for s in &edge.signals {
             self.signals[s.index()] = None;
         }
@@ -634,12 +651,10 @@ impl Network {
             self.units[u.index()] = UnitKind::Segment(rest);
         }
         self.fast[id.index()].length = at;
-        self.fast.push(EdgeFast {
-            length: spec.length,
-            grade: (spec.height_to - spec.height_from) / spec.length,
-            curvature: 1.0 / spec.min_radius,
-            speed_limit: spec.speed_limit,
-        });
+        // The weather is the same on both sides of a new switch.
+        let condition = self.condition(id);
+        self.set_condition(rest, condition);
+        self.fast.push(EdgeFast::new(&spec, &condition));
         self.edges.push(Some(Edge { spec, signals: rest_signals, bounds: rest_bounds, segs: rest_segs }));
 
         let far = self.node_mut(old.to.0);
@@ -761,6 +776,34 @@ impl Network {
 
     pub fn length(&self, de: DirEdge) -> f64 {
         self.fast.get(de.edge.index()).map_or(0.0, |f| f.length)
+    }
+
+    /// How running over an edge differs from usual just now.
+    pub fn condition(&self, edge: EdgeId) -> EdgeCondition {
+        self.conditions.get(&edge).copied().unwrap_or_default()
+    }
+
+    /// Unchecked: the railway sees to the trains.
+    pub(crate) fn set_condition(&mut self, edge: EdgeId, condition: EdgeCondition) {
+        if condition == EdgeCondition::default() {
+            self.conditions.remove(&edge);
+        } else {
+            self.conditions.insert(edge, condition);
+        }
+        if let Some(e) = self.edge(edge)
+            && edge.index() < self.fast.len()
+        {
+            self.fast[edge.index()] = EdgeFast::new(&e.spec, &condition);
+        }
+    }
+
+    /// Whether any edge is other than as usual.
+    pub(crate) fn has_conditions(&self) -> bool {
+        !self.conditions.is_empty()
+    }
+
+    pub(crate) fn any_closed(&self) -> bool {
+        self.conditions.values().any(|c| c.closed)
     }
 
     pub(crate) fn fast(&self, edge: EdgeId) -> EdgeFast {

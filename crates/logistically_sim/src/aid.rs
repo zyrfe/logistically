@@ -296,9 +296,17 @@ impl Simulation {
             }
             Some(Clause::TownLots { lots, .. }) => {
                 let proprietors = self.towns.town(town).map(|t| t.townsite_company);
-                if let Some(from) = proprietors
-                    && let Ok(granted) = self.towns.deed_lots(town, from, PLAYER, *lots)
-                {
+                if let Some(from) = proprietors {
+                    // Alternate lots of those still unsold; and if so many were sold while
+                    // the line was building that these are too few, the lots between them.
+                    let mut granted = Vec::new();
+                    while (granted.len() as u32) < *lots {
+                        let short = *lots - granted.len() as u32;
+                        match self.towns.deed_lots(town, from, PLAYER, short) {
+                            Ok(more) if !more.is_empty() => granted.extend(more),
+                            _ => break,
+                        }
+                    }
                     let value: Money = granted.iter().filter_map(|p| self.towns.plot(*p)).map(|p| p.assessed).sum();
                     self.note(format!(
                         "{name}'s proprietors deed the railway {} town lots, assessed at {value}.",

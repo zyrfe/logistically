@@ -1,0 +1,19 @@
+# The opening's camp train put on a timetable of two turns a day, with the town train left
+# to run as often as it can, and the line diagram opened on what they then did. Play the
+# opening first:
+#
+#   cargo run -- --speed paused --play plays/opening.txt --play plays/timetable.txt --shot shots/timetable.png
+#
+# It stops on 7 Sep 1870 at 13:30, the second turn of the day being out. Add
+# `--do "press:Show a week"` for the week, or `--do "press:A day back"` for the day before.
+# Steps are explained in crates/logistically/src/script.rs.
+
+# A few weeks of running as often as it can, so that how long a turn takes is measured.
+days:20
+select-train:1, wait:15, press:Timetable, wait:15
+press:2 a day, wait:15, press:Every day, wait:15, press:Set this timetable, wait:15
+
+# Some days to it, stopping with the second turn of the day under way.
+days:8, clock:13:30
+notes
+press:Line diagram, wait:30

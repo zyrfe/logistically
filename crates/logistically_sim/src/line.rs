@@ -136,7 +136,7 @@ impl Line {
         exchange_signal: f64,
     ) -> Self {
         let mut railway =
-            Railway::new(rail::Rules::default(), catalog, kinds).expect("the vehicle kinds are valid");
+            Railway::new(rail::Rules::period(), catalog, kinds).expect("the vehicle kinds are valid");
         railway.set_start(world.now);
         let mut line = Line {
             railway,
@@ -488,6 +488,15 @@ impl Line {
             .collect()
     }
 
+    /// Where the middle of a train is, in plan. The middle, so that a train which turns
+    /// back at a terminal does not seem to jump its own length.
+    pub(crate) fn middle_of(&self, world: &World, train: TrainId) -> Option<DVec2> {
+        let extent = self.railway.train_extent(train)?;
+        let (at, along) = extent.point_behind_head(extent.length() / 2.0)?;
+        let offset = self.railway.network().edge(at.edge)?.offset(at.dir, along);
+        self.point(world, at.edge, offset)
+    }
+
     /// One line for the status panel.
     pub fn summary(&self) -> Option<String> {
         let train = self.works_train?;
@@ -496,7 +505,7 @@ impl Line {
             TrainStatus::Running => "running",
             TrainStatus::Held => "held for track ahead",
             TrainStatus::Waiting | TrainStatus::WaitingForRelease => "standing",
-            TrainStatus::Stalled => "STALLED: too heavy for the grade",
+            TrainStatus::Stalled => "STALLED on the grade",
             TrainStatus::NoRoute => "no way through",
         };
         let speed = self.railway.train_speed(train).unwrap_or(0.0) * 3.6;

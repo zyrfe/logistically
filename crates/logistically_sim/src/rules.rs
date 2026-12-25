@@ -5,7 +5,7 @@
 use serde::Deserialize;
 use logistically_core::{Handling, HandlingSet, Money};
 use logistically_handling::{EquipmentKind, StoreKind};
-use logistically_rail::{HoldSpec, Traction, VehicleKind};
+use logistically_rail::{BrakeKind, Brakes, HoldSpec, Traction, VehicleKind};
 
 /// What a commodity fetches in a town's market and what it costs to make, freight
 /// aside. Goods not listed are not traded by any business the map generates.
@@ -119,6 +119,135 @@ pub struct Rules {
     /// before it goes on with what it has. A train of freight alone waits as long as
     /// it takes.
     pub mixed_train_wait_hours: f64,
+
+    // ---- Timetables and the train graph ---------------------------------------------
+    /// The hours trains run when nobody says otherwise, as clock hours: a small railway
+    /// of the time kept nobody up at night.
+    pub trains_run_from: f64,
+    pub trains_run_until: f64,
+    /// Share added to the time a turn takes when departures are proposed, so that a
+    /// timetable has something in hand for a slow day.
+    pub timetable_slack: f64,
+    /// Proposed departures fall on whole multiples of this many minutes.
+    pub timetable_minutes: i64,
+    /// The time a turn takes is the average of the last this many turns.
+    pub turns_judged: usize,
+    /// When the railway cannot reckon the time of a leg that has not been run (the line
+    /// is shut), it is guessed from the speed allowed, with this share added for starting, stopping and climbing.
+    pub running_allowance: f64,
+    /// A turn that leaves within this many seconds of its booked time is on time.
+    pub on_time_within: i64,
+    /// How many of the last booked turns a train's timekeeping is judged on.
+    pub punctuality_turns: usize,
+    /// Departures still to come that a service's panel is given.
+    pub departures_shown: usize,
+    /// Days back the movements of trains and the turns they made are kept. The last few
+    /// turns (`turns_judged`) are kept however old they are.
+    pub graph_days: i64,
+    /// A train no further than this from a line, in metres, is drawn on its train graph:
+    /// wide enough for a loop beside it, too narrow for a branch going elsewhere.
+    pub graph_aside: f64,
+    /// What turning back on the way counts for, in metres, when finding the way along
+    /// the track between two terminals.
+    pub graph_reversal: f64,
+
+    // ---- Track booked by time ---------------------------------------------------------
+    /// Seconds a train's bookings of the line reach before it comes and after it has gone.
+    /// Two trains are therefore never booked nearer together than twice this. Judgement:
+    /// rule books of the time had an inferior train clear five minutes before a superior
+    /// one was due.
+    pub booking_margin: i64,
+    /// Seconds after its time a train still has the track it has booked. After that it has
+    /// lost its place, and goes when the bookings of others leave room. Judgement, after
+    /// the five to ten minutes that rule books allowed for clocks that disagreed.
+    pub booking_grace: i64,
+    /// The longest a train is booked to wait at one place for others, in seconds.
+    /// Judgement: longer than this and another time of day is better.
+    pub crossing_wait_most: i64,
+    /// Seconds that stopping in a loop and starting again add to a run, over and above the
+    /// time it stands. Judgement, from the braking and starting of a train of the time at
+    /// 40 km/h.
+    pub loop_stop_costs: i64,
+    /// Minutes either way a proposed departure may be moved to keep clear of other trains.
+    /// Judgement.
+    pub departure_moves_most: i64,
+    /// Minutes a departure by which another proposal must be better, moved and waited, before
+    /// a train that is clear of the others is told to change its times. Judgement.
+    pub keeps_times_for: i64,
+    /// Bookings are worked out again when a train's turns have come to run this many
+    /// seconds behind them. Judgement: less than the grace, so that a train that is always a
+    /// little slow does not lose its place every day.
+    pub bookings_redrawn_after: i64,
+    /// Seconds by which trains booked clear of each other may come to run into each other's
+    /// margins before it is called a conflict. Judgement: half of what is kept between two
+    /// trains, so that two minutes are still left.
+    pub bookings_may_slip: i64,
+    /// The time measured for a run counts for no more than this share above the railway's
+    /// reckoning of it; the rest was spent waiting for other trains. Judgement: loads and
+    /// weather make less difference than this.
+    pub run_over_plan: f64,
+    /// How far ahead, in seconds, a train without a booking looks for others' before it
+    /// sets out. Judgement: longer than any leg and the stand after it.
+    pub looks_ahead: i64,
+    /// Hours a train waits for room between booked trains before the log says so.
+    /// Judgement.
+    pub told_kept_after: f64,
+
+    // ---- The calendar and the weather ------------------------------------------------
+    /// The day a new game begins: month and day of the month.
+    pub opening_day: (u32, u32),
+    /// Degrees north of the middle of the map.
+    pub home_latitude: f64,
+    /// Snow on the rails shallower than this makes no difference to a train, in metres.
+    pub snow_slows_from: f64,
+    /// Deeper than this no train can push through, and the line is shut, in metres.
+    pub snow_shuts_from: f64,
+    /// Wind drifts snow into cuttings: up to this many times as deep as in the open, in
+    /// one with banks this high or higher on both sides, in metres. Lower banks count in
+    /// proportion, and below `snow_drift_from` not at all. The banks are measured this
+    /// far to each side of the track.
+    pub snow_drift_most: f64,
+    pub snow_drift_deep: f64,
+    pub snow_drift_from: f64,
+    pub snow_drift_aside: f64,
+    /// The speed allowed through snow that has only begun to matter, and through as much
+    /// as a train can push, in metres a second.
+    pub snow_speed: f64,
+    pub snow_crawl: f64,
+    /// Men turned out to dig when the line is shut, and what each is paid an hour, in
+    /// dollars.
+    pub snow_shovellers: f64,
+    pub snow_shoveller_wage: f64,
+    /// Cubic metres of snow a man throws clear in an hour, and how wide a way is dug, in
+    /// metres.
+    pub snow_dug_per_man_hour: f64,
+    pub snow_cut_width: f64,
+    /// Grip on a wet or frosty rail, and on an iced one, as a share of what it is dry.
+    pub wet_adhesion: f64,
+    pub ice_adhesion: f64,
+    /// Hours a rail stays wet after rain; if it freezes in that time it is iced, for so
+    /// many hours, or until a train has run over it or it thaws.
+    pub rail_dries_hours: f64,
+    pub rail_ice_hours: f64,
+    /// At this temperature and below, in degrees Celsius, oil stiffens and rolling
+    /// resistance is this many times the usual.
+    pub hard_cold: f64,
+    pub cold_resistance: f64,
+
+    // ---- Tonnage ratings -----------------------------------------------------------
+    /// The speed an engine must be able to keep up on the hardest grade with its rated
+    /// load, in metres a second.
+    pub rating_speed: f64,
+    /// The grip and the rolling resistance engines are rated for, against a dry rail in
+    /// summer: an ordinary winter's day, so that a train loaded to its rating gets there
+    /// in any weather but ice.
+    pub rating_adhesion: f64,
+    pub rating_resistance: f64,
+    /// No engine is rated at more than this many tonnes behind the tender, however level
+    /// the line: the link-and-pin couplings and hand brakes of the time set a limit too.
+    pub rating_most: f64,
+
+    // ---- What a terminal costs and serves -------------------------------------------
     /// Station building, sidings and yard, in dollars, before stores and equipment.
     pub terminal_cost: f64,
     /// Sites within this distance of a terminal are served by it: a works' own store
@@ -201,6 +330,15 @@ pub struct Rules {
     // ---- Capital, credit and failure ---------------------------------------------------
     /// What the company's shareholders have paid in at the start, in dollars.
     pub starting_capital: f64,
+    /// The gangs of forty the company has of its own when the game begins: the owner's
+    /// choice. More can be hired.
+    pub starting_gangs: u32,
+
+    /// Ground kept clear of trees and boulders round a works' yard or a depot, in metres
+    /// on every side; and round a town plot, in front of it and behind (which clears the
+    /// street and the back lane) and to each side. Judgements.
+    pub yard_margin: f64,
+    pub plot_margin: (f64, f64),
     /// The bank lends on mortgage of the line: up to this share of what the company
     /// has spent on track, terminals, rolling stock and housing, less what it already
     /// owes the bank.
@@ -330,6 +468,72 @@ impl Default for Rules {
             terminal_positions: 24,
             stop_dwell: 600.0,
             mixed_train_wait_hours: 12.0,
+            trains_run_from: 6.0,
+            trains_run_until: 20.0,
+            timetable_slack: 0.1,
+            timetable_minutes: 5,
+            turns_judged: 5,
+            running_allowance: 0.25,
+            on_time_within: 300,
+            punctuality_turns: 20,
+            departures_shown: 5,
+            graph_days: 15,
+            graph_aside: 40.0,
+            graph_reversal: 500.0,
+            booking_margin: 120,
+            booking_grace: 600,
+            crossing_wait_most: 3600,
+            loop_stop_costs: 90,
+            departure_moves_most: 120,
+            bookings_redrawn_after: 300,
+            keeps_times_for: 10,
+            bookings_may_slip: 120,
+            run_over_plan: 0.1,
+            looks_ahead: 86_400,
+            told_kept_after: 24.0,
+            // Judgement: construction can begin at once, with the whole of a building
+            // season ahead.
+            opening_day: (4, 1),
+            // Provisional: the owner has not chosen. Southern Minnesota, central New York.
+            home_latitude: 43.0,
+            // Judgement: up to the rail head and a little over.
+            snow_slows_from: 0.05,
+            // Judgement: about the height of a pilot (cowcatcher) with boards nailed to it,
+            // as small roads used before they could afford a plough.
+            snow_shuts_from: 0.35,
+            // Judgement. The climate has no wind, so every fall drifts alike.
+            snow_drift_most: 3.0,
+            snow_drift_deep: 3.0,
+            snow_drift_from: 0.5,
+            snow_drift_aside: 10.0,
+            // A goods train's ordinary speed, from the rolling stock; and a walk.
+            snow_speed: 8.9,
+            snow_crawl: 2.5,
+            // Judgement: the section gang and as many more hands as a small place can
+            // find. Large roads turned out hundreds.
+            snow_shovellers: 40.0,
+            // A labourer's $1.50 for a ten hour day.
+            snow_shoveller_wage: 0.15,
+            // Judgement: settled snow is light but must be thrown clear and often twice.
+            snow_dug_per_man_hour: 3.0,
+            snow_cut_width: 3.0,
+            // Wellington 1887, par. 530: one fifth in frost or wet against one quarter dry,
+            // and about a tenth where wheels slip and go on slipping.
+            wet_adhesion: 0.8,
+            ice_adhesion: 0.4,
+            // Judgement.
+            rail_dries_hours: 3.0,
+            rail_ice_hours: 6.0,
+            // Judgement for where it begins; the figure is Wellington 1887, par. 629.
+            hard_cold: -10.0,
+            cold_resistance: 1.4,
+            // Baldwin 1881 rates engines at 8 miles an hour, at one fifth of the weight on
+            // the drivers.
+            rating_speed: 3.6,
+            rating_adhesion: 0.8,
+            rating_resistance: 1.4,
+            // Judgement: some twenty loaded cars.
+            rating_most: 500.0,
             terminal_cost: 2_500.0,
             serve_reach: 1_500.0,
             store_area: 1_200.0,
@@ -383,6 +587,10 @@ impl Default for Rules {
             // 1870s was often a fifth to a third of its cost, the rest coming from bonds
             // and local aid: this is enough for one good line and the start of a second.
             starting_capital: 250_000.0,
+            starting_gangs: 1,
+
+            yard_margin: 15.0,
+            plot_margin: (12.0, 2.0),
             // First-mortgage railroad bonds of the day carried 7% and sold below par;
             // western bank money cost 8 to 10%. Lent on half the cost of the property.
             loan_to_value: 0.5,
@@ -461,7 +669,7 @@ impl Rules {
     }
 }
 
-/// One kind of rolling stock, as written in `data/rolling_stock.ron`.
+/// One kind of rolling stock, as written in `data/rolling_stock_period.ron`.
 #[derive(Clone, PartialEq, Debug, Deserialize)]
 pub struct StockKind {
     pub key: String,
@@ -478,6 +686,18 @@ pub struct StockKind {
     pub power_kw: f64,
     #[serde(default)]
     pub tractive_effort_kn: f64,
+    /// Weight on a locomotive's driving wheels, which limits what it can pull. Zero, or
+    /// not given: no limit but the effort.
+    #[serde(default)]
+    pub drivers_tonnes: f64,
+    /// The weight its brakes are set for: about its empty weight. Zero, or not given,
+    /// and no air brakes either: nothing is said about brakes.
+    #[serde(default)]
+    pub braked_tonnes: f64,
+    /// Brakes worked by air from the engine, rather than by hand. On a locomotive, it
+    /// carries the pump.
+    #[serde(default)]
+    pub air_brakes: bool,
     #[serde(default)]
     pub accepts: Vec<Handling>,
     #[serde(default)]
@@ -502,11 +722,16 @@ impl StockKind {
             traction: self.is_locomotive().then_some(Traction {
                 power_kw: self.power_kw,
                 max_tractive_effort_kn: self.tractive_effort_kn,
+                drivers_tonnes: (self.drivers_tonnes > 0.0).then_some(self.drivers_tonnes),
             }),
             hold: (!self.accepts.is_empty()).then(|| HoldSpec {
                 accepts: HandlingSet::of(&self.accepts),
                 max_tonnes: self.max_tonnes,
                 max_cubic_metres: self.max_cubic_metres,
+            }),
+            brakes: (self.braked_tonnes > 0.0 || self.air_brakes).then_some(Brakes {
+                kind: if self.air_brakes { BrakeKind::Air } else { BrakeKind::Hand },
+                braked_tonnes: self.braked_tonnes,
             }),
         }
     }
@@ -514,7 +739,7 @@ impl StockKind {
 
 /// The rolling stock data shipped with the game.
 pub fn rolling_stock() -> Vec<StockKind> {
-    ron::from_str(include_str!("../data/rolling_stock.ron"))
+    ron::from_str(include_str!("../data/rolling_stock_period.ron"))
         .expect("the rolling stock data shipped with the game parses")
 }
 

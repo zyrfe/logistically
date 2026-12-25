@@ -4,13 +4,19 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 /// Frames to wait before an automatic screenshot, so the ground has been built and the
-/// first few frames' hitches are over; and how long after it to quit, so the file is
-/// written.
+/// first few frames' hitches are over; and how many more to run once the file is seen on
+/// disk, so it is whole.
 const SETTLE: u32 = 90;
-const LINGER: u32 = 45;
+const LINGER: u32 = 10;
+/// Seconds to wait for the picture to reach the disk before giving it up. On a busy
+/// machine saving can take far longer than any fixed count of frames.
+const SAVING: u64 = 60;
 /// Seconds a `--shot` run is given to shut down by itself once it has asked to.
 const STUCK: u64 = 5;
 
@@ -49,29 +55,62 @@ fn on_key(
     }
 }
 
+/// How far a `--shot` run has got.
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Settling,
+    /// The picture has been asked for; it is not on disk yet.
+    Saving(Instant),
+    /// The picture is on disk; the run ends at this frame.
+    Leaving(u32),
+    Left,
+}
+
 fn on_launch(
     launch: Res<Launch>,
     mut commands: Commands,
     offscreen: Option<Res<Offscreen>>,
     mut frame: Local<u32>,
+    mut stage: Local<Stage>,
     mut exits: MessageWriter<AppExit>,
 ) {
     let Some(path) = &launch.shot else {
         return;
     };
     *frame += 1;
-    let settle = SETTLE.max(crate::script::length(&launch) + 10);
-    if *frame == settle {
-        save(&mut commands, path.clone(), offscreen.as_deref());
-    }
-    if *frame == settle + LINGER {
-        exits.write(AppExit::Success);
-        // Now and then the engine never finishes shutting down after a run with a
-        // hidden window. The picture is on disk by now, so a run that has not gone
-        // within a few seconds is ended outright rather than left to hang its caller.
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(STUCK));
-            std::process::exit(0);
-        });
+    match *stage {
+        Stage::Settling => {
+            if *frame >= SETTLE.max(crate::script::length(&launch) + 10) {
+                // An older picture of the same name would be taken for the new one.
+                let _ = std::fs::remove_file(path);
+                save(&mut commands, path.clone(), offscreen.as_deref());
+                *stage = Stage::Saving(Instant::now());
+            }
+        }
+        Stage::Saving(since) => {
+            let written = std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
+            if written {
+                *stage = Stage::Leaving(*frame + LINGER);
+            } else if since.elapsed() > Duration::from_secs(SAVING) {
+                error!("The screenshot was not written to {} in {SAVING} s", path.display());
+                *stage = Stage::Leaving(*frame);
+            }
+        }
+        Stage::Leaving(at) => {
+            if *frame >= at {
+                *stage = Stage::Left;
+                exits.write(AppExit::Success);
+                // Now and then the engine never finishes shutting down after a run with a
+                // hidden window. The picture is on disk by now, so a run that has not gone
+                // within a few seconds is ended outright rather than left to hang its
+                // caller.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(STUCK));
+                    std::process::exit(0);
+                });
+            }
+        }
+        Stage::Left => {}
     }
 }

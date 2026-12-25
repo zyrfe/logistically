@@ -166,6 +166,7 @@ impl Simulation {
             }
         }
         self.note(format!("Terminal opened at {name} for {cost}."));
+        self.redraw_and_tell(&[]);
         Ok(terminal)
     }
 

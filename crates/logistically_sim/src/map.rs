@@ -11,7 +11,8 @@ use std::f64::consts::TAU;
 use logistically_core::{Ground, Money, SiteId, TownId};
 use logistically_economy::{BusinessSpec, Need};
 use logistically_industry::Deposit;
-use logistically_towns::{Origin, P2, PlatPlan, Tenure, TownSite};
+use logistically_land::Patch;
+use logistically_towns::{Origin, P2, PlatPlan, PlotId, Tenure, TownSite};
 
 /// What stands at a site.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,8 +54,24 @@ const NAME_ENDS: &[&str] = &[
 
 impl Simulation {
     pub(crate) fn add_site(&mut self, name: String, at: DVec2, half: DVec2, heading: f64, kind: SiteKind) -> SiteId {
+        self.land.cover.reserve(Patch { middle: at, heading, half: half + DVec2::splat(self.rules.yard_margin) });
         self.sites.push(Site { name, at, half, heading, kind });
         SiteId(self.sites.len() as u32 - 1)
+    }
+
+    /// Keeps trees and boulders off every town plot surveyed since the last call. Plots
+    /// are numbered in the order they are surveyed, whichever town they are in.
+    pub(crate) fn keep_plots_clear(&mut self) {
+        let (behind, beside) = self.rules.plot_margin;
+        while let Some(plot) = self.towns.plot(PlotId(self.plots_reserved)) {
+            let f = plot.footprint;
+            self.land.cover.reserve(Patch {
+                middle: DVec2::new(f.centre.x, f.centre.z),
+                heading: f.facing.z.atan2(f.facing.x),
+                half: DVec2::new(f.depth / 2.0 + behind, f.frontage / 2.0 + beside),
+            });
+            self.plots_reserved += 1;
+        }
     }
 
     /// A place name not used yet.

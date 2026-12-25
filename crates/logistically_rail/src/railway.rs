@@ -225,6 +225,8 @@ pub(crate) struct Train {
     pub wait_until: f64,
     pub last_replan: f64,
     pub reported: bool,
+    /// Track on its route has been closed since it was last looked at.
+    pub line_closed: bool,
     /// Who it was last refused track by, while held.
     pub blocked_by: Option<Holder>,
     /// Somewhere the dispatcher sent it to get out of others' way, before it carries on
@@ -442,6 +444,27 @@ impl Railway {
         for k in kinds {
             length += self.kinds.get(k.index()).ok_or(RailError::NoSuchKind)?.length;
         }
+        let extent = self.standing_place(head, facing, length)?;
+        self.check_free(&extent, None)?;
+        let cut = CutId(self.cuts.len() as u32);
+        let mut vehicles = Vec::with_capacity(kinds.len());
+        for &k in kinds {
+            let kind = &self.kinds[k.index()];
+            let hold = kind
+                .hold
+                .map(|h| CargoHold::new(h.accepts, h.max_tonnes, h.max_cubic_metres))
+                .unwrap_or_default();
+            self.vehicles.push(Some(Vehicle { kind: k, hold, whereabouts: Whereabouts::Cut(cut) }));
+            vehicles.push(VehicleId(self.vehicles.len() as u32 - 1));
+        }
+        self.cuts.push(Some(Cut { vehicles, extent }));
+        self.attach_cut(cut);
+        Ok(cut)
+    }
+
+    /// The track vehicles `length` metres long would stand on with their head end at `head`,
+    /// facing `facing`. It need not be free.
+    pub fn standing_place(&self, head: TrackPos, facing: Dir, length: f64) -> Result<Extent, RailError> {
         let edge = self.net.edge(head.edge).ok_or(NetworkError::NoSuchEdge)?;
         if !(0.0..=edge.length()).contains(&head.offset) {
             return Err(NetworkError::OffEdge.into());
@@ -471,22 +494,7 @@ impl Railway {
                 _ => return Err(RailError::Ambiguous),
             }
         }
-        let extent = Extent { pieces }.reversed(&self.net);
-        self.check_free(&extent, None)?;
-        let cut = CutId(self.cuts.len() as u32);
-        let mut vehicles = Vec::with_capacity(kinds.len());
-        for &k in kinds {
-            let kind = &self.kinds[k.index()];
-            let hold = kind
-                .hold
-                .map(|h| CargoHold::new(h.accepts, h.max_tonnes, h.max_cubic_metres))
-                .unwrap_or_default();
-            self.vehicles.push(Some(Vehicle { kind: k, hold, whereabouts: Whereabouts::Cut(cut) }));
-            vehicles.push(VehicleId(self.vehicles.len() as u32 - 1));
-        }
-        self.cuts.push(Some(Cut { vehicles, extent }));
-        self.attach_cut(cut);
-        Ok(cut)
+        Ok(Extent { pieces }.reversed(&self.net))
     }
 
     /// Checks that nothing else stands on `extent`: no train holds its units (except
@@ -632,6 +640,7 @@ impl Railway {
             wait_until: 0.0,
             last_replan: f64::NEG_INFINITY,
             reported: false,
+            line_closed: false,
             blocked_by: None,
             detour: None,
             yielding: Vec::new(),
@@ -820,18 +829,14 @@ impl Railway {
 
     pub(crate) fn refresh_consist(&mut self, id: TrainId) {
         let Some(Some(train)) = self.trains.get_mut(id.index()) else { return };
-        let mut c = Consist { max_speed: f64::INFINITY, ..Consist::default() };
-        for v in &train.vehicles {
-            let vehicle = self.vehicles[v.index()].as_ref().expect("live vehicle");
-            let kind = &self.kinds[vehicle.kind.index()];
-            c.mass += (kind.tare_tonnes + vehicle.hold.tonnes(&self.catalog)) * 1000.0;
-            c.length += kind.length;
-            c.max_speed = c.max_speed.min(kind.max_speed);
-            if let Some(t) = kind.traction {
-                c.power += t.power_kw * 1000.0;
-                c.max_effort += t.max_tractive_effort_kn * 1000.0;
-            }
-        }
+        let (vehicles, kinds, catalog) = (&self.vehicles, &self.kinds, &self.catalog);
+        let c = Consist::of(
+            train.vehicles.iter().map(|v| {
+                let vehicle = vehicles[v.index()].as_ref().expect("live vehicle");
+                (&kinds[vehicle.kind.index()], vehicle.hold.tonnes(catalog))
+            }),
+            &self.rules,
+        );
         train.consist = c;
         train.mass_dirty = false;
     }
@@ -862,6 +867,24 @@ impl Railway {
     /// Mass including loads, tonnes.
     pub fn train_tonnes(&self, id: TrainId) -> Option<f64> {
         Some(self.trains.get(id.index())?.as_ref()?.consist.mass / 1000.0)
+    }
+
+    /// What a train can do as it now stands, loads included.
+    pub fn train_consist(&self, id: TrainId) -> Option<Consist> {
+        let train = self.trains.get(id.index())?.as_ref()?;
+        let vehicle = |v: &VehicleId| {
+            let vehicle = self.vehicles[v.index()].as_ref().expect("live vehicle");
+            (&self.kinds[vehicle.kind.index()], vehicle.hold.tonnes(&self.catalog))
+        };
+        Some(Consist::of(train.vehicles.iter().map(vehicle), &self.rules))
+    }
+
+    /// What a train of these kinds, each with so many tonnes of load, could do.
+    pub fn consist(&self, vehicles: &[(KindId, f64)]) -> Result<Consist, RailError> {
+        if vehicles.iter().any(|(k, _)| self.kind(*k).is_none()) {
+            return Err(RailError::NoSuchKind);
+        }
+        Ok(Consist::of(vehicles.iter().map(|&(k, load)| (&self.kinds[k.index()], load)), &self.rules))
     }
 
     /// The location a train is standing at, if it arrived at one and has not left.

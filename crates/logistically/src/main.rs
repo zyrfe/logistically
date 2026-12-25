@@ -11,31 +11,44 @@
 //!   --at end          look at the last free end of track
 //!   --at train        follow the company's first train
 //!   --at line:A:S     look A metres along the starting track from its middle, S to its left
-//!   --speed NAME      start paused, or at watch, slow, normal or fast speed
+//!   --speed NAME      start paused, or at real, watch, minute, ten-minutes, hour, slow,
+//!                     normal or fast speed (a second, ten seconds, a minute, ten minutes,
+//!                     an hour, four hours, a day or five days of game time a second)
 //!   --do STEP,STEP    play the game from here: see `script.rs` for the steps
 //!   --fps             log the frame rate every second
-//!   --without A,B     leave parts of the game out, to find what is slow: woods, places,
-//!                     shadows
+//!   --without A,B     leave parts of the game out, to find what is slow: woods (trees, rocks
+//!                     and everything else scattered on the land), groundcover (only the
+//!                     grass, bushes and other small things among them), places,
+//!                     shadows, lineside (telegraph, posts, culverts, fences, stakes and
+//!                     all but one tent of each construction camp)
 //!   --preview A,S     hold the track tool on the last free end, aimed A metres ahead
 //!                     and S metres to the side, as if the cursor were there
 mod camera;
+mod cover_view;
+mod diagram;
 mod directory;
+mod ground;
+mod ground_cover;
 mod hud;
 mod inspect;
+mod lineside;
 mod palette;
 mod places;
+mod planting;
+mod projects;
 mod scenery;
 mod script;
+mod sheet;
 mod shot;
 mod signals;
 mod sim;
 mod structures;
 mod terrain_view;
+mod timetable;
 mod tool;
 mod track_view;
 mod trains;
 mod ui;
-mod woods;
 
 use bevy::prelude::*;
 
@@ -87,7 +100,7 @@ pub enum LookAt {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: logistically [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|watch|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without PART,PART...] [--show]";
+    let usage = "usage: logistically [--seed N] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -161,14 +174,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                 launch.acts.extend(["key:T".into(), "point:0:0".into(), "click".into(), format!("point:{ahead}:{aside}")]);
             }
             "--speed" => {
-                launch.speed = Some(match value("--speed")?.as_str() {
-                    "paused" => sim::Speed::Paused,
-                    "watch" => sim::Speed::Watch,
-                    "slow" => sim::Speed::Slow,
-                    "normal" => sim::Speed::Normal,
-                    "fast" => sim::Speed::Fast,
-                    _ => return Err(format!("--speed takes paused, watch, slow, normal or fast\n{usage}")),
-                });
+                let name = value("--speed")?;
+                launch.speed = Some(sim::Speed::named(&name).ok_or_else(|| {
+                    format!("--speed takes paused, real, watch, minute, ten-minutes, hour, slow, normal or fast\n{usage}")
+                })?);
             }
             "--do" => launch.acts.extend(steps_of(&value("--do")?)),
             "--play" => {
@@ -225,6 +234,8 @@ fn main() -> AppExit {
         stay_awake();
     }
     let (woods, places) = (launch.has("woods"), launch.has("places"));
+    let lineside = launch.has("lineside");
+    let ground_cover = launch.has("groundcover");
     let mut app = App::new();
     app.add_plugins(
             DefaultPlugins
@@ -247,7 +258,7 @@ fn main() -> AppExit {
             sim::SimPlugin,
             script::ScriptPlugin,
             camera::CameraPlugin,
-            terrain_view::TerrainViewPlugin,
+            (ground::GroundPlugin, terrain_view::TerrainViewPlugin),
             track_view::TrackViewPlugin,
             tool::ToolPlugin,
             hud::HudPlugin,
@@ -258,7 +269,10 @@ fn main() -> AppExit {
             directory::DirectoryPlugin,
             shot::ShotPlugin,
         ))
-        .add_plugins(signals::SignalsPlugin);
+        .add_plugins(signals::SignalsPlugin)
+        .add_plugins(timetable::TimetablePlugin)
+        .add_plugins(diagram::DiagramPlugin)
+        .add_plugins(projects::ProjectsPlugin);
     if hidden {
         // An unfocused window is otherwise updated only now and then.
         app.insert_resource(bevy::winit::WinitSettings {
@@ -270,7 +284,13 @@ fn main() -> AppExit {
         app.add_plugins(places::PlacesPlugin);
     }
     if woods {
-        app.add_plugins(woods::WoodsPlugin);
+        app.add_plugins((planting::PlantingPlugin, cover_view::CoverViewPlugin));
+        if ground_cover {
+            app.add_plugins(ground_cover::GroundCoverPlugin);
+        }
+    }
+    if lineside {
+        app.add_plugins(lineside::LinesidePlugin);
     }
     if fps {
         app.add_plugins((

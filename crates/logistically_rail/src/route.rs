@@ -4,7 +4,8 @@
 //! geometry: from the far end of an edge a train can only go on to the edges on the
 //! other side of the node. Turning back needs a reversal, which is allowed where the
 //! train stands before it sets off, and mid-route only on an edge marked reversible that
-//! is long enough to hold the whole train.
+//! is long enough to hold the whole train. An edge closed for the time being is not run on
+//! to, though a train that stands on one may leave it.
 use crate::Rules;
 use crate::network::{DirEdge, EPS, Network};
 use serde::{Deserialize, Serialize};
@@ -172,7 +173,7 @@ impl Router {
             }
             let out = item.cost + (len - entry).max(0.0) * per_metre + extra_here;
             let (_, next) = net.next(de);
-            for n in next {
+            for n in next.filter(|n| !net.fast(n.edge).closed) {
                 self.relax(&mut heap, offer, n.index(), out, 0.0, i as u32, false);
             }
             if edge.spec.reversible && len >= train_length - EPS {
@@ -225,8 +226,10 @@ struct Offer<'a> {
 /// Routing cost of a metre: time at the edge's limit (or the train's), scaled up when the
 /// edge is signalled only for the other direction.
 fn seconds_per_metre(net: &Network, de: DirEdge, max_speed: f64, rules: &Rules) -> f64 {
-    let Some(e) = net.edge(de.edge) else { return f64::INFINITY };
-    let v = e.spec.speed_limit.min(max_speed).max(0.1);
+    if net.edge(de.edge).is_none() {
+        return f64::INFINITY;
+    }
+    let v = net.fast(de.edge).speed_limit.min(max_speed).max(0.1);
     let (fwd, bwd) = net.signal_facings(de.edge);
     let (ours, theirs) = match de.dir {
         crate::Dir::Forward => (fwd, bwd),

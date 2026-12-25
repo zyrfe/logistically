@@ -3,64 +3,9 @@
 mod common;
 
 use common::*;
-use glam::DVec2;
 use logistically_core::{Span, TrainId};
-use logistically_land::{Attach, EdgeId, End};
 use logistically_rail::TrainStatus;
 use logistically_sim::{Simulation, Stop};
-
-/// Lays a passing loop beside open line: out from part-way along a long piece of track,
-/// a few metres aside, and back in further on. Tries a few places and sizes until one
-/// surveys with no problems; returns the loop's pieces.
-fn lay_loop(sim: &mut Simulation) -> Vec<EdgeId> {
-    let home = sim.land.home;
-    let mut pieces: Vec<(EdgeId, f64)> = sim
-        .land
-        .track
-        .edges()
-        .filter(|(_, e)| e.is_open() && e.segment.length > 1200.0)
-        .map(|(id, e)| (id, e.segment.length))
-        .collect();
-    // Well away from home, so the loop is out on the line.
-    pieces.sort_by(|a, b| {
-        let far = |id: EdgeId| sim.land.track.edge(id).unwrap().segment.point(0.0).distance(home);
-        far(b.0).total_cmp(&far(a.0))
-    });
-    for (edge, length) in pieces {
-        let segment = sim.land.track.edge(edge).unwrap().segment;
-        for share in [0.3, 0.2, 0.4] {
-            let at = length * share;
-            let along = DVec2::from_angle(segment.heading_at(at));
-            for aside in [8.0, -8.0, 10.0, -10.0] {
-                for lift in [0.0f32, 1.0, -1.0, 2.0, -2.0] {
-                    let from = Attach::Along { edge, at, toward: End::B };
-                    let target = segment.point(at) + along * 200.0 + along.perp() * aside;
-                    let Some(first) = sim.land.propose_from(from, target, lift) else { continue };
-                    if !first.problems.is_empty() {
-                        continue;
-                    }
-                    // The way out is sound: lay it, then find a way back in.
-                    let built = sim.land.commit_proposal(&first).expect("a clean survey can be ordered");
-                    let free = built.end.expect("the way out ends free");
-                    let start = sim.land.track.node(free.node).unwrap().position;
-                    for back in [450.0, 550.0, 650.0, 800.0] {
-                        let Some(rejoin) = sim.land.track_near(segment.point(at + back), 1.0) else { continue };
-                        let Some(join) = sim.land.propose_join(Attach::Node(free), rejoin.arriving_from(start)) else {
-                            continue;
-                        };
-                        if join.problems.is_empty()
-                            && let Some(closed) = sim.land.commit_proposal(&join)
-                        {
-                            return built.edges.into_iter().chain(closed.edges).collect();
-                        }
-                    }
-                    panic!("a way out to a loop was laid but no way back in surveyed");
-                }
-            }
-        }
-    }
-    panic!("no passing loop could be surveyed anywhere along the line");
-}
 
 /// How many times a train has moved on to its next stop.
 fn count_stops(sim: &Simulation, trains: &[TrainId], last: &mut [Option<usize>], trips: &mut [usize]) {

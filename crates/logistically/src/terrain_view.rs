@@ -4,7 +4,11 @@
 //! square patches. Every patch has the same number of vertices; a patch far from the
 //! camera simply covers more land. Patches are built when the camera first needs them,
 //! rebuilt when the ground under them is dug or filled, and dropped when long unused.
-use crate::{camera::MainCamera, palette, sim::Sim};
+use crate::{
+    camera::MainCamera,
+    ground::{self, GroundMaterial, SeaMaterial, Weights},
+    sim::Sim,
+};
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
@@ -34,6 +38,8 @@ const AT_ONCE: usize = 6;
 /// ones wait, since a cutting is invisible from that far away.
 const PROMPT_LEVEL: u8 = 3;
 const PATIENCE: f32 = 2.5;
+/// Cuts across the sea's plane on each axis.
+const SEA_CUTS: u32 = 63;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
@@ -105,7 +111,7 @@ struct Patch {
 struct TerrainView {
     patches: HashMap<Key, Patch>,
     shown: HashSet<Key>,
-    material: Handle<StandardMaterial>,
+    material: Handle<GroundMaterial>,
     frame: u32,
 }
 
@@ -121,16 +127,10 @@ impl Plugin for TerrainViewPlugin {
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut grounds: ResMut<Assets<GroundMaterial>>,
+    mut seas: ResMut<Assets<SeaMaterial>>,
 ) {
-    let material = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 0.95,
-        reflectance: 0.15,
-        // Skirts face every way, and nothing is ever seen from underneath.
-        cull_mode: None,
-        ..default()
-    });
+    let material = grounds.add(ground::ground_material());
     commands.insert_resource(TerrainView {
         patches: HashMap::default(),
         shown: HashSet::default(),
@@ -140,13 +140,9 @@ fn setup(
     let width = 2.0 * WORLD_HALF as f32;
     commands.spawn((
         Name::new("Sea"),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(width, width))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: palette::WATER,
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.2,
-            ..default()
-        })),
+        // Cut up, so that positions on it stay exact enough to draw ripples by.
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(width, width).subdivisions(SEA_CUTS))),
+        MeshMaterial3d(seas.add(ground::sea_material())),
         Transform::from_xyz(0.0, logistically_core::SEA_LEVEL, 0.0),
         NotShadowCaster,
     ));
@@ -379,24 +375,24 @@ pub fn woods(x: f64, z: f64, height: f32, steepness: f32) -> f32 {
         * (1.0 - smoothstep(0.05, 0.15, steepness))
 }
 
-/// What the ground looks like at a point: grass and woods low down, rock where it is
-/// steep, snow up high, sand at the shore, and bare earth wherever it has been worked.
-fn colour(x: f32, z: f32, height: f32, steepness: f32, disturbed: bool) -> [f32; 4] {
-    let (wx, wz) = (f64::from(x), f64::from(z));
-    let patch = noise::fbm(wx / 1300.0, wz / 1300.0, 3, 99) * 0.5 + 0.5;
-    let mut c = palette::mix(palette::GRASS, palette::DRY_GRASS, patch);
-    c = palette::mix(c, palette::WOODS, woods(wx, wz, height, steepness) * 0.85);
-    c = palette::mix(c, palette::ROCK, smoothstep(0.10, 0.28, steepness));
-    let snow = smoothstep(650.0, 820.0, height + patch * 90.0) * (1.0 - smoothstep(0.3, 0.5, steepness));
-    c = palette::mix(c, palette::SNOW, snow);
-    c = palette::mix(palette::SAND, c, smoothstep(0.4, 3.0, height));
-    if height < 0.0 {
-        c = palette::mix(palette::SAND, palette::SEABED, smoothstep(0.0, -8.0, height));
+/// What kind of ground lies at a point, for the shader to draw.
+fn weights(x: f32, z: f32, height: f32, steepness: f32, worked: Worked) -> [f32; 4] {
+    let (x, z) = (f64::from(x), f64::from(z));
+    Weights {
+        woods: woods(x, z, height, steepness),
+        dry: noise::fbm(x / 1300.0, z / 1300.0, 3, 99) * 0.5 + 0.5,
+        dug: worked == Worked::Dug,
+        filled: worked == Worked::Filled,
     }
-    if disturbed {
-        c = palette::mix(c, palette::EARTH, 0.92);
-    }
-    palette::linear(c)
+    .packed()
+}
+
+/// What the railway has done to the ground at a vertex.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Worked {
+    No,
+    Dug,
+    Filled,
 }
 
 /// Builds one patch: a grid of vertices with a skirt hanging from its edge to hide the
@@ -422,8 +418,22 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
     // ground instead: the lowest dug sample, so a cutting is never drawn too shallow, or
     // failing that the highest filled one, less the most the track could fall across
     // the gap.
-    let mut worked = vec![false; ring * ring];
-    if stride > 1 {
+    let mut worked = vec![Worked::No; ring * ring];
+    if stride == 1 {
+        for tile in terrain.stored_in(key.rect()) {
+            for (at, mark) in tile.marks.iter().enumerate() {
+                let ix = tile.first.0 + at as i32 % TILE - (first_x - 1);
+                let iz = tile.first.1 + at as i32 / TILE - (first_z - 1);
+                if (0..ring as i32).contains(&ix) && (0..ring as i32).contains(&iz) {
+                    worked[iz as usize * ring + ix as usize] = match *mark {
+                        m if m == Mark::Lowered as u8 => Worked::Dug,
+                        m if m == Mark::Raised as u8 => Worked::Filled,
+                        _ => Worked::No,
+                    };
+                }
+            }
+        }
+    } else {
         let mut dug = vec![f32::INFINITY; ring * ring];
         let mut filled = vec![f32::NEG_INFINITY; ring * ring];
         for tile in terrain.stored_in(key.rect()) {
@@ -454,10 +464,10 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
         for v in 0..ring * ring {
             if dug[v].is_finite() {
                 heights[v] = dug[v];
-                worked[v] = true;
+                worked[v] = Worked::Dug;
             } else if filled[v].is_finite() {
                 heights[v] = heights[v].max(filled[v] - slack);
-                worked[v] = true;
+                worked[v] = Worked::Filled;
             }
         }
     }
@@ -467,7 +477,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
     let count = n * n + 4 * n;
     let mut positions = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(count);
-    let mut colours = Vec::with_capacity(count);
+    let mut kinds = Vec::with_capacity(count);
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for j in 0..n {
         for i in 0..n {
@@ -478,11 +488,12 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
             let south = heights[(j + 2) * ring + i + 1];
             let normal = Vec3::new(west - east, 2.0 * spacing, north - south).normalize();
             let (x, z) = (i as f32 * spacing, j as f32 * spacing);
-            let disturbed = worked[(j + 1) * ring + i + 1]
-                || reader.is_disturbed(first_x + i as i32 * stride, first_z + j as i32 * stride);
+            let worked = worked[(j + 1) * ring + i + 1];
             positions.push([x, height, z]);
             normals.push(normal.to_array());
-            colours.push(colour(origin.x + x, origin.z + z, height, 1.0 - normal.y, disturbed));
+            // A depth of snow for each vertex, if the climate ever gives one, would be
+            // looked up here and carried in an attribute of its own (see `SnowLine`).
+            kinds.push(weights(origin.x + x, origin.z + z, height, 1.0 - normal.y, worked));
             low = low.min(height);
             high = high.max(height);
         }
@@ -509,7 +520,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
             let [x, y, z] = positions[source];
             positions.push([x, y - skirt, z]);
             normals.push(normals[source]);
-            colours.push(colours[source]);
+            kinds.push(kinds[source]);
         }
         for k in 0..n - 1 {
             let (top, next) = (edge(k) as u16, edge(k + 1) as u16);
@@ -529,7 +540,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
     .with_inserted_indices(Indices::U16(indices));
     (mesh, bounds)
 }

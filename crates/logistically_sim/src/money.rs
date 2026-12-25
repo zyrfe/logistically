@@ -54,15 +54,37 @@ impl Simulation {
     }
 
     /// Books whatever the land crate has spent since it was last squared (earthworks,
-    /// track, tipping spoil) as capital spending from the player's account.
+    /// track, tipping spoil, hiring) as capital spending from the player's account.
     pub(crate) fn square_land_funds(&mut self) {
+        self.square_land_funds_as(Category::Capital);
+    }
+
+    /// Books what the gangs' board cost while no track was on order. It built nothing, so
+    /// it is wages and not property. Tells the player when it begins.
+    pub(crate) fn feed_idle_gangs(&mut self) {
+        let spent = self.land_funds - self.land.company.funds;
+        self.square_land_funds_as(Category::Wages);
+        if spent > Money::ZERO && !self.told_gangs_idle {
+            self.told_gangs_idle = true;
+            let gangs = self.land.gangs().len();
+            let men: u32 = self.land.gangs().iter().map(|g| g.men()).sum();
+            let board = self.land.rules.labour.as_ref().map_or(0.0, |l| l.board);
+            let a_day = Money::dollars(f64::from(men) * board);
+            let who = if gangs == 1 { "The company's gang has".into() } else { format!("The company's {gangs} gangs have") };
+            self.note(format!(
+                "{who} no track to build. Their board costs {a_day} each working day until they are given work or paid off."
+            ));
+        }
+    }
+
+    fn square_land_funds_as(&mut self, category: Category) {
         let spent = self.land_funds - self.land.company.funds;
         if spent > Money::ZERO {
-            let _ = self.economy.book(Some(PLAYER), None, spent, Category::Capital);
+            let _ = self.economy.book(Some(PLAYER), None, spent, category);
         } else if spent < Money::ZERO {
-            let _ = self.economy.book(None, Some(PLAYER), -spent, Category::Capital);
+            let _ = self.economy.book(None, Some(PLAYER), -spent, category);
         }
-        self.record(crate::finance::About::Line, Category::Capital, -spent);
+        self.record(crate::finance::About::Line, category, -spent);
         self.sync_land_funds();
     }
 

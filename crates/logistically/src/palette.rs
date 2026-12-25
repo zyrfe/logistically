@@ -4,21 +4,32 @@ use bevy::prelude::*;
 
 pub const SKY: Color = Color::srgb(0.62, 0.74, 0.86);
 pub const HAZE: Color = Color::srgb(0.70, 0.78, 0.86);
-pub const WATER: Color = Color::srgba(0.07, 0.22, 0.32, 0.88);
+pub const WATER: Color = Color::srgb(0.07, 0.22, 0.28);
 pub const PAPER: Color = Color::srgb(0.95, 0.93, 0.88);
 pub const SHADE: Color = Color::srgba(0.07, 0.08, 0.09, 0.78);
 pub const BUTTON: Color = Color::srgb(0.24, 0.27, 0.30);
 pub const LABEL: Color = Color::srgba(0.07, 0.08, 0.09, 0.78);
 pub const BUTTON_LIT: Color = Color::srgb(0.36, 0.42, 0.47);
 
-pub const GRASS: [f32; 3] = [0.33, 0.45, 0.20];
-pub const DRY_GRASS: [f32; 3] = [0.56, 0.54, 0.30];
-pub const WOODS: [f32; 3] = [0.16, 0.29, 0.14];
-pub const ROCK: [f32; 3] = [0.50, 0.47, 0.44];
+// The ground, as `ground.rs` hands it to the shader. Grass runs from lush to dry.
+pub const LUSH_GRASS: [f32; 3] = [0.21, 0.29, 0.12];
+pub const GRASS: [f32; 3] = [0.30, 0.37, 0.17];
+pub const OLIVE_GRASS: [f32; 3] = [0.40, 0.40, 0.21];
+pub const DRY_GRASS: [f32; 3] = [0.57, 0.50, 0.31];
+pub const STONY_SOIL: [f32; 3] = [0.42, 0.36, 0.27];
+pub const LEAF_LITTER: [f32; 3] = [0.22, 0.21, 0.12];
+pub const WOODS: [f32; 3] = [0.15, 0.24, 0.10];
+pub const ROCK: [f32; 3] = [0.44, 0.41, 0.37];
+pub const DARK_ROCK: [f32; 3] = [0.28, 0.25, 0.23];
+pub const PALE_ROCK: [f32; 3] = [0.61, 0.56, 0.48];
 pub const SNOW: [f32; 3] = [0.93, 0.95, 0.97];
-pub const SAND: [f32; 3] = [0.76, 0.70, 0.52];
-pub const SEABED: [f32; 3] = [0.30, 0.36, 0.33];
-pub const EARTH: [f32; 3] = [0.50, 0.37, 0.24];
+pub const SAND: [f32; 3] = [0.68, 0.61, 0.47];
+pub const SHINGLE: [f32; 3] = [0.47, 0.43, 0.37];
+pub const SEABED: [f32; 3] = [0.34, 0.38, 0.30];
+pub const DEEP_WATER: [f32; 3] = [0.05, 0.19, 0.25];
+pub const EARTH: [f32; 3] = [0.43, 0.34, 0.24];
+pub const DARK_EARTH: [f32; 3] = [0.31, 0.24, 0.18];
+pub const PALE_EARTH: [f32; 3] = [0.56, 0.47, 0.36];
 
 pub const BALLAST: [f32; 3] = [0.58, 0.56, 0.53];
 pub const SLEEPER: [f32; 3] = [0.30, 0.21, 0.14];
@@ -44,14 +55,13 @@ pub const TRESTLE: Color = Color::srgb(0.95, 0.75, 0.45);
 pub const TUNNEL: Color = Color::srgb(0.75, 0.45, 0.95);
 pub const WRONG: Color = Color::srgb(1.0, 0.1, 0.3);
 
-pub fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
+// Planning: track that is only planned, and fill that has to be brought in to build it,
+// the same on the map as in the panel, with the words that go on that colour.
+pub const DRAFT: Color = Color::srgb(0.62, 0.85, 1.0);
+pub const BROUGHT: Color = Color::srgb(1.0, 0.42, 0.75);
+pub const ON_BROUGHT: Color = Color::srgb(0.12, 0.02, 0.08);
+pub const WARN: Color = Color::srgb(1.0, 0.66, 0.30);
+pub const QUIET: Color = Color::srgb(0.68, 0.68, 0.65);
 
 /// An sRGB colour as a linear vertex colour.
 pub fn linear(c: [f32; 3]) -> [f32; 4] {

@@ -1,6 +1,6 @@
 //! Drawing the line: ballast, sleepers and rails for track that exists, and marks for
 //! what is only planned.
-use crate::{palette, sim::Sim};
+use crate::{camera::Rig, inspect::Selection, palette, projects::Desk, sim::Sim, tool::Tool, ui::Pick};
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
@@ -8,13 +8,24 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
 };
-use logistically_land::{EdgeId, EdgeState, End, Segment};
+use logistically_land::{EdgeId, EdgeState, End, Segment, Structure, StructureKind, World};
 
 /// Standard gauge, between the inside faces of the rails.
 const GAUGE: f32 = 1.435;
 const RAIL_WIDTH: f32 = 0.07;
 const BALLAST_TOP: f32 = 0.20;
 const SLEEPER_SPACING: f64 = 0.8;
+/// Metres between the points at which a planned line is measured against the ground.
+const PLAN_STEP: f64 = 12.0;
+/// Of every this many points on a bank, a share is marked as fill to be brought in.
+const STRIPE: usize = 10;
+/// How far from the centreline the dashed lines beside a plan run: at least so many
+/// metres, and more the farther off the camera is, so that they can be told apart. Their
+/// dashes grow likewise.
+const GUIDE: f64 = 8.0;
+const GUIDE_FAR: f64 = 0.007;
+const DASH: f64 = 14.0;
+const DASH_FAR: f64 = 0.02;
 /// An edge under construction is redrawn each time its railhead has moved this far.
 const REDRAW_EVERY: f64 = 5.0;
 
@@ -34,7 +45,7 @@ pub struct TrackViewPlugin;
 impl Plugin for TrackViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
-            .add_systems(Update, (redraw, mark_plans).after(crate::sim::tick));
+            .add_systems(Update, (redraw, mark_plans, mark_drafts).after(crate::sim::tick));
     }
 }
 
@@ -126,9 +137,99 @@ pub fn centreline(segment: &Segment, from: f64, to: f64) -> impl Iterator<Item =
     })
 }
 
+/// A surveyed line, coloured by whether it cuts, fills, runs on the level or is carried
+/// on a trestle or through a tunnel, with a post from the ground to the formation every so
+/// often. `brought` is the share of its fill that has to be brought in: that share of
+/// each bank is striped in a colour of its own.
+pub fn profile_line(gizmos: &mut Gizmos, world: &World, segment: &Segment, structures: &[Structure], brought: f32) {
+    let striped = if brought > 0.0 { ((brought * STRIPE as f32).round() as usize).max(1) } else { 0 };
+    let mut on_bank = 0;
+    let mut coloured = Vec::new();
+    for (i, s) in segment.stations(0.0, segment.length, PLAN_STEP).into_iter().enumerate() {
+        let p = segment.point(s);
+        let level = segment.height_at(s);
+        let ground = world.terrain.height_at(p.x, p.y);
+        let over = ground - level;
+        let on = structures.iter().find(|st| st.from <= s && s <= st.to).map(|st| st.kind);
+        let colour = if on == Some(StructureKind::Trestle) {
+            palette::TRESTLE
+        } else if on == Some(StructureKind::Tunnel) {
+            palette::TUNNEL
+        } else if over > 0.75 {
+            palette::CUT
+        } else if over < -0.75 {
+            on_bank += 1;
+            if (on_bank - 1) % STRIPE < striped { palette::BROUGHT } else { palette::FILL }
+        } else {
+            palette::LEVEL
+        };
+        let at = Vec3::new(p.x as f32, level + 0.8, p.y as f32);
+        coloured.push((at, colour));
+        if i % 4 == 0 && over.abs() > 0.75 && on != Some(StructureKind::Tunnel) {
+            gizmos.line(at, at.with_y(ground), colour.with_alpha(0.6));
+        }
+    }
+    gizmos.linestrip_gradient(coloured);
+}
+
+/// Marks track that is only planned: its profile, a dashed line down each side that track
+/// on order does not have, and the joints of the plan whose panel is open.
+fn mark_drafts(
+    mut gizmos: Gizmos,
+    sim: Res<Sim>,
+    desk: Res<Desk>,
+    selection: Res<Selection>,
+    tool: Res<Tool>,
+    rig: Res<Rig>,
+) {
+    let world = &sim.land;
+    let far = f64::from(rig.distance);
+    let (aside, dash) = (GUIDE.max(far * GUIDE_FAR), DASH.max(far * DASH_FAR));
+    for job in world.jobs.iter().filter(|job| !job.is_ordered()) {
+        let Some(edge) = world.track.edge(job.edge) else { continue };
+        let segment = &edge.segment;
+        profile_line(&mut gizmos, world, segment, &edge.structures, desk.brought(job.edge));
+        let open = selection.pick.is_some_and(|pick| job.project().is_some_and(|id| pick == Pick::Project(id)));
+        let colour = palette::DRAFT.with_alpha(if open { 1.0 } else { 0.5 });
+        let beside = |s: f64, side: f64| {
+            let (p, heading) = (segment.point(s), segment.heading_at(s));
+            Vec3::new(
+                (p.x - heading.sin() * aside * side) as f32,
+                segment.height_at(s) + 0.8,
+                (p.y + heading.cos() * aside * side) as f32,
+            )
+        };
+        let mut s = 0.0;
+        while s < segment.length {
+            let to = (s + dash).min(segment.length);
+            for side in [-1.0, 1.0] {
+                gizmos.line(beside(s, side), beside(to, side), colour);
+            }
+            s += dash * 2.0;
+        }
+    }
+    let Some(Pick::Project(id)) = selection.pick else { return };
+    let size = (rig.distance * 0.01).clamp(5.0, 400.0);
+    for (node, _) in crate::projects::joints(world, id) {
+        let Some(at) = world.track.node(node) else { continue };
+        let centre = Vec3::new(at.position.x as f32, at.height + 1.0, at.position.y as f32);
+        if tool.joint == Some(node) {
+            ring(&mut gizmos, centre, size * 1.2, palette::SELECTED);
+            ring(&mut gizmos, centre, size * 1.6, palette::SELECTED);
+            gizmos.line(centre, centre + Vec3::Y * size * 5.0, palette::SELECTED);
+        } else {
+            ring(&mut gizmos, centre, size, palette::DRAFT);
+        }
+    }
+}
+
 /// Marks the parts of the line that are ordered but not built, and each railhead.
 fn mark_plans(mut gizmos: Gizmos, sim: Res<Sim>) {
-    for (_, edge) in sim.land.track.edges() {
+    let planned: Vec<EdgeId> = sim.land.jobs.iter().filter(|job| !job.is_ordered()).map(|job| job.edge).collect();
+    for (id, edge) in sim.land.track.edges() {
+        if planned.contains(&id) {
+            continue;
+        }
         let length = edge.segment.length;
         let unbuilt = match edge.state {
             EdgeState::Open => continue,

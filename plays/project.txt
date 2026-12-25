@@ -1,0 +1,32 @@
+# A construction project from first survey to work under way, played through the game's
+# own inputs: four pieces across uneven ground, with rock in one of the cuttings and
+# banks that need more fill than the cuttings dug before them supply; a joint lowered
+# to change that; the estimate looked at, two gangs assigned and the work started. For
+# the default map (--seed 1870).
+#
+#   cargo run -- --speed paused --play plays/project.txt --do "days:20,notes" --shot shots/project.png --at end --view 3000,20,50
+#
+# Steps are explained in crates/logistically/src/script.rs.
+
+# Work done by gangs, by the clock.
+gangs
+
+# The plan. Nothing is ordered by these clicks.
+key:t, point:0:0, click
+point:700:100, click
+point:900:300, click
+point:900:-100, lift:-2, click
+point:700:-200, lift:-4, click
+wait:10
+
+# The second joint three metres lower: more cut, less fill.
+joint:2:-6, wait:15
+
+# What it would take, and who is to do it.
+press:Estimate, wait:15
+press:Crews, wait:10, press:Assign No. 1, wait:10, press:Hire a gang, wait:10
+press:Two shifts, wait:15
+
+# Away.
+press:Start work, wait:15
+days:10, wait:15

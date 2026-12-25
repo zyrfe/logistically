@@ -55,6 +55,44 @@ do not treat a guess as settled.
 **Containerisation is a technology.** Containers have to be manufactured and
 distributed. Multi-modal flows follow from it.
 
+## Time
+
+Decided by the owner on 24 December 2026: 1:1 time, "no sneaky trickery", as a trial.
+
+There is one clock, in real units. A game second is a second for a train, a crew, a
+works and the bank alike; nothing runs on a second clock and no day, month or trip is
+shortened. The player changes how fast the one clock runs and nothing else. What this
+needs, in the owner's words and order:
+
+1. **Realistic train speeds**, including acceleration and deceleration.
+2. **A daily and weekly schedule** for services, chosen by trip length and how often a
+   service is wanted. This works up to a line diagram (distance against time of day)
+   on which sections of track are booked for a particular time, so that deliveries can
+   be planned free of conflicts.
+3. **Construction with a basis in reality**: work done only during a shift, and where
+   there are several crews, a schedule for them whose result can be watched.
+4. **Seasons and cyclical weather**, snow in particular for latitudes that have it. The
+   map should be huge enough that only parts of it, by latitude or elevation or both,
+   are affected.
+
+Performance is not to be worried about at the start: if the game can only run at 100
+times real time and not 3,600, so be it. Faster ways of running the clock come later.
+
+## Landscape and planned construction
+
+Decided by the owner on 24 December 2026.
+
+1. **The landscape approaches a model railroad**: "a ton of detail worked into make
+   things visually interesting".
+2. **What is demolished shows it.** Things that have to be cleared, like rocks or trees,
+   have versions for each state of their destruction: "Trees need to be cut down, rocks
+   drilled and blown up".
+3. **Building is planned before it is begun.** Track is not built as soon as it is
+   drawn. It is slated as a construction project, "where the user can add/remove/tweak
+   what's in there, then get cost estimates, then schedule crews, then fire it off".
+4. **Fill that has to be brought in is highlighted while planning.**
+5. **The company starts with one in-house construction crew with basic equipment.**
+
 ## Technical direction
 
 - Rust and Bevy (pinned in the root `Cargo.toml`).
@@ -68,20 +106,21 @@ distributed. Multi-modal flows follow from it.
 
 | Crate | Holds |
 |---|---|
-| `logistically_core` | Shared vocabulary: ids, game time and calendar, money, commodities and handling classes, cargo holds, the stock book, the `Ground` trait, seeded random numbers. |
-| `logistically_land` | Procedural terrain with sparse edits, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction jobs, crews and spoil. |
+| `logistically_core` | Shared vocabulary: ids, game time, the calendar, weekdays and clock times, money, commodities and handling classes, cargo holds, the stock book, the `Ground` and `Sky` traits, seeded random numbers. |
+| `logistically_land` | Procedural terrain with sparse edits, the trees and rocks that stand on it and the earth over its bedrock, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction projects and their estimates, jobs, gangs and spoil. |
 | `logistically_rail` | Vehicles and consists as persistent things, blocks and signals, routing, train movement, at scale. |
 | `logistically_industry` | The commodity catalogue and recipes as data, works with tiers and upgrades, production. |
 | `logistically_handling` | Stores (pile, silo, bin, tank, shed, yard), loading and unloading equipment, terminals, and fixed links such as conveyors and aerial ropeways. |
 | `logistically_economy` | Businesses and their needs and rates, proposals and contracts, ownership, the ledger. |
 | `logistically_towns` | Plots, land value, growth around stations, population, labour and company towns. |
+| `logistically_climate` | Seasons and weather as a function of place and time: temperature by latitude, elevation and day of the year, passing weather, snow lying and melting, sunrise and sunset. Answers the `Sky` question in `logistically_core`. |
 | `logistically_sim` | The whole simulation in one headless value: owns one of each subsystem above, advances them together and carries goods, people and money between them. The only simulation crate that depends on the others. |
 | `logistically_assets` | The Blender pipeline's game side: models loaded by name with stand-ins when missing. |
 | `logistically` | The Bevy game: terrain and track drawing, camera, tools, HUD. |
 
 Subsystem crates depend on `logistically_core` and not on each other unless this table is
 changed first. Where two of them must meet, the meeting point is a type in `logistically_core`
-(`Stocks`, `CargoHold`, `Catalog`, ids), and `logistically_sim` wires them together. The game
+(`Stocks`, `CargoHold`, `Catalog`, `Sky`, ids), and `logistically_sim` wires them together. The game
 crate draws a `logistically_sim::Simulation` and gives it the player's orders; it holds no
 rules of its own.
 
@@ -89,8 +128,13 @@ rules of its own.
 
 - Plan coordinates are metres, `x` east and `z` south, with the world centred on the
   origin. Heights are metres above sea level (`SEA_LEVEL` is zero).
-- Time is `GameTime`, in game seconds. A subsystem is told the current time and chooses
-  its own step; nothing may assume it is called once per game second.
+- Time is `GameTime`, in game seconds, and a game second is a real one (see Time). A
+  subsystem is told the current time and chooses its own step; nothing may assume it is
+  called once per game second. `Calendar` gives the date, the weekday and the time of
+  day; anything that happens by the clock or the week uses `TimeOfDay` and `Weekdays`.
+- Weather is asked of a `Sky` (`logistically_core`), by place, elevation and time. A
+  subsystem that weather affects takes a `&dyn Sky`; `Steady` stands in where there is
+  no climate.
 - Money is `Money`, in exact cents.
 - Quantities are `f64` in the commodity's own unit.
 - Anything random takes a seed.
@@ -103,10 +147,15 @@ rules of its own.
   as we go").
 - Whether rates are negotiable, and how.
 - The shape of proposals between the player and businesses.
-- Time scale. Everything runs on one clock in real units, so a crew takes weeks to
-  build a kilometre while a train covers it in a minute: at a speed where building is
-  watchable, trains are a blur. Either the calendar runs faster than motion (as most
-  transport games do) or the player moves between speeds. Not decided.
+- How large the map is, what shape, and how far north it lies. Time (above) asks for a
+  map huge enough that latitude alone leaves parts of it free of snow; the land is 65 km
+  square today, about half a degree of latitude, so only elevation tells. A scoping pass
+  proposes a strip 1,048 km north to south by 262 km east to west (about 9.4 degrees,
+  7 to 9 C from end to end) with home at the origin in the middle, reached in stages:
+  the larger extent first, then snow drawn from the climate, then terrain with ranges
+  and a coast (today's generator repeats the same hills and makes 1% sea), a floating
+  origin for drawing beyond about 100 km from home, towns generated by region as the
+  line nears them, and rivers last. Not decided: the strip, and the origin's latitude.
 - Whether a town the railway has not reached should already hold station ground and
   trackside lots in the railway's name. `logistically_towns` plats every town round a station
   point and keeps those lots for the railway from the start; the game shows them as
@@ -124,10 +173,11 @@ rules of its own.
   crate's benchmark (`examples/scale.rs`), and understanding block signals and keeping
   refuges added 5 to 10% more (about 36 ms a game hour against a 24 ms target), on a
   machine that was not idle either time.
-- How often trains run. A train goes round its calls as fast as it can, standing ten
-  minutes at each: a short passenger train on the 13 km opening line makes some 37
-  calls a day and loses about $2,500 a month in fuel and repairs carrying almost
-  nobody. Nothing lets the player say "four trains a day".
+- How often trains should run. A service can now be given a timetable (see Trains by
+  the clock), which cures a train shuttling empty: a passenger train booked twice a day
+  carries the same people for about 7% of the fuel and repairs of one running free. But
+  the number of travellers and the freight on offer do not answer to how often a train
+  calls, so nothing yet rewards running more of them.
 
 ## Provisional
 
@@ -184,9 +234,24 @@ owner; each stands until confirmed or changed.
 - **Construction supplies** (`logistically_land`): a job can be made to wait for rail, sleepers
   and timber delivered to its railhead, each job keeping its own stock. This is switched
   off until a train carries them there.
-- **Scenery** (`logistically`): trees are drawn within about 2.8 km of where the camera looks,
-  and not at all from far above; they are felled where ground is cleared for track, works
-  or building plots. A buffer stop stands at each dead end and a stand beside each switch.
+- **Scenery** (`logistically`): the trees and rocks drawn are the land's own (see What stands
+  on the land), each in the model for its stage: standing, felled or a stump; whole,
+  drilled or blasted. A tree in the way of planned track stands until a gang fells it.
+  They are drawn within 1.6 to 2.8 km of where the camera looks and not at all from
+  more than 7 km off. Grass, flowers, ferns, bushes, dead wood, reeds and loose stones
+  are the game's own: they follow from the seed and the lie of the land, reach 480 m
+  from the camera, and no rule knows of them. A buffer stop stands at each dead end and a
+  stand beside each switch.
+- **The lineside** (`logistically`): drawn from the simulation and no part of its rules. Open
+  track has telegraph poles every 50 m, a post each kilometre, culverts under banks
+  that cross a hollow, fences beside town lots, crossings with whistle posts, and a
+  section house every 8 km. Planned track is staked every 30 m. A railhead has its camp of
+  tents, stacks of rail and sleepers and men at work, with a powder magazine where the
+  cutting ahead is more than 6 m deep.
+- **The ground** (`logistically`): coloured in the shader from the lie of the land and what has
+  been done to it: grass, dry ground, the floor of a wood, rock where it is steep, fresh
+  earth where it has been dug and filled. Snow lies above a line the climate gives for
+  where the camera looks.
 - **Money** (`logistically_sim`, `logistically_economy`): the company starts with $250,000. One bank
   lends at 8% over ten years, up to half of what the line and its equipment cost, and
   after 18 months no more than six times a year's earnings before interest. Bonds are
@@ -238,3 +303,165 @@ owner; each stands until confirmed or changed.
   a window, keeps the window hidden and does not take the keyboard; `--show` opens the
   window as usual. The `notes` step of `--do` prints the company's whole log and the
   state of every works and train, which a picture cannot show.
+- **The clock in the game** (`logistically`): the one clock runs at eight speeds, on keys 1
+  to 8 with - and = to step: real time, 10 seconds, 1 minute, 10 minutes, 1 hour,
+  4 hours, 1 day and 5 days a second. The HUD shows the weekday and the time to the
+  minute up to an hour a second, and to the hour beyond. A frame spends at most 24 ms
+  running the simulation; when the speed asked for needs more, the clock runs as fast
+  as that allows and the HUD says what pace it is keeping. The game still starts at
+  4 hours a second.
+- **Climate** (`logistically_climate`): the weather follows from a seed, the calendar and the
+  latitude of the map's origin, and nothing of it is saved. The reference is the lowlands of
+  eastern North America, a degree colder than today: at 45 N and sea level January averages
+  about -6 C and July 22 C, with 920 mm of rain and snow a year. Air cools 6 C for each
+  kilometre of height. Each winter's snow is reckoned from bare ground on 23 August, on a
+  grid of points 32 km apart and 100 m of height; ground counts as snow-covered from 2.5 cm.
+  The ground is too hard to dig after a run of hard frost, later under deep snow. Clocks
+  keep local solar time over the whole map. A place's outlook is drawn from the 15 winters
+  before the game begins. In the lowlands snow lies all winter from about 45 N and does not
+  last south of about 41 N, so a map needs some 450 km from north to south for latitude
+  alone to tell, and 1,100 km for its south to see almost none. Wind, drifting and rain
+  shadow are left out. Forecasts are made under the usual sky (`Climate::usual`), which
+  knows what past winters were like and nothing of the storms to come; it never rains
+  under it, so a forecast counts no hours lost to wet weather.
+- **Gangs and shifts** (`logistically_land`): with `Rules::labour` set, construction is worked
+  by gangs of men, 40 unless hired otherwise, at man-hours taken from period practice: 0.65
+  a cubic metre dug or placed, 1.5 a metre of track. The usual week is ten hours from seven,
+  Monday to Saturday, by daylight; lamps and a second or third shift cost a premium, and a
+  job may keep hours of its own. Frost stops digging, deep snow stops all work above ground,
+  and hard rain slows it; boring a tunnel minds none of them. Each gang works down a queue
+  of jobs, and one that roams then takes the oldest order that needs it. Several gangs may
+  grade one job at once, 3 m of line to a man, but rails go down only at the railhead;
+  ground may be graded up to 30 km ahead of open track. Contract prices already hold an
+  ordinary day's wages, so only premiums, time lost to weather, board for gangs idle all
+  day ($0.50 a man) and hiring ($5 a man) are charged on top. A forecast works a sketch of
+  the company forward and says when each job will start and open. The simulation switches it on (see Building by gangs); the land
+  crate's own default leaves it off.
+- **Trains by the clock** (`logistically_sim`): a service may be given a timetable, a list of
+  clock times each on a set of weekdays; without one it goes round as fast as it can. Each
+  departure is one turn round the stops, and between turns the train stands at the first.
+  The clock sends the train and not the load: it loads what comes until it is due out, and
+  at any stop, once free to go, finishes loading what is there and waits neither for more
+  goods nor for room in a full yard. It never leaves early; a late train leaves as soon as
+  it can; a turn not begun when the next is due is dropped and logged. Within five minutes
+  counts as on time. Departures can be worked out from "so many a day" or "a week": spread
+  evenly over the hours trains run (06:00 to 20:00 unless changed), with a tenth added to
+  the time a turn takes, which is the average of the last five; what one train cannot do
+  is refused, saying what it could. Where every train was is kept for 15 days, for a graph
+  of distance against time that shows booked turns beside what happened. Nothing yet
+  checks one train's timetable against another's.
+- **Period running** (`logistically_rail`): `Rules::period()` with `rolling_stock_period.ron`
+  runs trains as about 1870: plain-bearing resistance of 8 lb a ton, pull limited by the
+  weight on the drivers (a quarter of it on a dry rail, a third with sand at starting),
+  hand brakes on freight cars of which a crew can work five in a stop, air brakes on
+  coaches, freight at 20 mph and passengers at 35. A 4-4-0 keeps about 295 t moving behind
+  its tender up 1%, 150 t up 2% and 90 t up 3%. No train runs faster than it can stop in
+  600 m, so trains creep downhill. A stalled train stands on its brakes until it is
+  lightened or the rail improves. Snow, ice and closures are set edge by edge
+  (`EdgeCondition`); a train with a closed edge ahead goes another way or stops short of
+  it, unless it is too close to stop. `plan_run` works out a run in advance to within
+  about a second of what a lone train does. The simulation runs on these rules; the rail crate's default
+  rules keep the first version's running.
+- **Timetables and the line diagram in the game** (`logistically`): a train's card has a page
+  for its timetable, asked for as so many turns a day or a week (48 at most), on working
+  days or every day, in the usual hours or day and night. The times are shown before they
+  are set, and what one train cannot do is refused in the simulation's words. V, or a
+  button on the card, opens the line diagram of the train's run: stations down the side by
+  distance, a day from midnight or a week from Monday across, what ran in solid lines, what
+  is booked in dashes, and turns that did not run in red with crosses. The hours outside
+  those trains usually run are darker. It follows the clock until the player steps to
+  another day, looks at the simulation once a second and is painted again only when
+  something has changed. The train it was opened for is blue, the next two orange and
+  green, and any more grey. Rectangles of distance by time can be painted under the lines,
+  ready for booked sections of track; nothing books any yet.
+- **What stands on the land** (`logistically_land`): trees and rocks follow from the seed and
+  the untouched ground, a 240 m square at a time (about 137 trees to a square of thick
+  wood), and nothing is kept for those nobody has touched. A tree is standing, then
+  felled, then a stump, then gone; a rock is whole, then drilled, then blasted, then
+  gone; neither ever goes back. Earth lies over bedrock, deep in the lowlands and valley
+  bottoms, thin on steep and high ground and absent where rock shows, so a cutting is
+  part earth and part rock. Rock takes about 4 man-hours a cubic metre to drill by hand,
+  fire and muck out, with 0.4 kg of black powder, against 0.65 for earth. The figures for
+  felling, hauling and grubbing are judgements of what men did with the hand tools of
+  about 1870.
+- **Clearing the line** (`logistically_land`): whatever stands where ground is dug, filled or
+  levelled is taken out altogether. Within 13 m of the centreline the other trees are
+  felled and hauled off and their stumps left, under a trestle too; other rocks are left
+  alone, and nothing is touched over a tunnel. Trees are felled and rocks drilled 120 m
+  ahead of the grading face, and trunks hauled and rocks blasted 40 m ahead. The crews of
+  the first version (no `Rules::labour`) clear as they go and take the same hours and
+  money as before.
+- **Construction projects** (`logistically_land`, `logistically`): track drawn with the track tool
+  joins a project as a plan. It is in the track graph, so more can be surveyed from its
+  ends, but nobody works on it. While it is a plan, or has a day set to start, pieces can
+  be taken out and the line raised or lowered where two pieces meet, which trades cut
+  against fill. An estimate works the project forward on a sketch of the company, after
+  everything else on order and by the rules that will build it, and gives the cost by
+  heading, when it would start and finish, and the balance of earth: what is cut, what is
+  filled from the project's own cuts and from spoil on hand, and what must be brought in
+  and at what price. It warns of no gang, no way to reach the work, too little money, too
+  much spoil and a finish too far off. A project is started at once or on a day; the
+  estimate made then is kept and what it takes is counted beside it. Where work is done
+  by gangs, a project with no gang assigned does not start. In steady weather the
+  estimate for the opening line was within 0.1% of what building it took. The estimate
+  knows the fill brought in for each piece, not where along the piece it goes.
+- **The company's gangs and hired ones** (`logistically_land`): not set by the owner. The gang
+  the company starts with is its own. A gang hired later is a contractor's: $5 a man to
+  bring to the work, and a quarter more than the wage for each hour it works. Neither a
+  gang nor an outfit can be bought with money the company has not in hand.
+- **Outfits** (`logistically_land`): not set by the owner beyond the first. Every gang comes with
+  the basic outfit: picks, shovels, barrows and carts, axes and saws, hand drills and
+  black powder. Three better ones can be bought for a gang, and the old one is worth
+  nothing after: horse scrapers ($4,000, earth 1.8 times as fast), a steam shovel ($9,000,
+  earth 2.5 times, loading blasted rock 3 times) and steam drills with dynamite ($5,000,
+  drilling 4 times, mucking 1.3 times). Their prices and paces are judgements. They make
+  no difference yet to trestles or tunnels.
+- **Tonnage rating** (`logistically_sim`): an engine is rated for each leg of its service by
+  the hardest grade and curve on it: what it can keep moving at 8 mph with four-fifths of
+  dry adhesion and 1.4 times the usual rolling resistance. Loading stops at the rating,
+  with people's places kept first. A service whose empty wagons are too heavy even on dry
+  rail is refused; one over its winter rating is warned. The land's 3% limit stands:
+  steepness is paid for in tonnage. Speed and margins are judgements.
+- **Weather on the line** (`logistically_sim`): each hour every stretch of track gains or
+  loses snow with the weather there, up to three times as deep in cuttings. From 5 cm
+  trains slow, and at 35 cm the line shuts until section men dig it out at the company's
+  cost or it melts. Passing trains keep it clear. Wet, frost and ice cut adhesion, so a
+  train within its rating can still stall on ice, and the log says so. There is no wind
+  yet. Depths, rates and adhesion are judgements. Home lies at 43 N until the owner says
+  otherwise.
+- **The April start** (`logistically_sim`): the game begins on 1 April 1870, so a new company
+  has a full season before frost. The first yearly statement covers nine months.
+- **Building by gangs** (`logistically_sim`): the company begins with one gang of forty,
+  working ten hours by daylight, Monday to Saturday; frost stops digging and deep snow
+  stops work. The opening line takes about 74 days. More gangs can be hired. A gang with
+  nothing to build must still be fed, which is a running cost and not property, and
+  receivership pays all gangs off. Yards and town plots are kept clear of trees.
+  Forecasts and estimates use the usual weather for the season, never the actual days to
+  come. Period running, gangs, the climate and timetables on planned runs are all
+  switched on in the simulation as of this entry.
+- **Booking the line** (`logistically_sim`): the track is cut into sections that one train
+  at a time may have: single track between passing places, each road of a loop, and each
+  platform. A timetable books every section for every departure on the days it runs, with
+  two minutes kept clear either side. Trains booked earlier have first claim and are never
+  retimed for later ones; a later train is fitted round them by taking the other road,
+  waiting in loops or at stops for up to an hour, or, in a proposal, leaving up to two
+  hours earlier or later. A timetable that still conflicts is refused with the reason, and
+  may be set only by insisting, which is a separate order; its conflicts are kept and
+  shown. On the day a booked train keeps its place for ten minutes. After that, like a
+  train with no timetable, it leaves a stop only if it can clear the line, or reach a loop
+  and stand there, before the next booked train. The simulation does this by deciding when
+  trains leave stops and loops; the rail crate's dispatcher is unchanged and still settles
+  whatever is left. The margin, the grace and the limits on waiting and moving are
+  judgement, and are in `logistically_sim`'s `rules.rs`. A departure is moved only to a
+  time that is clear; otherwise it stays, and the player is told why and how many turns
+  would fit. Waits count toward the time a turn takes. A train rests at its first stop
+  between turns and has that platform booked all the while, so two trains that begin at a
+  one-platform terminal shut each other out; the refusal says so. The line diagram shows
+  the past as it was booked at the time. Timetables are checked against the bookings in
+  force, not against a fresh guess at them, and a train that runs clear keeps its times:
+  a proposal changes them only to save more than ten minutes a departure. Bookings are
+  drawn again only for a train running more than five minutes behind them. Not done:
+  trains are not planned jointly, so the first booked may make a later one wait more than
+  it need; a train that grows quicker keeps its old, longer bookings until its timetable
+  is set again; and the first bookings of a new timetable use all-day averages of how
+  long stops take, so quoted waits can shift in its first week or two.

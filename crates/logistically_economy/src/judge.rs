@@ -66,7 +66,9 @@ impl Objection {
             Reason::PolicyForbids { .. } => "Our owners have us ship with another carrier.".into(),
             Reason::RateTooHigh { asked, will_pay } => {
                 format!(
-                    "A rate of {asked} a unit is more than the traffic will bear; we can pay {will_pay}."
+                    "A rate of {} a unit is more than the traffic will bear; we can pay {}.",
+                    asked.with_cents(),
+                    will_pay.with_cents()
                 )
             }
             Reason::GuaranteeTooHigh { asked, can_give } => {

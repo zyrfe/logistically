@@ -1,11 +1,17 @@
 //! Trains at work: services that call at terminals in turn, the wagons worked there by
 //! the terminal's equipment, waybills saying where each load came from, deliveries
 //! settled with the economy, and rolling stock bought and coupled up.
+use crate::bookings::Path;
+use crate::rating::LegWork;
+use crate::right_of_way::{Kept, Waiting};
+use crate::timetable::Booked;
+use crate::turns::Turn;
 use crate::{Outcome, PLAYER, Refusal, Simulation, TerminalId};
+use std::collections::VecDeque;
 use logistically_core::{CargoHold, CommodityId, GameTime, HandlingSet, Money, SiteId, Span, TrainId, VehicleId};
 use logistically_economy::{Category, Delivery};
 use logistically_handling::{Berth, BerthStatus, Blocked, Fittings, Order as Work};
-use logistically_rail::{CutId, Destination, Event, Order, RailError, TrainStatus};
+use logistically_rail::{CutId, Destination, Event, Order, RailError, Timed, TrainStatus};
 
 /// One call of a service.
 #[derive(Clone, PartialEq, Debug)]
@@ -59,6 +65,59 @@ pub(crate) struct Service {
     pub suspended: bool,
     /// When it came to a stand at the stop it is working.
     pub since: GameTime,
+    /// Its timetable, if it has one, and the turn it is to make next. Without one it
+    /// goes round as fast as it can.
+    pub booked: Option<Booked>,
+    /// Vehicles the last step found nothing to do for: no goods in the store to load, or
+    /// no room in it to unload. A train with a timetable does not wait for these.
+    pub idle: Vec<VehicleId>,
+    /// What a train with a timetable gave up unloading at this stop for want of room. It
+    /// tries again for as long as it stands there waiting for its time.
+    pub stuck: Vec<(VehicleId, CommodityId)>,
+    /// When the railway reported it at the stop it is bound for.
+    pub arrived: Option<GameTime>,
+    /// The turns it has made, oldest first, with the one it is making.
+    pub turns: VecDeque<Turn>,
+    /// What has been put aboard at the first stop for the turn it will make next.
+    pub aboard: Vec<(CommodityId, f64)>,
+    /// What each leg allows and how long it should take: from each stop to the next, the
+    /// last back to the first.
+    pub legs: Vec<LegWork>,
+    /// The sections each leg runs over, where the railway can say.
+    pub paths: Vec<Option<Path>>,
+    /// Waits in loops still to come on the leg it is running.
+    pub waits: VecDeque<Waiting>,
+    /// Its orders have it stop in loops, as only the leg it was sent out on should.
+    pub special_orders: bool,
+    /// What keeps it from setting out, when it is another train's booking.
+    pub kept_by: Option<Kept>,
+    /// The running times in `legs` were worked out with weather on the line.
+    pub planned_in_weather: bool,
+}
+
+impl Service {
+    fn new(stops: Vec<Stop>, now: GameTime) -> Service {
+        Service {
+            stops,
+            next: 0,
+            phase: Phase::Travelling,
+            done: Vec::new(),
+            suspended: false,
+            since: now,
+            booked: None,
+            idle: Vec::new(),
+            stuck: Vec::new(),
+            arrived: None,
+            turns: VecDeque::new(),
+            aboard: Vec::new(),
+            legs: Vec::new(),
+            paths: Vec::new(),
+            waits: VecDeque::new(),
+            special_orders: false,
+            kept_by: None,
+            planned_in_weather: false,
+        }
+    }
 }
 
 /// Part of a vehicle's load and where it was put aboard.
@@ -86,12 +145,17 @@ struct Job {
     position: u16,
     commodity: CommodityId,
     unloading: bool,
+    /// Load until this much of it is aboard, in its own units.
+    until: f64,
 }
 
 impl Simulation {
     /// Gives a train a service: it calls at each stop in turn, round and round, and is
     /// worked at each. The terminals get stores for what is loaded and unloaded there if
-    /// they lack them, at the railway's cost.
+    /// they lack them, at the railway's cost. Refused if the train could not get round
+    /// even empty, and it is loaded to no more than its engine is rated to take
+    /// ([`Simulation::tonnage_rating`]). It runs as fast as it can until it is given
+    /// a timetable ([`Simulation::set_timetable`]); a new route has none.
     pub fn set_service(&mut self, train: TrainId, stops: Vec<Stop>) -> Outcome<()> {
         self.refuse_if_bankrupt()?;
         if self.line.railway.train_vehicles(train).is_none() {
@@ -106,6 +170,7 @@ impl Simulation {
         if stops.windows(2).any(|w| w[0].terminal == w[1].terminal) {
             return Err(Refusal::new("A service cannot call at the same terminal twice running."));
         }
+        let warning = self.check_weight(train, &stops, 0.0)?;
         // A store for each thing loaded where it is loaded, and where it is next put
         // off: the first stop after that unloads and has someone to take it.
         let count = stops.len();
@@ -120,16 +185,18 @@ impl Simulation {
                 }
             }
         }
-        self.services.insert(
-            train,
-            Service { stops, next: 0, phase: Phase::Travelling, done: Vec::new(), suspended: false, since: self.now() },
-        );
+        self.services.insert(train, Service::new(stops, self.now()));
         if self.line.works_train == Some(train) {
             self.line.shuttle = false;
         }
         self.apply_orders(train)?;
+        self.work_out_legs(train);
+        self.redraw_and_tell(&[]);
         let names: Vec<String> = self.services[&train].stops.iter().map(|s| self.stations[s.terminal.index()].name.clone()).collect();
         self.note(format!("Train {} now runs {}.", train.0 + 1, names.join(" - ")));
+        if let Some(warning) = warning {
+            self.note(warning);
+        }
         Ok(())
     }
 
@@ -138,6 +205,7 @@ impl Simulation {
         self.refuse_if_bankrupt()?;
         self.services.remove(&train).ok_or_else(|| Refusal::new("That train has no service."))?;
         self.line.order(train, Vec::new(), false).map_err(rail_refusal)?;
+        self.redraw_and_tell(&[]);
         Ok(())
     }
 
@@ -146,7 +214,11 @@ impl Simulation {
         c == self.passengers || c == self.mail || self.consignee_at(terminal, c).is_some()
     }
 
-    fn apply_orders(&mut self, train: TrainId) -> Outcome<()> {
+    /// Gives the railway a service's orders from the stop it is bound for, with whatever
+    /// waits in loops it is to make on the way there.
+    pub(crate) fn apply_orders(&mut self, train: TrainId) -> Outcome<()> {
+        let service = self.services.get_mut(&train).expect("only called for a service");
+        service.special_orders = !service.waits.is_empty();
         let service = &self.services[&train];
         let mut orders = Vec::new();
         for stop in &service.stops {
@@ -157,6 +229,9 @@ impl Simulation {
         // Begin with the stop it is bound for.
         let start = service.next * 2;
         orders.rotate_left(start);
+        for wait in service.waits.iter().rev() {
+            orders.splice(0..0, [Order::GoTo(Destination::Track(wait.at)), Order::WaitForRelease]);
+        }
         self.line.order(train, orders, true).map_err(rail_refusal)
     }
 
@@ -207,11 +282,23 @@ impl Simulation {
     }
 
     /// Sends a train to couple up standing wagons. Its service, if it has one, resumes
-    /// once they are on.
+    /// once they are on. Refused if it could not then get round its service even empty.
     pub fn collect_wagons(&mut self, train: TrainId, wagons: CutId) -> Outcome<()> {
         self.refuse_if_bankrupt()?;
         if self.line.railway.cut(wagons).is_none() {
             return Err(Refusal::new("Those wagons are no longer standing on their own."));
+        }
+        let mut warning = None;
+        if let Some(service) = self.services.get(&train) {
+            let railway = &self.line.railway;
+            let more: f64 = railway
+                .cut(wagons)
+                .iter()
+                .flat_map(|cut| &cut.vehicles)
+                .filter_map(|v| railway.kind(railway.vehicle(*v)?.kind))
+                .map(|kind| kind.tare_tonnes)
+                .sum();
+            warning = self.check_weight(train, &service.stops, more)?;
         }
         self.line
             .order(train, vec![Order::GoTo(Destination::Couple(wagons))], false)
@@ -220,11 +307,19 @@ impl Simulation {
             service.suspended = true;
             service.phase = Phase::Travelling;
             service.done.clear();
+            service.idle.clear();
+            service.stuck.clear();
+            service.waits.clear();
+            service.kept_by = None;
+            service.disturbed();
         }
         if self.line.works_train == Some(train) {
             self.line.shuttle = false;
         }
         self.couplings.insert(train, wagons);
+        if let Some(warning) = warning {
+            self.note(warning);
+        }
         Ok(())
     }
 
@@ -287,7 +382,7 @@ impl Simulation {
                     order: if j.unloading {
                         Work::Unload { commodity: Some(j.commodity) }
                     } else {
-                        Work::fill(j.commodity)
+                        Work::Load { commodity: j.commodity, until: j.until }
                     },
                 })
                 .collect();
@@ -324,10 +419,31 @@ impl Simulation {
             let Some(service) = self.services.get_mut(&job.train) else {
                 continue;
             };
+            if moved > 0.0 && !job.unloading {
+                service.count_aboard(job.commodity, moved);
+            }
             let stop = &service.stops[service.next];
             // Freight is waited for, up to the stop's limit; people and mail are not.
             let overdue = stop.longest_wait.is_some_and(|longest| now - service.since >= longest);
             let wait = stop.wait_for_full && !overdue && job.commodity != people && job.commodity != mail;
+            // Nothing to do for this wagon until more goods come, or room is made.
+            let idle = match report.berths[k].status {
+                BerthStatus::Blocked(Blocked::StoreEmpty { .. }) => true,
+                BerthStatus::Blocked(Blocked::StoreFull { .. }) => moved == 0.0,
+                _ => false,
+            };
+            service.idle.retain(|v| *v != job.vehicle);
+            if idle {
+                service.idle.push(job.vehicle);
+                // By the clock, not the load: whether to wait for more is settled in
+                // `gather_jobs`, from the time.
+                if service.booked.is_some() {
+                    if job.unloading && !service.stuck.contains(&(job.vehicle, job.commodity)) {
+                        service.stuck.push((job.vehicle, job.commodity));
+                    }
+                    continue;
+                }
+            }
             let finished = match report.berths[k].status {
                 BerthStatus::Working | BerthStatus::Waiting => false,
                 BerthStatus::Done => !job.unloading,
@@ -339,6 +455,7 @@ impl Simulation {
                 service.done.push(job.vehicle);
             }
         }
+        self.note_ready(now, jobs.iter().map(|j| (j.train, j.vehicle)));
     }
 
     /// The vehicles of one train to work at its stop this step, if it is standing
@@ -355,22 +472,44 @@ impl Simulation {
         let standing = self.line.railway.train_status(train) == Some(TrainStatus::WaitingForRelease)
             && self.line.railway.stopped_at(train) == Some(station.location);
         if !standing {
+            self.go_on_from_loop(train);
             return;
         }
         let vehicles = self.line.railway.train_vehicles(train).map(<[VehicleId]>::to_vec).unwrap_or_default();
         let positions = self.rules.terminal_positions;
         let now = self.now();
         let dwell = Span::seconds(self.rules.stop_dwell as i64);
+        let came = if service.phase == Phase::Travelling { self.note_arrival(train, now) } else { now };
+        // Another train has this platform booked, and this is the last chance to be out of
+        // its way: whatever there was to wait for, it goes with what it has.
+        let sent_off = self.must_make_way(train, now);
         loop {
             let service = self.services.get_mut(&train).expect("checked");
             if service.phase == Phase::Travelling {
                 service.phase = if stop.unload { Phase::Unloading } else { Phase::Loading };
                 service.done.clear();
-                service.since = now;
+                service.idle.clear();
+                service.stuck.clear();
+                service.since = came;
             }
             let phase = service.phase;
-            let done = service.done.clone();
+            // With a timetable, a train goes on loading what comes until it is due out,
+            // and once it is due waits for nothing that is not already there.
+            let early = service.leaves_at().is_some_and(|at| now < at);
+            let mut done = service.done.clone();
+            let mut retry = Vec::new();
+            if service.booked.is_some() {
+                if phase == Phase::Unloading || !early {
+                    done.extend(&service.idle);
+                } else {
+                    retry.clone_from(&service.stuck);
+                }
+            }
+            if sent_off {
+                done.clone_from(&vehicles);
+            }
             let mut found = Vec::new();
+            let mut allowed = Allowance::new(self, &stop, &vehicles);
             for &vehicle in &vehicles {
                 if done.contains(&vehicle) {
                     continue;
@@ -379,7 +518,12 @@ impl Simulation {
                     continue;
                 };
                 let station = &self.stations[stop.terminal.index()];
+                let again = retry
+                    .iter()
+                    .find(|(v, c)| *v == vehicle && !stop.load.contains(c) && hold.amount(*c) > 1e-9)
+                    .map(|(_, c)| *c);
                 let commodity = match phase {
+                    _ if again.is_some() => again,
                     Phase::Unloading => hold
                         .load
                         .iter()
@@ -394,6 +538,16 @@ impl Simulation {
                 let Some(commodity) = commodity else {
                     continue;
                 };
+                let unloading = phase == Phase::Unloading || again.is_some();
+                let mut until = f64::INFINITY;
+                if !unloading {
+                    let more = allowed.give(self, train, commodity, hold.room_for(commodity, &self.catalog));
+                    // As much as the engine can take: this wagon goes as it is.
+                    if more <= 1e-6 {
+                        continue;
+                    }
+                    until = hold.amount(commodity) + more;
+                }
                 let slot = &mut used[stop.terminal.index()];
                 if *slot >= positions {
                     break;
@@ -404,7 +558,8 @@ impl Simulation {
                     terminal: stop.terminal,
                     position: *slot,
                     commodity,
-                    unloading: phase == Phase::Unloading,
+                    unloading,
+                    until,
                 });
                 *slot += 1;
             }
@@ -417,14 +572,26 @@ impl Simulation {
                 Phase::Unloading => {
                     service.phase = Phase::Loading;
                     service.done.clear();
+                    service.idle.clear();
+                    // It may stand here for hours yet; what it brought is paid for now.
+                    if service.booked.is_some() {
+                        self.flush_deliveries(now);
+                    }
                 }
                 // A call takes its time even with nothing to load.
-                _ if now - service.since < dwell => return,
+                _ if now - service.since < dwell || early => return,
+                _ if !self.may_set_out(train, now) => return,
                 _ => {
+                    self.note_departure(train, now);
+                    let service = self.services.get_mut(&train).expect("checked");
                     service.phase = Phase::Travelling;
                     service.done.clear();
                     service.next = (service.next + 1) % service.stops.len();
-                    let _ = self.line.railway.release(train);
+                    if service.special_orders || !service.waits.is_empty() {
+                        let _ = self.apply_orders(train);
+                    } else {
+                        let _ = self.line.railway.release(train);
+                    }
                     self.note_first_loads(train, &stop, &vehicles);
                     let now = self.now();
                     self.flush_deliveries(now);
@@ -524,15 +691,24 @@ impl Simulation {
     }
 
     fn take_rail_events(&mut self) {
-        let events: Vec<Event> = self.line.railway.drain_events().map(|t| t.event).collect();
-        for event in events {
+        let events: Vec<Timed> = self.line.railway.drain_events().collect();
+        for Timed { time, event } in events {
             match event {
+                Event::Arrived { train, destination: Destination::Location(at) } => {
+                    if let Some(service) = self.services.get_mut(&train)
+                        && self.stations[service.stops[service.next].terminal.index()].location == at
+                    {
+                        service.arrived = Some(time);
+                    }
+                }
                 Event::Coupled { train, vehicles, .. } if self.couplings.remove(&train).is_some() => {
                     self.note(format!("Train {} picked up {vehicles} wagons.", train.0 + 1));
                     if let Some(service) = self.services.get_mut(&train) {
                         service.suspended = false;
                         let _ = self.apply_orders(train);
                     }
+                    self.work_out_legs(train);
+                    self.redraw_and_tell(&[train]);
                 }
                 Event::Gridlock { trains, .. } => {
                     let names: Vec<String> = trains.iter().map(|t| (t.0 + 1).to_string()).collect();
@@ -545,9 +721,64 @@ impl Simulation {
                 Event::GivingWay { train, .. } => {
                     self.note(format!("Train {} is setting back to let others pass.", train.0 + 1));
                 }
+                Event::Stalled { train, edge } => {
+                    let why = self.why_stalled(train, edge);
+                    self.note(why);
+                }
+                Event::NoRoute { train, destination } => {
+                    let bound = match destination {
+                        Destination::Location(at) => self.stations.iter().find(|s| s.location == at).map(|s| s.name.clone()),
+                        _ => None,
+                    };
+                    let bound = bound.map_or_else(|| "where it is bound".into(), |name| format!("to {name}"));
+                    let why = if self.weather.any_shut() {
+                        "while snow shuts the line; it goes on when the line is open"
+                    } else {
+                        "along the track; lay a line there or give it another route"
+                    };
+                    self.note(format!("Train {} has no way {bound} {why}.", train.0 + 1));
+                }
                 _ => {}
             }
         }
+    }
+}
+
+/// What a train at a stop may still be loaded with, shared out among its wagons from the
+/// head back, with room for people kept first.
+struct Allowance {
+    /// Tonnes given out already.
+    given: f64,
+    /// Tonnes that people may yet need.
+    kept: f64,
+}
+
+impl Allowance {
+    fn new(sim: &Simulation, stop: &Stop, vehicles: &[VehicleId]) -> Allowance {
+        let people = sim.passengers;
+        let room: f64 = vehicles
+            .iter()
+            .filter_map(|v| Some(sim.line.railway.vehicle(*v)?.hold.room_for(people, &sim.catalog)))
+            .sum();
+        let kept = if stop.load.contains(&people) { room * sim.catalog.get(people).tonnes_per_unit } else { 0.0 };
+        Allowance { given: 0.0, kept }
+    }
+
+    /// How much of a commodity a wagon with this much room for it may take, in its units.
+    fn give(&mut self, sim: &Simulation, train: TrainId, c: CommodityId, room: f64) -> f64 {
+        let each = sim.catalog.get(c).tonnes_per_unit;
+        if each <= 0.0 {
+            return room;
+        }
+        // A bag of mail is not left behind for want of a few kilograms.
+        let first = c == sim.passengers || c == sim.mail;
+        let left = sim.tonnage_left(train, c) - self.given - if first { 0.0 } else { self.kept };
+        let tonnes = (room * each).min(left).max(0.0);
+        self.given += tonnes;
+        if c == sim.passengers {
+            self.kept = (self.kept - tonnes).max(0.0);
+        }
+        tonnes / each
     }
 }
 

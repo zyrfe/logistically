@@ -95,6 +95,21 @@ fn split(ix: i32, iz: i32) -> ((i32, i32), usize) {
     )
 }
 
+/// The height at a point, interpolated between the four samples round it.
+pub(crate) fn between_samples(x: f64, z: f64, mut sample: impl FnMut(i32, i32) -> f32) -> f32 {
+    let (fx, fz) = (x / f64::from(CELL), z / f64::from(CELL));
+    let (ix, iz) = (fx.floor(), fz.floor());
+    let (tx, tz) = ((fx - ix) as f32, (fz - iz) as f32);
+    let (ix, iz) = (ix as i32, iz as i32);
+    let a = sample(ix, iz);
+    let b = sample(ix + 1, iz);
+    let c = sample(ix, iz + 1);
+    let d = sample(ix + 1, iz + 1);
+    let top = a + (b - a) * tx;
+    let bottom = c + (d - c) * tx;
+    top + (bottom - top) * tz
+}
+
 impl Terrain {
     pub fn new(seed: u32) -> Self {
         Self {
@@ -102,6 +117,11 @@ impl Terrain {
             tiles: TileMap::default(),
             changes: Vec::new(),
         }
+    }
+
+    /// The same land untouched, for a sketch that never reads the ground.
+    pub(crate) fn untouched(&self) -> Terrain {
+        Terrain::new(self.generator.seed)
     }
 
     /// The height at a sample, in metres.
@@ -113,6 +133,17 @@ impl Terrain {
                 .generator
                 .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL)),
         }
+    }
+
+    /// The seed the land was made from.
+    pub fn seed(&self) -> u32 {
+        self.generator.seed
+    }
+
+    /// The height a sample had before any digging or filling.
+    pub fn untouched_sample(&self, ix: i32, iz: i32) -> f32 {
+        self.generator
+            .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL))
     }
 
     pub fn is_disturbed(&self, ix: i32, iz: i32) -> bool {
@@ -214,17 +245,13 @@ impl Terrain {
 
     /// The height at any point, interpolated between samples.
     pub fn height_at(&self, x: f64, z: f64) -> f32 {
-        let (fx, fz) = (x / f64::from(CELL), z / f64::from(CELL));
-        let (ix, iz) = (fx.floor(), fz.floor());
-        let (tx, tz) = ((fx - ix) as f32, (fz - iz) as f32);
-        let (ix, iz) = (ix as i32, iz as i32);
-        let a = self.sample(ix, iz);
-        let b = self.sample(ix + 1, iz);
-        let c = self.sample(ix, iz + 1);
-        let d = self.sample(ix + 1, iz + 1);
-        let top = a + (b - a) * tx;
-        let bottom = c + (d - c) * tx;
-        top + (bottom - top) * tz
+        between_samples(x, z, |ix, iz| self.sample(ix, iz))
+    }
+
+    /// The height any point had before any digging or filling: what [`Terrain::height_at`]
+    /// says of untouched ground.
+    pub fn untouched_height_at(&self, x: f64, z: f64) -> f32 {
+        between_samples(x, z, |ix, iz| self.untouched_sample(ix, iz))
     }
 
     /// Where a ray first meets the ground, if it does within `reach` metres.

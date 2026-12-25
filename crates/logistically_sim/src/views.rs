@@ -183,6 +183,8 @@ pub struct TrainView {
     /// Index into `stops` of the stop it is bound for or working at.
     pub next_stop: Option<usize>,
     pub working: bool,
+    /// What its engine can take over its service; `None` without one.
+    pub rating: Option<crate::RatingView>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -246,7 +248,7 @@ pub struct CargoAccount {
 }
 
 impl Simulation {
-    fn amount(&self, c: CommodityId, quantity: f64, capacity: Option<f64>) -> Amount {
+    pub(crate) fn amount(&self, c: CommodityId, quantity: f64, capacity: Option<f64>) -> Amount {
         let goods = self.catalog.get(c);
         Amount { commodity: c, name: goods.name.clone(), unit: unit_name(goods.unit), quantity, capacity }
     }
@@ -530,17 +532,32 @@ impl Simulation {
             TrainStatus::Waiting => "Standing",
             TrainStatus::WaitingForRelease if working => "Being worked",
             TrainStatus::WaitingForRelease => "Standing",
-            TrainStatus::Stalled => "Stalled: too heavy for the grade",
+            TrainStatus::Stalled => "Stalled on the grade",
             TrainStatus::NoRoute => "No way through",
+        };
+        let held_until = service
+            .filter(|s| s.phase == Phase::Loading)
+            .and_then(|s| s.leaves_at())
+            .filter(|at| *at > self.now());
+        let status = match held_until {
+            Some(at) => format!("Standing until {}", self.calendar().time_of_day(at)),
+            None => match service.and_then(|s| s.kept_by.as_ref()) {
+                Some(kept) => kept.words(),
+                None => match service.and_then(|s| s.waiting_in_loop()) {
+                    Some(at) => format!("Waiting in a loop until {}", self.calendar().time_of_day(at)),
+                    None => status.to_string(),
+                },
+            },
         };
         Some(TrainView {
             id,
             name: format!("Train {}", id.0 + 1),
-            status: status.into(),
+            status,
             vehicles,
             stops,
             next_stop: service.map(|s| s.next),
             working,
+            rating: self.tonnage_rating(id),
         })
     }
 

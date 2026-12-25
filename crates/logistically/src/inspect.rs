@@ -3,8 +3,9 @@
 //! its buttons send are carried out here, by asking the simulation.
 use crate::{
     camera::{MainCamera, Rig},
-    palette,
+    palette, projects,
     sim::Sim,
+    timetable,
     tool::{Mode, Route, Tool},
     track_view::ring,
     ui::{Act, Buttons, Deed, Page, Pick, PointerOnUi, offer, panel, panel_node, plain},
@@ -115,6 +116,8 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, sim: Res<Sim>, mut acts: MessageWriter<
         && let Some(depot) = sim.sites().into_iter().find(|site| site.role == SiteRole::Depot)
     {
         acts.write(Act::Select(Pick::Site(depot.id)));
+        // Its first page, whichever was open.
+        acts.write(Act::Page(Page::default()));
     }
 }
 
@@ -123,10 +126,13 @@ fn click(
     buttons: Res<ButtonInput<MouseButton>>,
     on_ui: Res<PointerOnUi>,
     tool: Res<Tool>,
+    selection: Res<Selection>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
     sim: Res<Sim>,
     scripted: Res<crate::script::ScriptedPointer>,
+    cursor: Res<crate::tool::Cursor>,
+    rig: Res<Rig>,
     mut acts: MessageWriter<Act>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) || on_ui.0 || tool.mode != Mode::Look {
@@ -167,7 +173,7 @@ fn click(
     }
     acts.write(match best {
         Some((_, pick)) => Act::Select(pick),
-        None => Act::Deselect,
+        None => projects::under(&sim, &selection, &cursor, rig.distance).unwrap_or(Act::Deselect),
     });
 }
 
@@ -182,6 +188,8 @@ fn act(
     mut acts: MessageReader<Act>,
     mut selection: ResMut<Selection>,
     mut form: ResMut<OrderForm>,
+    mut times: ResMut<timetable::Form>,
+    mut desk: ResMut<projects::Desk>,
     mut sim: ResMut<Sim>,
     mut tool: ResMut<Tool>,
     mut rig: ResMut<Rig>,
@@ -206,7 +214,7 @@ fn act(
                 None
             }
             Act::Visit => {
-                if let Some(at) = place_of(&sim, selection.pick) {
+                if let Some(at) = projects::place(&sim, &selection, &tool).or_else(|| place_of(&sim, selection.pick)) {
                     rig.focus = at;
                 }
                 None
@@ -252,6 +260,9 @@ fn act(
                         Ok(_) => format!("{COMPANY_HOUSES} company houses are going up beside the works."),
                         Err(why) => why.0,
                     },
+                    Deed::DiscardProject(_) | Deed::DisbandGang(_) | Deed::BuyOutfit(..) => {
+                        projects::carry_out(deed, &mut desk, &mut sim)
+                    }
                 })
             }
             Act::Want(kind) => {
@@ -351,6 +362,10 @@ fn act(
                 Ok(n) => format!("{n} lot{} put on sale. Settlers buy them as the town grows.", if n == 1 { "" } else { "s" }),
                 Err(why) => why.0,
             }),
+            Act::Timetable(ask) => timetable::act(ask, &mut times, &mut sim),
+            Act::Project(ask) => projects::act(ask, &mut desk, &mut selection, &mut tool, &mut sim),
+            // The diagram reads these for itself.
+            Act::Diagram(_) => None,
         };
         if let Some(said) = said {
             tool.say(said, now);
@@ -402,6 +417,7 @@ fn place_of(sim: &Sim, pick: Option<Pick>) -> Option<Vec3> {
     match pick? {
         Pick::Train(train) => head_of(sim, train),
         Pick::Site(site) => sim.site_view(site).map(|s| ground(sim, s.at)),
+        Pick::Project(_) => None,
     }
 }
 
@@ -421,6 +437,7 @@ fn describe(
     time: Res<Time>,
     selection: Res<Selection>,
     form: Res<OrderForm>,
+    times: Res<timetable::Form>,
     sim: Res<Sim>,
     tool: Res<Tool>,
     mut inspector: Single<&mut Node, With<Inspector>>,
@@ -428,6 +445,7 @@ fn describe(
     mut body: Single<&mut Text, (With<Body>, Without<Title>)>,
     mut row: Single<(Entity, &mut Buttons), With<Row>>,
     mut next: Local<f32>,
+    mut usual: Local<Option<(SiteId, String)>>,
 ) {
     let now = time.elapsed_secs();
     if !(selection.is_changed() || form.is_changed() || now >= *next) {
@@ -435,9 +453,11 @@ fn describe(
     }
     *next = now + EVERY;
     let card = match selection.pick {
-        Some(Pick::Train(train)) => train_card(&sim, &tool, &selection, train),
+        // Projects have a panel of their own, in the same place.
+        _ if projects::has_panel(&selection) => None,
+        Some(Pick::Train(train)) => train_card(&sim, &tool, &selection, &times, train),
         Some(Pick::Site(site)) => site_card(&sim, &selection, &form, site),
-        None => None,
+        Some(Pick::Project(_)) | None => None,
     };
     let display = if card.is_some() { Display::Flex } else { Display::None };
     if inspector.display != display {
@@ -446,6 +466,20 @@ fn describe(
     let Some(mut card) = card else {
         return;
     };
+    // The company's own panel is about no place, and a question should be the last word.
+    if let Some(Pick::Site(id)) = selection.pick
+        && selection.asking.is_none()
+        && let Some(site) = sim.site_view(id).filter(|site| site.role != SiteRole::Depot)
+    {
+        // What the years are usually like takes a while to work out, and does not change.
+        if usual.as_ref().is_none_or(|(of, _)| *of != id) {
+            *usual = Some((id, sim.outlook_at(site.at).words));
+        }
+        let outlook = usual.as_ref().map_or("", |(_, words)| words.as_str());
+        // The panels' typeface has no degree sign.
+        let now = sim.weather_at(site.at).words.replace(" \u{b0}C", " C");
+        card.body += &format!("\n\nWeather: {now}\n{outlook}");
+    }
     card.actions.push(("Close".into(), Act::Deselect));
     let width = px(if card.wide { WIDE } else { WIDTH });
     if inspector.width != width {
@@ -462,7 +496,7 @@ fn describe(
     offer(&mut commands, *entity, buttons, card.actions);
 }
 
-fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> Option<Card> {
+fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::Form, train: TrainId) -> Option<Card> {
     let railway = &sim.line.railway;
     let vehicles = railway.train_vehicles(train)?;
     let view = sim.train_view(train)?;
@@ -473,7 +507,7 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
         TrainStatus::Waiting => "Standing, as ordered",
         TrainStatus::WaitingForRelease if view.working => "Being loaded or unloaded",
         TrainStatus::WaitingForRelease => "Standing at a terminal",
-        TrainStatus::Stalled => "STALLED: too heavy for the grade",
+        TrainStatus::Stalled => "STALLED",
         TrainStatus::NoRoute => "Stopped: no way through to where it was sent",
     };
     let speed = railway.train_speed(train).unwrap_or(0.0) * 3.6;
@@ -483,10 +517,20 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
         .filter_map(|v| Some(railway.kind(railway.vehicle(*v)?.kind)?.length))
         .sum();
     let mut body = format!("{state}\n{speed:.0} km/h   {tonnes:.0} t   {length:.0} m\n");
+    if railway.train_status(train) == Some(TrainStatus::Stalled)
+        && let Some(why) = why_stalled(sim, train)
+    {
+        body += &format!("{why}\n");
+    }
+    if let Some(rating) = &view.rating {
+        body += &format!("{}\n", rating.words);
+    }
     if view.stops.is_empty() {
         body += "\nNo route. Set one to put it to work.";
     } else {
         body += "\nRoute:";
+        // A train with a timetable goes by the clock, and waits for no load.
+        let by_the_clock = sim.service_view(train).is_some_and(|service| service.timetable.is_some());
         for (i, stop) in view.stops.iter().enumerate() {
             let mark = if view.next_stop == Some(i) { ">" } else { " " };
             let loads = if stop.load.is_empty() {
@@ -494,13 +538,14 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
             } else {
                 format!("loads {}", stop.load.join(", ").to_lowercase())
             };
-            let waits = match (stop.wait_for_full, stop.longest_wait_hours) {
+            let waits = match (stop.wait_for_full && !by_the_clock, stop.longest_wait_hours) {
                 (false, _) => String::new(),
                 (true, None) => ", waits for a full load".to_string(),
                 (true, Some(hours)) => format!(", waits up to {hours:.0} h for a full load"),
             };
             body += &format!("\n {mark} {}: {loads}{waits}", stop.name);
         }
+        body += &timetable::summary(sim, train);
     }
     body += "\n";
     // The same kind several times in a row, carrying nothing, reads as one line.
@@ -545,6 +590,9 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
         actions.push(("Cancel".into(), Act::Take(Mode::Route)));
         return Some(Card { title, body, actions, wide: false });
     }
+    if let Some((body, actions)) = timetable::page(sim, times, train) {
+        return Some(Card { title: format!("{title}: timetable"), body, actions, wide: false });
+    }
     actions.push(if selection.follow {
         ("Stop following".into(), Act::Follow(false))
     } else {
@@ -553,12 +601,19 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, train: TrainId) -> 
     actions.push((if view.stops.is_empty() { "Set route" } else { "Change route" }.into(), Act::Route(train)));
     if !view.stops.is_empty() {
         actions.push(("End service".into(), Act::EndService(train)));
+        actions.extend(timetable::buttons(train));
     }
     for (id, cut) in railway.cuts() {
         let n = cut.vehicles.len();
         actions.push((format!("Collect {n} wagon{}", if n == 1 { "" } else { "s" }), Act::Collect(train, id)));
     }
     Some(Card { title, body, actions, wide: false })
+}
+
+/// Why a train last stalled, as the company's log has it.
+fn why_stalled(sim: &Sim, train: TrainId) -> Option<String> {
+    let begins = format!("Train {} has stalled", train.0 + 1);
+    sim.log().iter().rev().find(|line| line.text.starts_with(&begins)).map(|line| line.text.clone())
 }
 
 fn site_card(sim: &Sim, selection: &Selection, form: &OrderForm, id: SiteId) -> Option<Card> {
@@ -619,12 +674,16 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
             (None, None) => body += "\n    offers nothing for it yet",
         }
     }
-    for proposal in sim.proposals().into_iter().filter(|p| p.business == Some(site.id)) {
-        body += &format!("\n\nIT PROPOSES: {}", proposal.terms);
+    let proposals: Vec<_> = sim.proposals().into_iter().filter(|p| p.business == Some(site.id)).collect();
+    let several = proposals.len() > 1;
+    for (n, proposal) in (1..).zip(&proposals) {
+        // With several on offer, each is numbered so that its button can be told from the rest.
+        let number = if several { format!(" ({n})") } else { String::new() };
+        body += &format!("\n\nIT PROPOSES{number}: {}", proposal.terms);
         for reason in &proposal.reasons {
             body += &format!("\n  ({reason})");
         }
-        actions.push(("Accept its terms".into(), Act::Accept(proposal.id)));
+        actions.push((format!("Accept its terms{number}"), Act::Accept(proposal.id)));
     }
     if let Some(account) = sim.site_account(site.id) {
         body += &account_words(&account);
@@ -738,7 +797,7 @@ fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
 
 fn company_card(sim: &Sim, form: &OrderForm, page: Page) -> Card {
     let mut card = match page {
-        Page::Main => return company_main(sim, form),
+        Page::Main | Page::Construction => return company_main(sim, form),
         Page::Books => books_card(sim),
         Page::Credit => credit_card(sim),
         Page::Aid => aid_card(sim),
@@ -793,6 +852,7 @@ fn company_main(sim: &Sim, form: &OrderForm) -> Card {
         ("Borrowing".into(), Act::Page(Page::Credit)),
         ("Aid on offer".into(), Act::Page(Page::Aid)),
         ("Land".into(), Act::Page(Page::Land)),
+        ("Construction".into(), Act::Page(Page::Construction)),
     ];
     // Offers of aid have a page of their own.
     let public = sim.proposals().into_iter().filter(|p| p.business.is_none());
@@ -1105,6 +1165,6 @@ fn mark(mut gizmos: Gizmos, selection: Res<Selection>, sim: Res<Sim>) {
                 ring(&mut gizmos, ground(&sim, site.at) + Vec3::Y, radius, palette::SELECTED);
             }
         }
-        None => {}
+        Some(Pick::Project(_)) | None => {}
     }
 }

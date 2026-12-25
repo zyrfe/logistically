@@ -3623,6 +3623,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "logistically_climate"
+version = "0.1.0"
+dependencies = [
+ "logistically_core",
+ "serde",
+]
+
+[[package]]
 name = "logistically_core"
 version = "0.1.0"
 dependencies = [
@@ -3675,6 +3683,7 @@ name = "logistically_sim"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "logistically_climate",
  "logistically_core",
  "logistically_economy",
  "logistically_handling",

@@ -1,0 +1,37 @@
+# Two trains booked on one single track, meeting at a passing loop. Play the opening
+# first:
+#
+#   cargo run -- --speed paused --play plays/opening.txt --play plays/booking.txt --shot shots/booking.png
+#
+# It stops on 13 Sep 1870 at 13:30, with the line diagram open and both trains out. Add
+# `--do "press:3 a day"` to see times that would be in the camp train's way, and
+# `press:Insist` after it to set them all the same. `loop` stands in for the track tool,
+# as `survey` does. Steps are explained in crates/logistically/src/script.rs.
+
+# A passing loop on the camp's line, a third of the way from Ashcombe, by one contract
+# gang, which is then paid off.
+loop:2000:Thornhurst, wait:20
+press:Crews, wait:10, press:Hire a gang, wait:10
+press:Start work now, wait:10
+finish
+key:c, wait:10, press:Construction, wait:10
+press:Disband No., wait:10, press:Yes, wait:10
+
+# The town train now runs the whole line: from Ashcombe to Hartmoor, back through
+# Ashcombe to Ashmoor, and home. Between Ashcombe and Hartmoor it shares the camp
+# train's single track, and rests at the other end of it.
+select-train:2, wait:10, press:Change route, wait:5
+point:site:terminal:2, click, point:site:terminal:1, click, point:site:terminal:2, click, point:site:terminal:3, click, wait:5
+press:Set this route, wait:10, point:off
+
+# A few weeks of running as often as they can, so that how long a turn takes is measured.
+days:20
+select-train:1, wait:15, press:Timetable, wait:15
+press:2 a day, wait:15, press:Every day, wait:15, press:Set this timetable, wait:15
+select-train:2, wait:15, press:Timetable, wait:15
+press:2 a day, wait:15, press:Every day, wait:15, press:Set this timetable, wait:15
+
+# Some days to it.
+days:8, clock:13:30
+notes
+press:Line diagram, wait:30

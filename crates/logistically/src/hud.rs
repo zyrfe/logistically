@@ -7,7 +7,7 @@ use crate::{
     tool::{Mode, Tool, describe, thousands},
 };
 use bevy::prelude::*;
-use logistically_land::{EdgeState, JobStatus, StructureKind};
+use logistically_land::StructureKind;
 
 /// Lines of news kept on screen, and the most letters shown of each.
 const NEWS: usize = 4;
@@ -95,20 +95,32 @@ fn spawn(mut commands: Commands) {
 
 fn status(sim: Res<Sim>, mut text: Single<&mut Text, With<Status>>) {
     let world = &sim.land;
-    let date = world.calendar.date(world.now);
+    let date = sim.calendar().date(sim.now());
     let company = &world.company;
-    let (planned, building, open) = world.track.lengths();
+    let (planned, building, open) = world.lengths_ordered();
+    // The clock reads to the minute while it runs slowly enough to follow, and to the
+    // hour beyond that.
+    let clock = if sim.speed.shows_minutes() || sim.speed == crate::sim::Speed::Paused {
+        date.time_of_day().to_string()
+    } else {
+        format!("{:02}:00", date.hour)
+    };
+    let pace = match sim.falling_behind() {
+        Some(kept) => format!("{} asked, keeping {}", sim.speed.label(), crate::sim::pace(kept)),
+        None => sim.speed.label().to_string(),
+    };
     let mut out = format!(
-        "{} {} {}  {:02}:00    {}\n\
+        "{} {} {} {}  {}    {}\n\
          Funds {}    Crews {} of {} at work\n\
          Track  {:.2} km open   {:.2} km building   {:.2} km on order\n\
          Earth  cut {} m3   fill {} m3   borrowed {} m3\n\
          Spoil on hand {} m3 (digging stops at {})",
+        date.weekday.name(),
         date.day,
         date.month_name(),
         date.year,
-        date.hour,
-        sim.speed.label(),
+        clock,
+        pace,
         company.funds,
         world.crews_working(),
         company.crews,
@@ -124,28 +136,8 @@ fn status(sim: Res<Sim>, mut text: Single<&mut Text, With<Status>>) {
     if let Some(words) = crate::inspect::standing_words(&sim.standing()) {
         out += &format!("\n{words}");
     }
-    for (number, job) in world.jobs.iter().enumerate().take(6) {
-        let Some(edge) = world.track.edge(job.edge) else {
-            continue;
-        };
-        let length = edge.segment.length;
-        let state = match (job.status, edge.state) {
-            (JobStatus::Working, EdgeState::Building { progress, .. }) => {
-                format!("railhead at {progress:.0} of {length:.0} m")
-            }
-            (JobStatus::Working, _) => "starting".into(),
-            (JobStatus::NoAccess, _) => format!("{length:.0} m, waiting for track to reach it"),
-            (JobStatus::NoCrew, _) => format!("{length:.0} m, waiting for a crew"),
-            (JobStatus::SpoilFull, _) => "STOPPED: too much spoil on hand, tip some (G)".into(),
-            (JobStatus::NoFunds, _) => "STOPPED: no money".into(),
-            (JobStatus::NoMaterials(material), _) => {
-                format!("STOPPED: out of {} at the railhead", format!("{material:?}").to_lowercase())
-            }
-        };
-        out += &format!("\nOrder {}: {state}", number + 1);
-    }
-    if world.jobs.len() > 6 {
-        out += &format!("\n... and {} more on order", world.jobs.len() - 6);
+    for line in crate::projects::order_lines(&sim) {
+        out += &format!("\n{line}");
     }
     if let Some(train) = sim.line.summary() {
         out += &format!("\n{train}");
@@ -165,7 +157,7 @@ fn hints(sim: Res<Sim>, tool: Res<Tool>, places: Option<Res<Places>>, mut text: 
     let rules = &sim.land.rules;
     let mut out = match (tool.mode, tool.start) {
         (Mode::Look, _) => {
-            "Click a train, a place or its name to see it.   C the company   P list of places   T lay track   B build a terminal   G tip spoil   L plots of land\nSpace pause   1 2 3 4 speed   WASD move   Q E turn   wheel zoom   middle-drag tilt".to_string()
+            "Click a train, a place or its name to see it.   C the company   P list of places   V line diagram   T plan track   B build a terminal   G tip spoil   L plots of land\nSpace pause   1 to 8 speed, - and = slower and faster   WASD move   Q E turn   wheel zoom   middle-drag tilt".to_string()
         }
         (Mode::Terminal, _) => format!(
             "TERMINAL: click open track to build a terminal there for {}. It serves towns and works inside the wide ring.   Esc done",
@@ -189,7 +181,7 @@ fn hints(sim: Res<Sim>, tool: Res<Tool>, places: Option<Res<Places>>, mut text: 
             thousands(rules.tip_load)
         ),
         (Mode::Track, None) => {
-            "TRACK: click a ringed free end to continue from it, or anywhere on track to branch off it.   Esc done"
+            "PLAN TRACK: click a ringed free end to continue from it, or anywhere on track to branch off it.   Backspace take back the last piece   Esc done"
                 .to_string()
         }
         (Mode::Track, Some(_)) => {
@@ -256,7 +248,7 @@ fn hints(sim: Res<Sim>, tool: Res<Tool>, places: Option<Res<Places>>, mut text: 
                 }
             };
             line += &format!(
-                "\nClick to order it.   R F raise/lower the far end ({:+.1} m)   Backspace withdraw last order   Esc let go",
+                "\nClick to add it to the plan.   R F raise/lower the far end ({:+.1} m)   Backspace take back the last piece   Esc let go",
                 tool.lift
             );
             line

@@ -12,21 +12,49 @@
 //!   metres along from there, S metres to its left (on it, with S left out), for
 //!   switches and loops on a line that has wandered; `point:off` gives the pointer back.
 //!   `point:site:PLACE` holds it on a place (see below).
+//!   `point:toward:N:PLACE` holds it N metres from where the company starts, on the way
+//!   to a place.
 //! - `click` presses the left button where the pointer is.
 //! - `lift:N` holds the far end of the track being aimed N metres above the ground, as
 //!   holding R or F would.
-//! - `wait:N` lets N frames pass; `days:N` runs the simulation N days at once.
+//! - `wait:N` lets N frames pass; `days:N` runs the simulation N days at once,
+//!   and `until:YYYY-MM-DD` runs it to the start of a day.
 //! - `notes` prints the company's whole log, and the state of every works and train, to
-//!   the terminal.
-//! - `select-train`, `follow` and `close` are the inspector's acts; `select:PLACE` picks
-//!   a place, and `look:PLACE` moves the camera to one (`look:end` to the newest free
-//!   end of track).
+//!   the terminal, with how each train is timetabled, meets others and has kept time,
+//!   and each construction project and gang.
+//! - `select-train` (the works train; `select-train:N` for train N), `follow` and `close`
+//!   are the inspector's acts; `select:PLACE` picks a place, and `look:PLACE` moves the
+//!   camera to one (`look:end` to the newest free end of track).
+//! - `clock:HH:MM` runs the simulation to the next time a clock shows that, so that a
+//!   picture is taken at a known time of day.
+//! - `diagram` opens the line diagram for the selected train, or puts it away, as V does;
+//!   its buttons and the timetable page's are pressed by their words, as in
+//!   `press:Timetable`, `press:2 a day`, `press:Set this`, `press:Show a week`.
 //! - `press:WORDS` presses the button whose label begins with those words, wherever it
-//!   is on screen.
+//!   is on screen. Where several do, it takes the first; `press-last:WORDS` takes the
+//!   last, as for the newest of several offers: "Accept its terms (2)".
+//! - `survey:PLACE` stands in for the clicks of the track tool, and for nothing else: it
+//!   plans a line from the nearest free end to within reach of a place, choosing at each
+//!   step the way on that takes least work, and opens the plan's panel. Nothing is
+//!   ordered. `survey:PLACE:2.5%` plans one no steeper than that, which goes further
+//!   round, and keeps it to the surface: no tunnel, and no cutting deeper than 8 m.
+//! - `loop:N:PLACE` does as much for a passing loop: it plans one beside open track, as
+//!   near as it can to N metres from where the company starts on the way to a place.
 //! - `line-to:PLACE` is not play but a shortcut for setting a scene: it orders track
 //!   from the nearest free end to within reach of a place and runs the clock until
-//!   every piece is open, tipping spoil out of the way as it goes. `finish` does the
-//!   second half alone, for track ordered with the track tool.
+//!   every piece is open, tipping spoil out of the way as it goes. It takes a steepest
+//!   grade as `survey` does: `line-to:PLACE:2.5%`. `finish` does the
+//!   second half alone, for track planned with the track tool: it starts any project that
+//!   has not been started first, with every gang if none was assigned.
+//! - `gangs` is another: it sets construction to be worked by gangs, by the clock, as
+//!   `World::work_by_gangs` does, with one gang for each of the company's crews.
+//! - `joint:N` picks the Nth joint of the plan whose panel is open, as its button does,
+//!   and `joint:N:STEPS` then raises it that many half metres (lowers it, if negative);
+//!   `joint:off` lets it go.
+//! - `cover:STAGE:RADIUS` is another shortcut, for checking how clearing is drawn: it
+//!   brings every tree or rock within RADIUS metres of where the pointer is held (or of
+//!   where the camera looks, with the pointer off) to a stage at once, with no work done
+//!   or paid for. STAGE is `felled`, `stump`, `drilled`, `blasted` or `gone`.
 //!
 //! A PLACE is `depot`, `home` (the home town), `terminal:N` (the Nth terminal built),
 //! `what:WORDS` (the first site whose kind begins with those words, as in
@@ -37,6 +65,8 @@ use crate::{
     sim::Sim,
     ui::{Act, Pick, Press},
 };
+use logistically_core::{GameTime, Span};
+use logistically_land::{Attach, End, ProjectId, Proposal, World};
 use logistically_sim::{SiteRole, SiteView, Standing};
 use bevy::{input::InputSystems, math::DVec2, prelude::*};
 use std::collections::VecDeque;
@@ -94,6 +124,7 @@ fn key_named(name: &str) -> Option<KeyCode> {
         "p" => KeyCode::KeyP,
         "l" => KeyCode::KeyL,
         "t" => KeyCode::KeyT,
+        "v" => KeyCode::KeyV,
         "g" => KeyCode::KeyG,
         "r" => KeyCode::KeyR,
         "f" => KeyCode::KeyF,
@@ -114,6 +145,7 @@ fn play(
     mut acts: MessageWriter<Act>,
     mut rig: ResMut<Rig>,
     mut tool: ResMut<crate::tool::Tool>,
+    selection: Res<crate::inspect::Selection>,
     pressable: Query<(&Press, &Children)>,
     labels: Query<&Text>,
 ) {
@@ -150,6 +182,13 @@ fn play(
         "point" if parts.get(1) == Some(&"site") => match find_site(&sim, &parts[2..]) {
             Some(site) => pointer.0 = Some(site.at),
             None => warn!("--do: no place for {step:?}"),
+        },
+        "point" if parts.get(1) == Some(&"toward") => match (number(2), parts.get(3..).and_then(|spec| find_site(&sim, spec))) {
+            (Some(away), Some(site)) => {
+                let home = sim.land.home;
+                pointer.0 = Some(home + (site.at - home).normalize_or_zero() * away);
+            }
+            _ => warn!("--do: {step:?} should be point:toward:METRES:PLACE"),
         },
         "point" if parts.get(1) == Some(&"home") => match (number(2), number(3)) {
             (Some(east), Some(south)) => pointer.0 = Some(sim.land.home + DVec2::new(east, south)),
@@ -200,6 +239,23 @@ fn play(
             let until = sim.seconds() + number(1).unwrap_or(0.0) * 86_400.0;
             sim.advance(until);
         }
+        "until" => match parts.get(1).and_then(|day| day_named(&sim, day)) {
+            Some(at) if at > sim.now() => sim.advance(at.0 as f64),
+            Some(_) => warn!("--do: {step:?} has gone by: it is {}", sim.calendar().date(sim.now())),
+            None => warn!("--do: {step:?} should be until:YYYY-MM-DD"),
+        },
+        "clock" => match (number(1), number(2)) {
+            (Some(hour), Some(minute)) if hour < 24.0 && minute < 60.0 => {
+                let at = logistically_core::TimeOfDay::hm(hour as u32, minute as u32);
+                let until = sim.calendar().next_at(sim.now() + logistically_core::Span::SECOND, at);
+                sim.advance(until.0 as f64);
+            }
+            _ => warn!("--do: {step:?} should be clock:HH:MM"),
+        },
+        "diagram" => {
+            keys.press(KeyCode::KeyV);
+            script.held_key = Some(KeyCode::KeyV);
+        }
         "notes" => {
             for line in sim.log() {
                 println!("{} {}", sim.calendar().date(line.time), line.text);
@@ -215,6 +271,27 @@ fn play(
                     .flat_map(|v| v.load.iter().map(move |l| format!("{} {:.0} {}", v.kind, l.quantity, l.name)))
                     .collect();
                 println!("{}: {}, next stop {:?}, carrying {}", train.name, train.status, train.next_stop, loads.join(", "));
+            }
+            for service in sim.services() {
+                let kept = service.punctuality.map(|p| p.words).unwrap_or_default();
+                println!("{}: runs {}. {kept}", service.name, service.runs);
+                if let Some(booked) = sim.train_bookings(service.train) {
+                    println!("  {} sections of track booked", booked.bookings.len());
+                    booked.meetings.iter().for_each(|words| println!("  {words}"));
+                    booked.conflicts.iter().for_each(|conflict| println!("  CONFLICT: {}", conflict.words));
+                }
+            }
+            for line in crate::projects::notes(&sim) {
+                println!("{line}");
+            }
+        }
+        "select-train" if parts.len() > 1 => {
+            let named = number(1).and_then(|n| sim.trains().into_iter().find(|t| f64::from(t.id.0 + 1) == n));
+            match named {
+                Some(train) => {
+                    acts.write(Act::Select(Pick::Train(train.id)));
+                }
+                None => warn!("--do: no train for {step:?}"),
             }
         }
         "select-train" => {
@@ -239,14 +316,14 @@ fn play(
             }
             None => warn!("--do: no place for {step:?}"),
         },
-        "press" => {
+        "press" | "press-last" => {
             let wanted = parts[1..].join(":").to_lowercase();
             let label = |children: &Children| {
                 children.iter().find_map(|child| labels.get(child).ok()).map(|text| text.to_lowercase())
             };
-            let found = pressable
-                .iter()
-                .find(|(_, children)| label(children).is_some_and(|text| text.starts_with(&wanted)));
+            let mut begins =
+                pressable.iter().filter(|(_, children)| label(children).is_some_and(|text| text.starts_with(&wanted)));
+            let found = if parts[0] == "press" { begins.next() } else { begins.last() };
             match found {
                 Some((press, _)) => {
                     acts.write(press.0);
@@ -257,17 +334,90 @@ fn play(
                 }
             }
         }
-        "line-to" => match find_site(&sim, &parts[1..]) {
-            Some(site) => {
-                if let Err(why) = line_to(&mut sim, site.at) {
-                    warn!("--do: {step:?}: {why}");
+        "survey" | "line-to" => {
+            let (grade, spec) = match parts.split_last() {
+                Some((last, rest)) if last.ends_with('%') => (last.trim_end_matches('%').parse::<f64>().ok(), rest),
+                _ => (None, &parts[..]),
+            };
+            let grade = grade.map(|percent| percent / 100.0);
+            match find_site(&sim, &spec[1..]) {
+                Some(site) if parts[0] == "survey" => {
+                    // As much of the way as could be planned is still a plan to look at.
+                    let mut plan = None;
+                    if let Err(why) = survey(&mut sim, site.at, grade, &mut Lay::Plan(&mut plan)) {
+                        warn!("--do: {step:?}: {why}");
+                    }
+                    acts.write_batch(plan.map(|id| Act::Select(Pick::Project(id))));
                 }
+                Some(site) => {
+                    let ordered = survey(&mut sim, site.at, grade, &mut Lay::Order).and_then(|()| finish(&mut sim));
+                    if let Err(why) = ordered {
+                        warn!("--do: {step:?}: {why}");
+                    }
+                }
+                None => warn!("--do: no place for {step:?}"),
             }
-            None => warn!("--do: no place for {step:?}"),
+        }
+        "loop" => match (number(1), find_site(&sim, parts.get(2..).unwrap_or_default())) {
+            (Some(metres), Some(site)) => {
+                let home = sim.land.home;
+                match plan_loop(&mut sim.land, home + (site.at - home).normalize_or_zero() * metres) {
+                    Ok(id) => {
+                        acts.write(Act::Select(Pick::Project(id)));
+                    }
+                    Err(why) => warn!("--do: {step:?}: {why}"),
+                }
+                sim.take_up_track();
+            }
+            _ => warn!("--do: {step:?} should be loop:METRES:PLACE"),
+        },
+        "gangs" => sim.land.work_by_gangs(),
+        "joint" => match (parts.get(1).copied(), crate::projects::open_joints(&sim, &selection)) {
+            (Some("off"), _) => {
+                acts.write(Act::Project(crate::projects::Ask::Joint(None)));
+            }
+            (_, joints) => match number(1).and_then(|n| joints.get((n as usize).checked_sub(1)?)) {
+                Some(node) => {
+                    acts.write(Act::Project(crate::projects::Ask::Joint(Some(*node))));
+                    let steps = number(2).unwrap_or(0.0);
+                    for _ in 0..steps.abs() as u32 {
+                        acts.write(Act::Project(crate::projects::Ask::Raise(if steps > 0.0 { 1 } else { -1 })));
+                    }
+                }
+                None => warn!("--do: {step:?}: the open plan has {} joints", joints.len()),
+            },
         },
         "finish" => {
+            crate::projects::start_all(&mut sim);
             if let Err(why) = finish(&mut sim) {
                 warn!("--do: {step:?}: {why}");
+            }
+        }
+        "cover" => {
+            use logistically_land::{Patch, Stage};
+            let stages: &[Stage] = match parts.get(1).copied() {
+                Some("felled") => &[Stage::FELLED],
+                Some("stump") => &[Stage::STUMP],
+                Some("drilled") => &[Stage::DRILLED],
+                Some("blasted") => &[Stage::BLASTED],
+                Some("gone") => &[Stage::TREE_GONE, Stage::ROCK_GONE],
+                _ => &[],
+            };
+            match number(2) {
+                Some(radius) if !stages.is_empty() => {
+                    let focus = DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z));
+                    let middle = pointer.0.unwrap_or(focus);
+                    let patch = Patch { middle, heading: 0.0, half: DVec2::splat(radius) };
+                    let land = &mut sim.land;
+                    let mut things = land.cover.within(&land.terrain, &patch);
+                    things.retain(|thing| thing.at.distance(middle) <= radius);
+                    for thing in things {
+                        for stage in stages {
+                            land.cover.advance(&land.terrain, thing.id, *stage);
+                        }
+                    }
+                }
+                _ => warn!("--do: {step:?} should be cover:STAGE:RADIUS"),
             }
         }
         "follow" => {
@@ -298,14 +448,67 @@ fn find_site(sim: &Sim, spec: &[&str]) -> Option<SiteView> {
     found.cloned()
 }
 
-/// Orders track from the free end nearest `target` until the line ends within reach of
-/// it, then runs the clock until all of it is open.
-fn line_to(sim: &mut Sim, target: DVec2) -> Result<(), String> {
-    /// The line stops this close to the place, in metres: near enough for a terminal at
-    /// its end to serve it.
-    const NEAR: f64 = 600.0;
+/// Midnight at the start of the day "1871-4-1" names.
+fn day_named(sim: &Sim, name: &str) -> Option<GameTime> {
+    let mut parts = name.split('-').map(|part| part.parse::<i64>().ok());
+    let wanted = (parts.next()??, parts.next()??, parts.next()??);
+    let calendar = sim.calendar();
+    let mut at = calendar.midnight(sim.now());
+    let read = |at| {
+        let date = calendar.date(at);
+        (i64::from(date.year), i64::from(date.month), i64::from(date.day))
+    };
+    while read(at) < wanted {
+        at += Span::DAY;
+    }
+    // A day that does not exist, like 31 April, is nobody's meaning; one gone by is.
+    (read(at) == wanted || read(calendar.midnight(sim.now())) > wanted).then_some(at)
+}
+
+/// What becomes of the track a survey finds.
+enum Lay<'a> {
+    /// It is added to a plan, begun with the first piece, for the player to look over.
+    Plan(&'a mut Option<ProjectId>),
+    /// It is put on order as it is found.
+    Order,
+}
+
+/// Lays track from the free end nearest `target` until the line ends within reach of it.
+/// With a steepest grade given it looks at more ways on, and keeps to the surface: one
+/// long hole in the way of the rails holds up everything beyond it.
+fn survey(sim: &mut Sim, target: DVec2, grade: Option<f64>, lay: &mut Lay) -> Result<(), String> {
+    let usual = sim.land.rules.clone();
+    if let Some(grade) = grade {
+        let rules = &mut sim.land.rules;
+        rules.max_grade = grade;
+        rules.max_tunnel_length = 0.0;
+        rules.max_cut = DEEPEST_CUT;
+        rules.tunnel_below = DEEPEST_CUT;
+    }
+    let done = survey_by_the_rules(&mut sim.land, target, grade.is_some(), lay);
+    sim.land.rules = usual;
+    sim.take_up_track();
+    done
+}
+
+/// The deepest cutting a survey to a set grade allows, in metres.
+const DEEPEST_CUT: f32 = 8.0;
+
+fn survey_by_the_rules(land: &mut World, target: DVec2, gently: bool, lay: &mut Lay) -> Result<(), String> {
+    // The line stops this close to the place, in metres: near enough for a terminal at
+    // its end to serve it.
+    let near = if gently { 800.0 } else { 600.0 };
+    let (shares, swings, lifts): (&[f64], &[f64], &[f32]) = if gently {
+        (
+            &[1.0, 0.7, 0.4, 0.25],
+            &[0.0, 0.25, -0.25, 0.5, -0.5, 0.8, -0.8],
+            &[0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0, 18.0, -18.0, 25.0, -25.0],
+        )
+    } else {
+        (&[1.0, 0.7, 0.4], &[0.0, 0.25, -0.25, 0.5, -0.5], &[0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0])
+    };
     loop {
-        let anchors = sim.land.anchors();
+        let anchors = land.anchors();
         let Some(from) = anchors
             .iter()
             .min_by(|a, b| a.position.distance(target).total_cmp(&b.position.distance(target)))
@@ -313,19 +516,19 @@ fn line_to(sim: &mut Sim, target: DVec2) -> Result<(), String> {
             return Err("the line has no free end".into());
         };
         let left = from.position.distance(target);
-        if left < NEAR {
-            break;
+        if left < near {
+            return Ok(());
         }
         let step = left.min(1500.0);
         let toward = (target - from.position).normalize();
         // Of the ways on that can be built, the one that takes least work for the
         // ground it gains.
-        let mut best: Option<(f64, logistically_land::Proposal)> = None;
-        for share in [1.0, 0.7, 0.4] {
-            for swing in [0.0f64, 0.25, -0.25, 0.5, -0.5] {
-                for lift in [0.0f32, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0] {
+        let mut best: Option<(f64, Proposal)> = None;
+        for &share in shares {
+            for &swing in swings {
+                for &lift in lifts {
                     let aim = from.position + DVec2::from_angle(swing).rotate(toward) * step * share;
-                    let Some(proposal) = sim.land.propose(from.anchor, aim, lift) else {
+                    let Some(proposal) = land.propose(from.anchor, aim, lift) else {
                         continue;
                     };
                     let end = proposal.pieces.last().map_or(from.position, |piece| piece.segment.end());
@@ -343,17 +546,71 @@ fn line_to(sim: &mut Sim, target: DVec2) -> Result<(), String> {
         let Some((_, proposal)) = best else {
             return Err(format!("no way on could be surveyed, {left:.0} m short"));
         };
-        if sim.land.commit(from.anchor, &proposal).is_none() {
+        let laid = match lay {
+            Lay::Plan(plan) => land.plan_proposal(**plan, &proposal).map(|planned| **plan = Some(planned.project)).is_some(),
+            Lay::Order => land.commit(from.anchor, &proposal).is_some(),
+        };
+        if !laid {
             return Err("a clean survey was refused".into());
         }
     }
-    finish(sim)
 }
 
-/// Runs the clock until every piece of track on order is open.
+/// The shortest open track a passing loop is put beside, and how far from `about` its
+/// middle may be, in metres.
+const LOOP_BESIDE: f64 = 1200.0;
+const LOOP_WITHIN: f64 = 2500.0;
+
+/// Plans a passing loop beside open track, as near `about` as one can be had: out from
+/// part-way along a long piece, a few metres aside, and back in further on. The tests of
+/// the simulation look for one in the same way (`lay_loop`).
+fn plan_loop(land: &mut World, about: DVec2) -> Result<ProjectId, String> {
+    const SHARES: [f64; 3] = [0.3, 0.2, 0.4];
+    let mut places: Vec<_> = land
+        .track
+        .edges()
+        .filter(|(_, edge)| edge.is_open() && edge.segment.length > LOOP_BESIDE)
+        .flat_map(|(id, edge)| SHARES.map(|share| (id, edge.segment, edge.segment.length * share)))
+        .filter(|(_, segment, at)| segment.point(*at).distance(about) < LOOP_WITHIN)
+        .collect();
+    places.sort_by(|a, b| a.1.point(a.2).distance(about).total_cmp(&b.1.point(b.2).distance(about)));
+    for (edge, segment, at) in places {
+        let along = DVec2::from_angle(segment.heading_at(at));
+        for aside in [8.0, -8.0, 10.0, -10.0] {
+            for lift in [0.0, 1.0, -1.0, 2.0, -2.0] {
+                let target = segment.point(at) + along * 200.0 + along.perp() * aside;
+                let out = land.propose_from(Attach::Along { edge, at, toward: End::B }, target, lift);
+                let Some(planned) = out.filter(|p| p.problems.is_empty()).and_then(|p| land.plan_proposal(None, &p)) else {
+                    continue;
+                };
+                if let Some(free) = planned.built.end
+                    && let Some(start) = land.track.node(free.node).map(|node| node.position)
+                {
+                    for back in [450.0, 550.0, 650.0, 800.0] {
+                        let join = land
+                            .track_near(segment.point(at + back), 1.0)
+                            .and_then(|rejoin| land.propose_join(Attach::Node(free), rejoin.arriving_from(start)));
+                        if let Some(join) = join.filter(|p| p.problems.is_empty())
+                            && land.plan_proposal(Some(planned.project), &join).is_some()
+                        {
+                            return Ok(planned.project);
+                        }
+                    }
+                }
+                if land.discard_project(planned.project).is_err() {
+                    return Err("a way out was planned but no way back in".into());
+                }
+            }
+        }
+    }
+    Err("no passing loop could be surveyed near there".into())
+}
+
+/// Runs the clock until every piece of track on order is open. What is only planned is
+/// not waited for.
 fn finish(sim: &mut Sim) -> Result<(), String> {
     for _ in 0..600 {
-        if sim.land.track.edges().all(|(_, edge)| edge.is_open()) {
+        if !sim.land.jobs.iter().any(|job| job.is_ordered()) {
             return Ok(());
         }
         if matches!(sim.standing(), Standing::Receivership { .. }) {

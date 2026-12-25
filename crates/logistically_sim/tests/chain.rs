@@ -20,7 +20,8 @@ fn logs_carried_to_a_sawmill_become_lumber_carried_to_market() {
     let camp_at = site_at(&sim, camp);
     let market_at = site_at(&sim, market);
     build_line_to(&mut sim, camp_at);
-    build_line_to(&mut sim, market_at);
+    assert!(survey_line(&mut sim.land, market_at, 0.025), "a way to the town can be surveyed");
+    finish_track(&mut sim);
     let at_camp = terminal_near(&mut sim, camp_at);
     let home_at = sim.land.home;
     let at_home = terminal_near(&mut sim, home_at);

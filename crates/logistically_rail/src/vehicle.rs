@@ -23,6 +23,32 @@ pub struct Traction {
     pub power_kw: f64,
     /// Starting tractive effort, kN. At speed the effort falls to power / speed.
     pub max_tractive_effort_kn: f64,
+    /// Weight on the driving wheels, tonnes, which limits the pull to what the rail will
+    /// take. Not given: the rail is taken to be able to bear the full effort when dry.
+    #[serde(default)]
+    pub drivers_tonnes: Option<f64>,
+}
+
+/// What works a vehicle's brakes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum BrakeKind {
+    /// Wound on by hand, by a brakeman who has to get to it.
+    Hand,
+    /// Worked from the engine by air. It needs a locomotive that also has it (for the
+    /// pump) and nothing but vehicles that have it in between; otherwise it is wound on
+    /// by hand. Westinghouse's straight air brake reached passenger trains from 1869;
+    /// freight trains waited for the automatic brake, mostly until the 1890s.
+    Air,
+}
+
+/// A vehicle's brakes.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Brakes {
+    pub kind: BrakeKind,
+    /// The weight the shoes are set for, tonnes: no more than the vehicle's empty weight,
+    /// or the wheels would slide when it is empty. Zero on an engine with a pump but no
+    /// brakes on its own wheels, as was usual in 1870.
+    pub braked_tonnes: f64,
 }
 
 /// Cargo space a kind of wagon or coach is built with.
@@ -49,18 +75,24 @@ pub struct VehicleKind {
     pub traction: Option<Traction>,
     /// Present on wagons and coaches.
     pub hold: Option<HoldSpec>,
+    /// Not given: the vehicle says nothing about brakes. A train in which no vehicle does
+    /// brakes at `Rules::braking`.
+    #[serde(default)]
+    pub brakes: Option<Brakes>,
 }
 
 impl VehicleKind {
     pub(crate) fn is_valid(&self) -> bool {
         let good = |x: f64| x.is_finite() && x > 0.0;
+        let weight = |x: f64| x.is_finite() && x >= 0.0;
         good(self.length)
             && self.tare_tonnes.is_finite()
             && self.tare_tonnes >= 0.0
             && good(self.max_speed)
             && self
                 .traction
-                .is_none_or(|t| t.power_kw >= 0.0 && t.max_tractive_effort_kn >= 0.0)
+                .is_none_or(|t| t.power_kw >= 0.0 && t.max_tractive_effort_kn >= 0.0 && t.drivers_tonnes.is_none_or(weight))
+            && self.brakes.is_none_or(|b| weight(b.braked_tonnes))
     }
 }
 

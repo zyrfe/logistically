@@ -8,23 +8,22 @@
 //! a released piece of track wakes them. One queue orders all wake-ups by time, so
 //! `advance` can cover hours of game time in one call and the result does not depend on
 //! how the calls are sliced. Positions between wake-ups follow exactly from the phase.
+//! How the next phase is chosen is in `crate::phase`.
 use crate::extent::{Extent, Piece};
-use crate::network::{DirEdge, EPS};
-use crate::physics::{self, Track};
+use crate::Rules;
+use crate::interlock::UnitState;
+use crate::network::{DirEdge, EPS, Network};
+use crate::phase::{self, Motion, Phase};
+use crate::physics::{self, Consist};
 use crate::railway::{Destination, Event, LegEnd, Railway, Train, TrainStatus, Wake};
-use crate::route::{Start, Step};
+use crate::route::{Route, Router, Start, Step};
 use logistically_core::{GameTime, TrainId};
 
 impl Train {
     /// Odometer and speed at time `t`, following the current phase.
     pub(crate) fn state_at(&self, t: f64) -> (f64, f64) {
-        let mut dt = (t - self.t0).max(0.0).min((self.t1 - self.t0).max(0.0));
-        if self.a < 0.0 {
-            dt = dt.min(self.v / -self.a);
-        }
-        let odo = (self.odo + self.v * dt + 0.5 * self.a * dt * dt).min(self.limit.max(self.odo));
-        let v = (self.v + self.a * dt).max(0.0);
-        (odo, v)
+        let dt = (t - self.t0).max(0.0).min((self.t1 - self.t0).max(0.0));
+        phase::glide(self.odo, self.v, self.a, self.limit, dt)
     }
 }
 
@@ -110,6 +109,9 @@ impl Railway {
         self.release_behind(id);
         if self.trains[id.index()].as_ref().expect("live").mass_dirty {
             self.refresh_consist(id);
+        }
+        if std::mem::take(&mut self.trains[id.index()].as_mut().expect("live").line_closed) {
+            self.meet_closure(id);
         }
         if self.trains[id.index()].as_ref().expect("live").needs_plan {
             // Out of the way of others: it stays there until they have gone by.
@@ -235,9 +237,14 @@ impl Railway {
                             return;
                         }
                         None => {
+                            // Said once while the line is shut, not at every look: it may
+                            // be shut for days.
+                            let known = self.net.any_closed();
                             let train = self.trains[id.index()].as_mut().expect("live");
-                            train.status = TrainStatus::NoRoute;
-                            self.push_event(Event::NoRoute { train: id, destination: dest });
+                            if !(known && train.status == TrainStatus::NoRoute) {
+                                train.status = TrainStatus::NoRoute;
+                                self.push_event(Event::NoRoute { train: id, destination: dest });
+                            }
                             return;
                         }
                     }
@@ -276,16 +283,16 @@ impl Railway {
 
     /// Where a moving train would come to a stand braking normally from now, as an
     /// odometer reading, never beyond its limit.
-    fn stopping_point(&self, id: TrainId) -> f64 {
+    pub(crate) fn stopping_point(&self, id: TrainId) -> f64 {
         let train = self.trains[id.index()].as_ref().expect("live");
-        let b = physics::braking(&self.track_under(train), &self.rules);
+        let (_, b) = self.motion(train).pace();
         (train.odo + physics::braking_distance(train.v, b)).min(train.limit)
     }
 
     /// Sets a new route for a moving train and takes track along it as far as the train
     /// would need to stop. If that cannot be had, puts everything back as it was and
     /// returns false.
-    fn plan_on_the_move(&mut self, id: TrainId, dest: Destination) -> bool {
+    pub(crate) fn plan_on_the_move(&mut self, id: TrainId, dest: Destination) -> bool {
         let stop = self.stopping_point(id);
         let train = self.trains[id.index()].as_ref().expect("live");
         let before = Reservation {
@@ -458,25 +465,10 @@ impl Railway {
             },
         ];
         let starts = if moving { &starts[..1] } else { &starts[..] };
-        let (length, vmax) = (train.consist.length, train.consist.max_speed);
+        let consist = train.consist;
         let Railway { router, net, units, rules, .. } = self;
-        // Standing cuts always count against a route (they rarely move); other trains
-        // only when looking for a way round them.
-        let target_cut = match dest {
-            Destination::Couple(c) => Some(c),
-            _ => None,
-        };
-        let extra = |de: DirEdge| -> f64 {
-            let Some(e) = net.edge(de.edge) else { return 0.0 };
-            let taken = e.segs.iter().any(|u| {
-                units.get(u.index()).is_some_and(|s| {
-                    (avoid && s.train.is_some_and(|t| t != id))
-                        || s.cuts.iter().any(|&c| Some(c) != target_cut)
-                })
-            });
-            if taken { rules.blocked_cost } else { 0.0 }
-        };
-        let route = router.find(net, rules, starts, &targets, length, vmax, &extra)?;
+        let around = avoid.then_some(id);
+        let route = find_way(router, net, rules, units, starts, &targets, &consist, dest, around)?;
         self.release_ahead(id);
         let switch = self.last_switch_under(id);
         let train = self.trains[id.index()].as_mut().expect("live");
@@ -521,27 +513,6 @@ impl Railway {
         }
     }
 
-    fn track_under(&self, train: &Train) -> Track {
-        let tail = train.odo - train.consist.length;
-        let mut grade = 0.0;
-        let mut curve = 0.0;
-        let mut limit = f64::INFINITY;
-        let mut total = 0.0;
-        for &(de, s) in &train.trail {
-            let e = self.net.fast(de.edge);
-            let w = ((train.odo - s).min(e.length) - (tail - s).max(0.0)).max(0.0);
-            grade += e.grade(de.dir) * w;
-            curve += self.rules.curve_coefficient * e.curvature * w;
-            limit = limit.min(e.speed_limit);
-            total += w;
-        }
-        if total > EPS {
-            grade /= total;
-            curve /= total;
-        }
-        Track { grade, curve, speed_limit: limit }
-    }
-
     fn drive(&mut self, id: TrainId, t: f64) {
         for _ in 0..4 {
             let train = self.trains[id.index()].as_mut().expect("live");
@@ -559,11 +530,9 @@ impl Railway {
                 continue;
             }
             let train = self.trains[id.index()].as_ref().expect("live");
-            let track = self.track_under(train);
-            let b = physics::braking(&track, &self.rules);
             // Keep enough track reserved to run a whole cruising phase at line speed and
             // still stop: then a phase never has to end just to ask for more.
-            let vlim = track.speed_limit.min(train.consist.max_speed);
+            let (vlim, b) = self.motion(train).pace();
             let reach = physics::braking_distance(vlim, b)
                 + self.rules.sighting
                 + vlim * self.rules.cruise_step;
@@ -622,7 +591,7 @@ impl Railway {
             }
             train.blocked_by = None;
             train.gridlock_reported = false;
-            self.set_phase(id, t, track);
+            self.set_phase(id, t);
             return;
         }
         self.schedule(id, t + self.rules.min_step);
@@ -678,140 +647,15 @@ impl Railway {
     }
 
     /// Chooses the next phase of constant acceleration and schedules its end.
-    fn set_phase(&mut self, id: TrainId, t: f64, track: Track) {
-        let rules = &self.rules;
-        let net = &self.net;
+    fn set_phase(&mut self, id: TrainId, t: f64) {
         let train = self.trains[id.index()].as_ref().expect("live");
-        let c = train.consist;
-        let v = train.v;
-        let odo = train.odo;
-        let b = physics::braking(&track, rules);
-        let vlim = track.speed_limit.min(c.max_speed);
-        let look = physics::braking_distance(v.max(vlim), b) + rules.sighting;
-        // Places ahead where the speed must be down to something: the limit of
-        // authority (zero), and the start of slower edges.
-        // A cruising phase runs at most this far.
-        let horizon = look.max(vlim * rules.cruise_step);
-        let mut targets = [(0.0, 0.0); MAX_TARGETS];
-        targets[0] = (train.limit - odo, 0.0);
-        let mut n_targets = 1;
-        // Distance to the first edge ahead too steep to hold line speed on: where grade
-        // plus curve resistance exceeds what the spare effort at line speed can lift.
-        let mut steep_at = f64::INFINITY;
-        let spare = if c.mass > 0.0 {
-            (physics::effort(&c, vlim) - rules.air_drag * vlim * vlim) / (c.mass * rules.gravity)
-                - rules.rolling_coefficient
-        } else {
-            f64::INFINITY
-        };
-        let &(fde, fs) = train.trail.front().expect("a placed train has a trail");
-        let mut s = fs + net.length(fde);
-        for step in train.route.iter().skip(train.route_idx + 1) {
-            let Step::Edge(de) = step else { break };
-            if s - odo > horizon {
-                break;
-            }
-            let e = net.fast(de.edge);
-            let lim = e.speed_limit.min(c.max_speed);
-            if lim < vlim && s - odo <= look && n_targets < MAX_TARGETS {
-                targets[n_targets] = (s - odo, lim);
-                n_targets += 1;
-            }
-            if steep_at.is_infinite() && e.grade(de.dir) + rules.curve_coefficient * e.curvature > spare {
-                steep_at = s - odo;
-            }
-            s += e.length;
-        }
-        let targets = &targets[..n_targets];
-        let mut brake: Option<(f64, f64)> = None;
-        for &(d, vt) in targets {
-            if v > vt + 1e-6 {
-                let need = (v * v - vt * vt) / (2.0 * d.max(1e-3));
-                if need >= b * 0.98 && brake.is_none_or(|(n, _)| need > n) {
-                    brake = Some((need, vt));
-                }
-            }
-        }
-        let (mut a, mut v_set, dt);
-        v_set = v;
-        let mut stalled = false;
-        if let Some((need, vt)) = brake {
-            a = -need;
-            dt = ((v - vt) / need).min(rules.cruise_step);
-        } else if v > vlim + 0.01 {
-            a = -b;
-            dt = ((v - vlim) / b).min(rules.cruise_step);
-        } else {
-            // Effort and resistance change with speed, so take the mean of the
-            // acceleration now and at the speed a full speed step later (Heun's method).
-            let a_now = physics::acceleration(&c, &track, v, rules);
-            let acc = if a_now.abs() > 1e-9 {
-                let step = (rules.speed_step / a_now.abs()).min(rules.cruise_step);
-                let v_next = (v + a_now * step).clamp(0.0, vlim);
-                0.5 * (a_now + physics::acceleration(&c, &track, v_next, rules))
-            } else {
-                a_now
-            };
-            let acc = if acc * a_now <= 0.0 { a_now } else { acc };
-            if v >= vlim - 0.01 {
-                if acc >= 0.0 {
-                    a = 0.0;
-                    v_set = vlim;
-                } else {
-                    a = acc;
-                }
-            } else {
-                a = acc;
-            }
-            if v_set <= rules.standstill && (a <= 0.0 || physics::cannot_start(&c, &track, rules)) {
-                stalled = true;
-                a = 0.0;
-                v_set = 0.0;
-            }
-            let mut best = if a == 0.0 {
-                rules.cruise_step
-            } else {
-                (rules.speed_step / a.abs()).min(rules.cruise_step)
-            };
-            if a > 0.0 {
-                best = best.min((vlim - v_set) / a);
-            } else if a < 0.0 {
-                best = best.min(v_set / -a);
-            }
-            // Look again where the track gets too steep to hold speed, where the tail
-            // clears an edge whose lower limit holds the train back, and when the train
-            // ahead should have cleared the track this one was refused. Other edge
-            // boundaries pass within a phase. Track this train's tail leaves is let go
-            // when it is next looked at, or earlier by a train that wants it.
-            best = best.min(physics::time_to_cover(steep_at, v_set, a));
-            let tail = odo - c.length;
-            if train.trail.len() > 1 {
-                let &(tde, ts) = train.trail.back().expect("non-empty");
-                let e = net.fast(tde.edge);
-                if e.speed_limit < c.max_speed && e.speed_limit <= track.speed_limit + 1e-9 {
-                    best = best.min(physics::time_to_cover(ts + e.length - tail, v_set, a));
-                }
-            }
-            if train.retry_at > t {
-                best = best.min(train.retry_at - t);
-            }
-            if train.walk_done.is_none() {
-                // Ask for more track while there is still room to run at speed.
-                let ask = train.limit - odo - physics::braking_distance(vlim, b) - rules.sighting;
-                if ask > 0.0 {
-                    best = best.min(physics::time_to_cover(ask, v_set, a));
-                }
-            }
-            for &(d, vt) in targets {
-                best = best.min(time_to_braking_point(d, vt, v_set, a, b));
-            }
-            dt = best;
-        }
-        let dt = if dt.is_finite() { dt.max(rules.min_step) } else { rules.cruise_step };
-        let stall_retry = rules.stall_retry;
+        let retry_in = if train.retry_at > t { train.retry_at - t } else { f64::INFINITY };
+        let phase = self.motion(train).next_phase(train.walk_done.is_none(), retry_in);
+        let stall_retry = self.rules.stall_retry;
+        let &(fde, _) = train.trail.front().expect("a placed train has a trail");
         let edge = fde.edge;
         let train = self.trains[id.index()].as_mut().expect("live");
-        if stalled {
+        let Phase::Run { v, a, dt } = phase else {
             train.v = 0.0;
             train.a = 0.0;
             train.t1 = f64::INFINITY;
@@ -822,17 +666,62 @@ impl Railway {
             }
             self.schedule(id, t + stall_retry);
             return;
-        }
+        };
         if train.status == TrainStatus::Stalled {
             train.status = TrainStatus::Running;
             train.reported = false;
         }
-        train.v = v_set;
+        train.v = v;
         train.a = a;
         train.t0 = t;
         train.t1 = t + dt;
         self.schedule(id, t + dt);
     }
+
+    pub(crate) fn motion<'a>(&'a self, train: &'a Train) -> Motion<'a> {
+        Motion {
+            net: &self.net,
+            rules: &self.rules,
+            consist: &train.consist,
+            trail: &train.trail,
+            route: &train.route,
+            route_idx: train.route_idx,
+            odo: train.odo,
+            v: train.v,
+            limit: train.limit,
+        }
+    }
+}
+
+/// The quickest way from any of `starts` to any of `targets`. Standing cuts always count
+/// against a route (they rarely move); trains only when looking for a way round them, for
+/// the train `around`.
+pub(crate) fn find_way(
+    router: &mut Router,
+    net: &Network,
+    rules: &Rules,
+    units: &[UnitState],
+    starts: &[Start],
+    targets: &[(DirEdge, f64)],
+    consist: &Consist,
+    dest: Destination,
+    around: Option<TrainId>,
+) -> Option<Route> {
+    let target_cut = match dest {
+        Destination::Couple(c) => Some(c),
+        _ => None,
+    };
+    let extra = |de: DirEdge| -> f64 {
+        let Some(e) = net.edge(de.edge) else { return 0.0 };
+        let taken = e.segs.iter().any(|u| {
+            units.get(u.index()).is_some_and(|s| {
+                (around.is_some() && s.train.is_some_and(|t| Some(t) != around))
+                    || s.cuts.iter().any(|&c| Some(c) != target_cut)
+            })
+        });
+        if taken { rules.blocked_cost } else { 0.0 }
+    };
+    router.find(net, rules, starts, targets, consist.length, consist.max_speed, &extra)
 }
 
 /// A train's reservation and route, kept while a new one is tried.
@@ -846,26 +735,6 @@ struct Reservation {
     walk: (usize, f64, f64),
     walk_switch: f64,
     walk_done: Option<LegEnd>,
-}
-
-/// Speed targets ahead considered at once: the end of authority and the nearest
-/// slower edges.
-const MAX_TARGETS: usize = 8;
-
-/// When a train at speed `v` accelerating at `a` must start braking at `b` to be down
-/// to `vt` after `d` metres.
-fn time_to_braking_point(d: f64, vt: f64, v: f64, a: f64, b: f64) -> f64 {
-    let c = (v * v - vt * vt) / (2.0 * b) - d;
-    if c >= 0.0 {
-        return 0.0;
-    }
-    if a <= 0.0 {
-        return physics::time_to_cover(-c, v, a);
-    }
-    // Distance covered plus braking distance afterwards equals d: a quadratic in time.
-    let qa = 0.5 * a * (1.0 + a / b);
-    let qb = v * (1.0 + a / b);
-    (-qb + (qb * qb - 4.0 * qa * c).sqrt()) / (2.0 * qa)
 }
 
 impl Railway {

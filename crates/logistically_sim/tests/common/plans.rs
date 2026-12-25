@@ -1,7 +1,7 @@
 //! Whole plans of play over several years, shared by the five-year scenarios and the
 //! example that prints one: a sensible plan and a foolish one.
 use super::*;
-use logistically_core::TownId;
+use logistically_core::{TownId, TrainId};
 use logistically_sim::{Bought, SiteRole, Standing, Stop};
 
 /// Borrows from the bank, if it will lend, whenever cash falls below `floor`.
@@ -51,6 +51,33 @@ pub struct Sensible {
     pub aided_town: TownId,
     pub camp: SiteId,
     pub sawmill: SiteId,
+    /// Works logs from the camp to the mill beside home, and carries people between.
+    pub log_train: TrainId,
+    /// Works lumber and people between home and the aided town.
+    pub town_train: TrainId,
+}
+
+/// The steepest grade the sensible plan lays on the way to the town. An engine takes a
+/// third as much again up this as up the 3% the land allows.
+pub const TOWN_LINE_GRADE: f64 = 0.025;
+
+/// Gangs the sensible plan hires to help the company's own gang on the way to the town,
+/// so as to be there well inside the year and a half the town allows; the opening line it
+/// builds with its own gang alone.
+pub const TOWN_LINE_GANGS: usize = 3;
+
+/// Buys a train, borrowing for it if need be, once the exchange siding is clear: a train
+/// that has just been given a service, or wagons, takes a while to draw off it.
+pub fn buy_train(sim: &mut Simulation, keys: &[&str]) -> TrainId {
+    keep_afloat(sim, Money::dollars(35_000.0));
+    for _ in 0..4 * 48 {
+        match sim.buy_vehicles(keys) {
+            Ok(Bought::Train(train)) => return train,
+            Err(why) if why.0.contains("siding is occupied") => sim.run_for(Span::minutes(15)),
+            other => panic!("no train: {other:?}; {:?}", sim.credit()),
+        }
+    }
+    panic!("the exchange siding was never clear");
 }
 
 /// Buys wagons and has a train couple them on, waiting until it has.
@@ -70,9 +97,11 @@ pub fn lengthen(sim: &mut Simulation, train: logistically_core::TrainId, keys: &
 /// A sensible opening: take the aid offered by the town the sawmill would sell its
 /// lumber to; build out to the logging camp and give the train enough log cars to
 /// carry what the camp cuts; build on to the town before the deadline; back the
-/// sawmill beside home; and run one mixed train, logs, lumber, passengers and mail,
-/// over the whole line, as branch lines of the day did. One train, because two on a
-/// single line with nowhere to pass would meet head on.
+/// sawmill beside home; and run two mixed trains, each made up for its own half of the
+/// line: a long one for logs over the easy grades to the camp, a short one for lumber
+/// over the hills to the town. They meet nowhere but at home, which each comes to from
+/// its own side and leaves the way it came. One train for the whole line would be too
+/// heavy for the hills.
 pub fn sensible_opening(sim: &mut Simulation) -> Sensible {
     let floor = Money::dollars(15_000.0);
     let camp = sim.works_sites("logging_camp")[0];
@@ -96,7 +125,10 @@ pub fn sensible_opening(sim: &mut Simulation) -> Sensible {
     order_line_to(sim, camp_at);
     finish_track_on_credit(sim, floor);
     let at_camp = terminal_near(sim, camp_at);
-    let home_at = sim.land.home;
+    // On the camp side of the signals that close off the exchange siding. A platform
+    // astride them can be entered from both ends at once, by two trains that then stand
+    // head to head.
+    let home_at = sim.land.home + (camp_at - sim.land.home).normalize() * 90.0;
     let at_home = terminal_near(sim, home_at);
     agree_rate(sim, camp, 0);
     let logs = sim.commodity("logs").unwrap();
@@ -106,8 +138,13 @@ pub fn sensible_opening(sim: &mut Simulation) -> Sensible {
     sim.set_service(train, vec![Stop::load_at(at_camp, &[logs], true), Stop::unload_at(at_home)]).unwrap();
     lengthen(sim, train, &["log_car", "log_car", "log_car", "log_car"]);
 
-    order_line_to(sim, market_at);
+    assert!(survey_line(&mut sim.land, market_at, TOWN_LINE_GRADE), "a way to the town can be surveyed");
+    let hired = hire_gangs(sim, TOWN_LINE_GANGS);
     finish_track_on_credit(sim, floor);
+    pay_off(sim, hired);
+    // There is nothing more to build, and an idle gang must still be fed.
+    let own = sim.land.gangs().iter().map(|g| g.id).collect();
+    pay_off(sim, own);
     let at_market = terminal_near(sim, market_at);
 
     // The mill: put in the capital it asks for, and carry its logs and lumber.
@@ -124,20 +161,24 @@ pub fn sensible_opening(sim: &mut Simulation) -> Sensible {
     }
     agree_rate(sim, sawmill, logs_need);
     lengthen(sim, train, &["log_car", "log_car", "coach"]);
-    let goods = [lumber, passengers];
     let people = [passengers];
+    let wait = Span::hours(12);
     sim.set_service(
         train,
+        vec![Stop::load_at(at_camp, &[logs, passengers], true).at_most(wait), Stop::load_at(at_home, &people, false)],
+    )
+    .unwrap();
+    let town_train = buy_train(sim, &["loco_4_4_0", "tender_4_4_0", "flatcar", "boxcar", "coach"]);
+    sim.set_service(
+        town_train,
         vec![
-            Stop::load_at(at_camp, &[logs], true),
-            Stop::load_at(at_home, &goods, false),
+            Stop::load_at(at_home, &[lumber, passengers], true).at_most(wait),
             Stop::load_at(at_market, &people, false),
-            Stop::unload_at(at_home),
         ],
     )
     .unwrap();
     let _ = sim.list_town_lots(aided_town);
-    Sensible { aided_town, camp, sawmill }
+    Sensible { aided_town, camp, sawmill, log_train: train, town_train }
 }
 
 /// Runs a month at a time to the start of `year`, borrowing if cash runs low, listing
@@ -227,7 +268,9 @@ pub fn foolish_opening(sim: &mut Simulation) -> SiteId {
     let far = *camps.last().unwrap();
     let far_at = site_at(sim, far);
     let _ = try_order_line_to(sim, far_at);
+    let hired = hire_gangs(sim, 6);
     finish_track_on_credit(sim, Money::dollars(2_000.0));
+    pay_off(sim, hired);
     if !matches!(sim.standing(), Standing::Receivership { .. }) {
         if let Some(on) = sim.land.track_near(quarry_at, 2_000.0).map(|t| t.position) {
             let _ = sim.build_terminal(on);

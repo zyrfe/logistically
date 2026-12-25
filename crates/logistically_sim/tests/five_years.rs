@@ -21,12 +21,15 @@ fn a_sensible_plan_ends_five_years_solvent_with_its_income_rising() {
     for y in &years {
         eprintln!("{}: trading {} net {}", y.period, y.trading_profit, y.net_change);
     }
-    // Trade pays its way from the first year of traffic, and more once the line is
-    // whole and the mill is sawing.
-    assert!(years[0].trading_profit > Money::ZERO, "first year: {}", years[0].trading_profit);
+    // The first statement is of nine months, from April. One gang takes until the middle
+    // of June to reach the camp and logs move from late July, with wages and upkeep to
+    // pay meanwhile, so it closes a little down; trade pays its way in every year after,
+    // once the line is whole and the mill is sawing.
+    let first = years[0].trading_profit;
+    assert!(first < Money::ZERO && first > Money::dollars(-3_000.0), "first year: {first}");
     assert!(years[1].trading_profit > years[0].trading_profit);
     assert!(years[4].trading_profit >= years[1].trading_profit);
-    assert!(years.iter().all(|y| y.trading_profit > Money::ZERO));
+    assert!(years[1..].iter().all(|y| y.trading_profit > Money::ZERO));
 
     // Where the money came from, by category, over the five years.
     let total = |c: Category| -> Money { years.iter().map(|y| y.amount(c, true)).sum() };
@@ -41,12 +44,14 @@ fn a_sensible_plan_ends_five_years_solvent_with_its_income_rising() {
         assert!(cost(c) > Money::ZERO, "{c:?} is a running cost");
     }
 
-    // Construction is paid back in five to ten years by traffic, aid and land together.
+    // Construction is paid back in five to thirteen years by traffic, aid and land together.
+    // (It was ten before trains were held to what an engine of 1870 could pull: the line
+    // now needs two engines and two crews to carry what one did.)
     let built = sim.property();
     let returned: Money =
         years.iter().map(|y| y.trading_profit).sum::<Money>() + total(Category::Aid) + total(Category::Land);
     let years_to_pay = built.as_dollars() / (returned.as_dollars() / 5.0);
-    assert!((5.0..=10.0).contains(&years_to_pay), "{built} built, {returned} returned in five years");
+    assert!((5.0..=13.0).contains(&years_to_pay), "{built} built, {returned} returned in five years");
 
     // Aid kept, lots deeded and sold, the town's bonds still owed.
     let aid = sim.aid_offers();
@@ -65,8 +70,9 @@ fn a_sensible_plan_ends_five_years_solvent_with_its_income_rising() {
     let line = sim.line_account();
     assert_eq!(line.built_for, built);
     assert!(line.net_last_year > Money::ZERO);
-    let train = sim.line.works_train.unwrap();
-    assert!(sim.train_account(train).unwrap().earns.iter().any(|l| l.label == "Freight"));
+    for train in [plan.log_train, plan.town_train] {
+        assert!(sim.train_account(train).unwrap().earns.iter().any(|l| l.label == "Freight"), "{train:?}");
+    }
     assert_conserved(&sim);
 }
 

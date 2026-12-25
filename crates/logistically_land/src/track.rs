@@ -6,8 +6,10 @@
 //! is a switch: trains pass through a node from one side to the other.
 use crate::{
     alignment::Segment,
-    earthworks::{Survey, Volumes},
+    clearing::Clearing,
+    earthworks::{Profile, Survey, Volumes},
     structure::{Structure, StructureKind},
+    tally::Tally,
 };
 use glam::DVec2;
 use std::f64::consts::PI;
@@ -103,6 +105,12 @@ pub struct Edge {
     pub structures: Vec<Structure>,
     /// Cubic metres of spoil bored out of its tunnels so far.
     pub bored: f64,
+    /// How what the survey expected lies along it, and what stands in its way.
+    pub profile: Profile,
+    pub clearing: Clearing,
+    /// What building it has taken so far. After a split the first part keeps the count
+    /// of what was done before.
+    pub tally: Tally,
 }
 
 impl Edge {
@@ -180,7 +188,7 @@ pub fn split_state(state: EdgeState, at: f64, length: f64) -> (EdgeState, EdgeSt
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TrackGraph {
     nodes: Vec<Option<Node>>,
     edges: Vec<Option<Edge>>,
@@ -246,6 +254,9 @@ impl TrackGraph {
             moved: Volumes::default(),
             structures: Vec::new(),
             bored: 0.0,
+            profile: Profile::default(),
+            clearing: Clearing::default(),
+            tally: Tally::default(),
         }));
         let start = self.nodes[from.0 as usize].as_mut()?;
         match side {
@@ -282,6 +293,9 @@ impl TrackGraph {
             moved: Volumes::default(),
             structures: Vec::new(),
             bored: 0.0,
+            profile: Profile::default(),
+            clearing: Clearing::default(),
+            tally: Tally::default(),
         }));
         for (node, side) in [(from, from_side), (to, to_side)] {
             let node = self.nodes[node.0 as usize].as_mut()?;
@@ -356,6 +370,9 @@ impl TrackGraph {
             moved: moved(1.0 - moved_share),
             structures: rest_structures,
             bored: edge.bored * (1.0 - bored_share),
+            profile: edge.profile.slice(at, length),
+            clearing: edge.clearing.slice(at, length),
+            tally: Tally::default(),
         }));
         let first = self.edge_mut(id)?;
         first.segment = segment.slice(0.0, at);
@@ -365,6 +382,8 @@ impl TrackGraph {
         first.moved = moved(moved_share);
         first.structures = first_structures;
         first.bored = edge.bored * bored_share;
+        first.profile = edge.profile.slice(0.0, at);
+        first.clearing = edge.clearing.slice(0.0, at);
 
         let far = self.nodes[edge.b.0 as usize].as_mut()?;
         let list = match far_side {
@@ -414,6 +433,19 @@ impl TrackGraph {
         }
         self.edges[id.0 as usize] = None;
         true
+    }
+
+    /// Removes a node that has no track. False if it has any or does not exist.
+    pub(crate) fn remove_bare_node(&mut self, id: NodeId) -> bool {
+        let bare = self.node(id).is_some_and(|n| n.edge_count() == 0);
+        if bare {
+            self.nodes[id.0 as usize] = None;
+        }
+        bare
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(id.0 as usize)?.as_mut()
     }
 
     /// Whether finished track reaches this node.

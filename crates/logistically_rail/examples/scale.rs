@@ -23,8 +23,9 @@ fn kinds() -> Vec<VehicleKind> {
             length: 20.0,
             tare_tonnes: 110.0,
             max_speed: 30.0,
-            traction: Some(Traction { power_kw: 2000.0, max_tractive_effort_kn: 300.0 }),
+            traction: Some(Traction { power_kw: 2000.0, max_tractive_effort_kn: 300.0, drivers_tonnes: None }),
             hold: None,
+            brakes: None,
         },
         VehicleKind {
             key: "hopper".into(),
@@ -38,6 +39,7 @@ fn kinds() -> Vec<VehicleKind> {
                 max_tonnes: 60.0,
                 max_cubic_metres: 80.0,
             }),
+            brakes: None,
         },
     ]
 }

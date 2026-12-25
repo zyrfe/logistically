@@ -186,6 +186,7 @@ impl Simulation {
         for event in self.towns.take_events() {
             self.town_event(event);
         }
+        self.keep_plots_clear();
     }
 
     /// Moves people who want to move, as far as there is a way: home lies on the line
@@ -357,6 +358,7 @@ impl Simulation {
             .towns
             .open_company_town(&spec, &self.land.terrain, self.now())
             .map_err(|e| Refusal::new(format!("The houses could not be built there: {e:?}")))?;
+        self.keep_plots_clear();
         let mut paid = Money::ZERO;
         for event in self.towns.take_events() {
             if let TownEvent::CompanyHousingBuilt { cost, .. } = event {

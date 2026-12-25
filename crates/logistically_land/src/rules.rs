@@ -1,10 +1,13 @@
 //! Every tunable number for the land and the line, in one place. These are first
 //! guesses, loosely after nineteenth-century practice; expect them to move.
 use crate::{
+    cover::{Equipment, Toil},
     earthworks::Formation,
+    gangs::WorkPattern,
     materials::Materials,
     structure::{Structure, StructureKind},
 };
+use std::sync::Arc;
 
 /// What one metre of a bridge or tunnel takes beyond the track on it.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -57,6 +60,12 @@ pub struct Rules {
     pub earth_per_hour: f64,
     /// What one crew lays in an hour on finished formation, in metres.
     pub track_per_hour: f64,
+    /// A proposal is surveyed at every this many samples of the ground each way, which is
+    /// quick enough to follow the mouse and within a few per cent.
+    pub survey_step: i32,
+    /// Track planned in a project is surveyed again at every this many: slower, but the
+    /// estimate is of just what will be dug. Judgements, both.
+    pub plan_survey_step: i32,
     /// The railhead advances in steps of this many metres.
     pub stride: f64,
     /// Dollars per cubic metre dug or placed.
@@ -142,6 +151,15 @@ pub struct Rules {
     pub sleeper_price: f64,
     pub timber_price: f64,
 
+    /// How far each side of the centreline, in metres, trees are felled for the line even
+    /// where no ground is moved: a strip 26 m wide, a little less than the 100 feet that
+    /// charters commonly gave. The game has kept trees this far off since before they were
+    /// part of the land.
+    pub right_of_way: f64,
+    /// How far ahead an estimate looks for the end of a project, in days. One that is not
+    /// finished by then is priced as if nothing else were to be done first. A judgement.
+    pub estimate_days: i64,
+
     /// The fastest a train may run on straight track, in metres per second.
     pub line_speed: f64,
     /// Sideways acceleration allowed on a curve, in metres per second squared; it sets
@@ -152,6 +170,263 @@ pub struct Rules {
     pub starting_crews: u32,
     /// Length of the stretch of open track the company starts with.
     pub starting_track: f64,
+
+    /// How construction is worked by gangs of men, by the clock and in the weather. With
+    /// none, a crew is a bare unit that works one job every hour of every day at the
+    /// crew rates above, whatever the weather. See [`Rules::realistic`].
+    pub labour: Option<Labour>,
+}
+
+/// What men can do, what they are paid, and what stops them.
+///
+/// The prices above (`earth_cost`, `track_cost` and the rest) are contract prices: they
+/// take in an ordinary day's wages for the work along with teams, carts, tools, powder,
+/// ballast, foremen and the contractor's profit. So wages are not charged again. What is
+/// charged on top is only what the men are paid beyond the ordinary: premiums for lamps
+/// and late shifts, and the hours that rain or snow makes the same work take. The
+/// exceptions are clearing trees and rocks, and rock in a cutting, which no contract price
+/// takes in: for those the ordinary wages, powder and steel are charged as well.
+///
+/// Sources: McDaniel, *Excavation: Machinery, Methods and Costs* (1919), which gives
+/// Gillette's figures for hand and team work; Camp, *Notes on Track* (1903). The methods
+/// in both, for work without steam, are those of the 1870s. Where no source is named the
+/// figure is a judgement.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Labour {
+    /// Men in a gang, unless it is hired larger or smaller; and the least and most a gang
+    /// may have. Forty men at the hours below move earth as fast as the crew of
+    /// `earth_per_hour`.
+    pub gang_men: u32,
+    pub min_gang_men: u32,
+    pub max_gang_men: u32,
+
+    /// Man-hours to dig or to place a solid cubic metre. Earth cut and then banked counts
+    /// twice, so this is 1.3 man-hours a cubic metre from cutting to bank. McDaniel's
+    /// Brighton Division job, with wheeled scrapers, took 0.7 (68,300 cubic yards in 62
+    /// ten-hour days by 24 men and 37 teams with drivers); shovels alone load 1 to 2
+    /// cubic yards a man-hour, and with loosening, wheeling and spreading come nearer 2.
+    pub earth_man_hours: f64,
+    /// Man-hours to clear brush from a metre of the way and trim the formation. Trees and
+    /// rocks are counted one by one on top of this: see [`crate::cover::ClearingRules`]. A
+    /// judgement: ten men dress about 700 m in ten hours.
+    pub clearing_man_hours: f64,
+    /// How far ahead of the grading face, in metres, trees are felled and rocks drilled;
+    /// and how far ahead trunks are hauled off and rocks blasted. Judgements: far enough
+    /// that falling trees and flying rock are clear of the men digging, near enough
+    /// that one foreman sees both.
+    pub clear_ahead: f64,
+    pub haul_ahead: f64,
+    /// Man-hours to lay, ballast and line a metre of track. Camp: 56 to 64 labourers lay
+    /// a mile in ten hours, which is 0.4 of a man-hour a metre; spreading and tamping
+    /// 1.3 cubic metres of ballast a metre is put at 1.1 more.
+    pub track_man_hours: f64,
+    /// Man-hours to lay a turnout: ten men for four days. A judgement.
+    pub turnout_man_hours: f64,
+    /// Man-hours per metre of trestle, and more per metre of its height: the crew rates
+    /// above for a gang of forty. A 20 m trestle comes to 63 man-hours a thousand board
+    /// feet, framed and raised.
+    pub trestle_man_hours: f64,
+    pub trestle_man_hours_per_height: f64,
+    /// Man-hours per metre of tunnel: the crew rate above for a gang of forty, 20 a cubic
+    /// metre of rock drilled by hand, blasted, mucked out and lined.
+    pub tunnel_man_hours: f64,
+
+    /// Dollars a man-hour: $1.50 for a ten-hour day, the wage in Gillette's tables and
+    /// usual for a labourer around 1870.
+    pub wage: f64,
+    /// Output by lamplight, as a share of output by day, and the extra paid for it, oil
+    /// included, as a share of the wage. Judgements.
+    pub lamp_output: f64,
+    pub lamp_premium: f64,
+    /// Extra paid on a second and a third shift, as shares of the wage. Judgements.
+    pub second_shift_premium: f64,
+    pub third_shift_premium: f64,
+    /// Dollars a man for each working day on which his gang did nothing. Men paid by the
+    /// hour get nothing when idle, but must be fed or they leave: board at $3.50 a week.
+    pub board: f64,
+    /// Dollars a man to bring a new gang to the work with its tools. A judgement.
+    pub hire_cost: f64,
+    /// What a contract gang is paid over the company's own for each man-hour it works, as
+    /// a share of the wage: its contractor's profit. A judgement.
+    pub contract_premium: f64,
+    /// The outfits a gang can have. The first is what every gang comes with. The others
+    /// are provisional: see [`Outfit`].
+    pub outfits: Arc<[Outfit]>,
+
+    /// Metres of line each man digging needs to himself: a gang joins a job that others
+    /// are digging only where there is this much ground for it and for them.
+    pub ground_per_man: f64,
+    /// The most men who can work at the railhead at once: Camp's 64 laying a mile a day
+    /// and the men ballasting behind them.
+    pub railhead_men: u32,
+    /// The most men who can work at one tunnel heading, and how many headings a tunnel
+    /// has: one from each end.
+    pub heading_men: u32,
+    pub headings: usize,
+    /// How far beyond open track, in metres along the planned line, gangs may grade:
+    /// their camps are fed by wagon. The Union Pacific's graders in the 1860s worked
+    /// further ahead of the rails than this.
+    pub grade_ahead: f64,
+    /// A tunnel is driven in steps of this many metres.
+    pub tunnel_stride: f64,
+
+    /// Rain lighter than the first figure, in millimetres an hour, does not slow the
+    /// work; at the second it has slowed it as far as it will, to these shares of its
+    /// pace. Wet earth is heavy and sticks; rails can be laid in the rain.
+    pub rain_slows: f64,
+    pub rain_worst: f64,
+    pub earth_in_rain: f64,
+    pub track_in_rain: f64,
+    /// Snow lying deeper than this, in metres, slows the work, and stops earthwork and
+    /// tracklaying at these depths.
+    pub snow_slows: f64,
+    pub snow_stops_earth: f64,
+    pub snow_stops_track: f64,
+    /// Pace of tracklaying on frozen ground. Digging stops altogether.
+    pub track_on_frost: f64,
+}
+
+/// Which of [`Labour::outfits`]: its place in the list.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct OutfitId(pub usize);
+
+impl OutfitId {
+    /// Hand tools: what every gang starts with.
+    pub const BASIC: OutfitId = OutfitId(0);
+}
+
+/// The tools and machines a gang works with.
+///
+/// The owner has decided only that the company starts with basic equipment. Every outfit
+/// but the first is provisional, there to be changed or taken out of
+/// [`Labour::outfits`]; nothing else refers to them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Outfit {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// Dollars to buy it for one gang, whatever its size.
+    pub price: f64,
+    /// How much faster than by hand each kind of work goes with it. Boring tunnels and
+    /// raising trestles keep their own pace with any of them.
+    pub equipment: Equipment,
+}
+
+impl Outfit {
+    pub const BASIC: Outfit = Outfit {
+        name: "Basic",
+        description: "Picks, shovels, barrows and one-horse carts, axes and crosscut saws, hand drills and black powder.",
+        price: 0.0,
+        equipment: Equipment::BASIC,
+    };
+
+    /// PROVISIONAL. The pace is McDaniel's Brighton Division job (see
+    /// [`Labour::earth_man_hours`]): 0.7 man-hours a cubic metre from cutting to bank
+    /// against 1.3 here. The price is a dozen scrapers at $45 with a dozen teams at $300.
+    pub const SCRAPERS: Outfit = Outfit {
+        name: "Horse scrapers",
+        description: "A dozen wheeled scrapers with their teams, for moving earth. No help in rock.",
+        price: 4_000.0,
+        equipment: Equipment { earth: 1.8, ..Equipment::BASIC },
+    };
+
+    /// PROVISIONAL. A shovel digs many times faster than men, but its cars, track and
+    /// dump keep most of the gang busy. Pace and price are judgements.
+    pub const STEAM_SHOVEL: Outfit = Outfit {
+        name: "Steam shovel",
+        description: "An excavator on rails with its dump cars: quick in earth and in loading blasted rock.",
+        price: 9_000.0,
+        equipment: Equipment { earth: 2.5, mucking: 3.0, ..Equipment::BASIC },
+    };
+
+    /// PROVISIONAL. Pace and price are judgements.
+    pub const STEAM_DRILLS: Outfit = Outfit {
+        name: "Steam drills and dynamite",
+        description: "Rock drills with a portable boiler, and dynamite, which breaks rock smaller than powder does.",
+        price: 5_000.0,
+        equipment: Equipment { drilling: 4.0, mucking: 1.3, ..Equipment::BASIC },
+    };
+}
+
+impl Default for Labour {
+    fn default() -> Self {
+        Self {
+            gang_men: 40,
+            min_gang_men: 5,
+            max_gang_men: 100,
+            earth_man_hours: 0.65,
+            clearing_man_hours: 0.15,
+            clear_ahead: 120.0,
+            haul_ahead: 40.0,
+            track_man_hours: 1.5,
+            turnout_man_hours: 400.0,
+            trestle_man_hours: 20.0,
+            trestle_man_hours_per_height: 3.2,
+            tunnel_man_hours: 640.0,
+            wage: 0.15,
+            lamp_output: 0.8,
+            lamp_premium: 0.25,
+            second_shift_premium: 0.10,
+            third_shift_premium: 0.20,
+            board: 0.50,
+            hire_cost: 5.0,
+            contract_premium: 0.25,
+            outfits: [Outfit::BASIC, Outfit::SCRAPERS, Outfit::STEAM_SHOVEL, Outfit::STEAM_DRILLS].into(),
+            ground_per_man: 3.0,
+            railhead_men: 160,
+            heading_men: 40,
+            headings: 2,
+            grade_ahead: 30_000.0,
+            tunnel_stride: 1.0,
+            rain_slows: 1.0,
+            rain_worst: 6.0,
+            earth_in_rain: 0.4,
+            track_in_rain: 0.75,
+            snow_slows: 0.10,
+            snow_stops_earth: 0.40,
+            snow_stops_track: 0.60,
+            track_on_frost: 0.8,
+        }
+    }
+}
+
+impl Labour {
+    /// Man-hours to build one metre of a bridge or tunnel, beyond the track on it.
+    pub fn structure_man_hours(&self, structure: &Structure) -> f64 {
+        match structure.kind {
+            StructureKind::Trestle => {
+                self.trestle_man_hours + self.trestle_man_hours_per_height * f64::from(structure.mean_height)
+            }
+            StructureKind::Tunnel => self.tunnel_man_hours,
+        }
+    }
+
+    /// An outfit, if there is one by that number.
+    pub fn outfit(&self, id: OutfitId) -> Option<&Outfit> {
+        self.outfits.get(id.0)
+    }
+
+    /// How fast a gang with an outfit works; as with basic tools if there is no such outfit.
+    pub fn equipment(&self, id: OutfitId) -> Equipment {
+        self.outfit(id).map_or(Equipment::BASIC, |o| o.equipment)
+    }
+
+    /// Dollars for clearing trees and rocks: wages and what is used up. No contract price
+    /// takes this in, so the wages are charged.
+    pub fn clearing_cost(&self, toil: &Toil) -> f64 {
+        toil.man_hours * self.wage + toil.dollars
+    }
+
+    /// Dollars that a volume of rock in a cutting costs beyond the contract price of as
+    /// much earth: the wages for the longer time it takes, and powder and steel.
+    pub fn rock_extra(&self, volume: f64, toil: &Toil) -> f64 {
+        (toil.man_hours - volume * self.earth_man_hours).max(0.0) * self.wage + toil.dollars
+    }
+
+    /// Working days for one gang of the usual size on one shift of `pattern`, in
+    /// daylight and fair weather.
+    pub fn gang_days(&self, man_hours: f64, pattern: &WorkPattern) -> f64 {
+        man_hours / (f64::from(self.gang_men) * pattern.shift.as_hours()).max(1.0)
+    }
 }
 
 impl Default for Rules {
@@ -180,6 +455,8 @@ impl Default for Rules {
             turnout_hours: 48.0,
             earth_per_hour: 65.0,
             track_per_hour: 60.0,
+            survey_step: 2,
+            plan_survey_step: 1,
             stride: 10.0,
             earth_cost: 0.30,
             track_cost: 12.0,
@@ -212,16 +489,25 @@ impl Default for Rules {
             rail_price: 69.0,
             sleeper_price: 0.5,
             timber_price: 7.6,
+            right_of_way: 13.0,
+            estimate_days: 2_000,
             line_speed: 20.0,
             curve_accel: 0.65,
             starting_funds: 500_000.0,
-            starting_crews: 2,
+            starting_crews: 1,
             starting_track: 400.0,
+            labour: None,
         }
     }
 }
 
 impl Rules {
+    /// The usual rules with construction worked by gangs of men in shifts, by daylight,
+    /// and at the mercy of the weather.
+    pub fn realistic() -> Self {
+        Self { labour: Some(Labour::default()), ..Self::default() }
+    }
+
     /// Dollars of labour per metre of track: the track cost less the rails and sleepers.
     pub fn track_labour(&self) -> f64 {
         (self.track_cost - self.rail_per_metre * self.rail_price - self.sleepers_per_metre * self.sleeper_price)
@@ -287,5 +573,25 @@ mod tests {
         assert_eq!(rules.speed_limit(None), rules.line_speed);
         assert!(rules.speed_limit(Some(rules.min_radius)) < rules.line_speed);
         assert_eq!(rules.speed_limit(Some(1e6)), rules.line_speed);
+    }
+
+    #[test]
+    fn wages_are_a_part_of_every_contract_price() {
+        let rules = Rules::realistic();
+        let labour = rules.labour.clone().unwrap();
+        assert!(labour.earth_man_hours * labour.wage < rules.earth_cost);
+        assert!((labour.track_man_hours + labour.clearing_man_hours) * labour.wage < rules.track_labour());
+        assert!(labour.turnout_man_hours * labour.wage < rules.turnout_cost);
+        assert!(labour.tunnel_man_hours * labour.wage < rules.tunnel_cost);
+        assert!(labour.trestle_man_hours * labour.wage < rules.trestle_cost);
+        assert!(labour.trestle_man_hours_per_height * labour.wage < rules.trestle_cost_per_height);
+    }
+
+    #[test]
+    fn the_old_crew_moved_earth_as_a_gang_of_the_usual_size_does() {
+        let rules = Rules::realistic();
+        let labour = rules.labour.clone().unwrap();
+        let gang = f64::from(labour.gang_men) / labour.earth_man_hours;
+        assert!((gang / rules.earth_per_hour - 1.0).abs() < 0.1, "{gang} m3 an hour");
     }
 }

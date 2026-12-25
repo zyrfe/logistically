@@ -408,6 +408,11 @@ impl Simulation {
                 self.line.shuttle = false;
                 let _ = self.line.order(works, Vec::new(), false);
             }
+            // Its gangs are paid off, or it would owe them their board for ever.
+            let gangs: Vec<_> = self.land.gangs().iter().map(|g| g.id).collect();
+            for gang in gangs {
+                self.land.disband_gang(gang);
+            }
             self.note(format!(
                 "The company cannot pay its bills: overdrawn {} at {} month ends running. Its creditors have put it into receivership: the receiver takes the line, its trains and its debts of {debt}, and the company gives no more orders. The game is over.",
                 -cash, limit
@@ -538,7 +543,9 @@ impl Simulation {
             .map(|(t, _)| *t)
             .collect();
         if earners.is_empty() {
-            earners = self.services.iter().filter(|(_, s)| s.phase == Phase::Unloading).map(|(t, _)| *t).collect();
+            // A train with a timetable settles as soon as it is empty, and then stands.
+            let settling = |s: &crate::trains::Service| s.phase == Phase::Unloading || (s.booked.is_some() && s.phase == Phase::Loading);
+            earners = self.services.iter().filter(|(_, s)| settling(s)).map(|(t, _)| *t).collect();
         }
         if earners.is_empty() {
             return;

@@ -1,5 +1,6 @@
 //! Layouts and rolling stock shared by the integration tests.
 #![allow(dead_code)]
+pub mod period;
 use logistically_core::{Catalog, Handling, HandlingSet, TrainId, Unit};
 use logistically_rail::*;
 
@@ -15,8 +16,9 @@ pub fn kinds() -> Vec<VehicleKind> {
             length: 20.0,
             tare_tonnes: 100.0,
             max_speed: 30.0,
-            traction: Some(Traction { power_kw: 1500.0, max_tractive_effort_kn: 250.0 }),
+            traction: Some(Traction { power_kw: 1500.0, max_tractive_effort_kn: 250.0, drivers_tonnes: None }),
             hold: None,
+            brakes: None,
         },
         VehicleKind {
             key: "hopper".into(),
@@ -30,6 +32,7 @@ pub fn kinds() -> Vec<VehicleKind> {
                 max_tonnes: 60.0,
                 max_cubic_metres: 80.0,
             }),
+            brakes: None,
         },
         VehicleKind {
             key: "tank_engine".into(),
@@ -37,8 +40,9 @@ pub fn kinds() -> Vec<VehicleKind> {
             length: 10.0,
             tare_tonnes: 40.0,
             max_speed: 15.0,
-            traction: Some(Traction { power_kw: 300.0, max_tractive_effort_kn: 60.0 }),
+            traction: Some(Traction { power_kw: 300.0, max_tractive_effort_kn: 60.0, drivers_tonnes: None }),
             hold: None,
+            brakes: None,
         },
     ]
 }

@@ -36,8 +36,9 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(palette::SKY))
             .insert_resource(GlobalAmbientLight {
-                color: Color::srgb(0.85, 0.9, 1.0),
-                brightness: 320.0,
+                color: Color::srgb(0.88, 0.93, 1.0),
+                // Enough that a slope turned from the sun is shaded, not black.
+                brightness: 750.0,
                 ..default()
             })
             .add_systems(Startup, spawn)
@@ -120,7 +121,9 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images:
     commands.spawn((
         Name::new("Sun"),
         DirectionalLight {
-            illuminance: 13_000.0,
+            // A little warm against the cool of the shade.
+            color: Color::srgb(1.0, 0.96, 0.88),
+            illuminance: 10_500.0,
             shadow_maps_enabled: launch.has("shadows"),
             ..default()
         },

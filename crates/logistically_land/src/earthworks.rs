@@ -16,11 +16,14 @@
 //! the portal stands. Nothing is ever tipped into water.
 use crate::{
     alignment::{Beyond, Segment},
+    geology::Geology,
     structure::{Structure, StructureKind},
-    terrain::{CELL, SampleRect, Terrain},
+    terrain::{CELL, SampleRect, Sampler, Terrain},
+    track::End,
 };
 use glam::DVec2;
 use logistically_core::SEA_LEVEL;
+use std::sync::Arc;
 
 /// The cross-section the ground is cut and filled to.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +66,113 @@ pub struct Survey {
     /// The deepest the centreline sits below the ground, and the highest above it.
     pub max_cut: f32,
     pub max_fill: f32,
+}
+
+/// Solid cubic metres that one stretch of an alignment moves, the cut parted into earth
+/// and rock.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Strip {
+    pub earth: f64,
+    pub rock: f64,
+    pub fill: f64,
+}
+
+impl Strip {
+    pub fn cut(&self) -> f64 {
+        self.earth + self.rock
+    }
+
+    pub fn volumes(&self) -> Volumes {
+        Volumes { cut: self.cut(), fill: self.fill }
+    }
+
+    pub fn add(&mut self, other: Strip) {
+        self.earth += other.earth;
+        self.rock += other.rock;
+        self.fill += other.fill;
+    }
+
+    pub fn scaled(&self, factor: f64) -> Strip {
+        Strip { earth: self.earth * factor, rock: self.rock * factor, fill: self.fill * factor }
+    }
+
+    /// Takes away what of `ready` there is of each sort here, and leaves the rest in it.
+    pub(crate) fn less(&mut self, ready: &mut Strip) {
+        for (mine, theirs) in [
+            (&mut self.earth, &mut ready.earth),
+            (&mut self.rock, &mut ready.rock),
+            (&mut self.fill, &mut ready.fill),
+        ] {
+            let both = mine.min(*theirs);
+            *mine -= both;
+            *theirs -= both;
+        }
+    }
+}
+
+/// Metres along the line that each [`Strip`] of a [`Profile`] stands for, about.
+const STRIP: f64 = 10.0;
+
+/// What a survey expects to move, stretch by stretch along an alignment: how the cut and
+/// the fill lie along it decides how much of one can serve for the other. Copies share
+/// the figures.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Profile {
+    strips: Arc<[Strip]>,
+    /// Metres to a strip.
+    step: f64,
+    /// The part of the surveyed alignment this is of, in metres along it.
+    from: f64,
+    to: f64,
+    /// The slopes beyond each end, dug or tipped only where the end is in open ground.
+    ends: [Strip; 2],
+}
+
+impl Profile {
+    /// Whether there was no survey.
+    pub fn is_empty(&self) -> bool {
+        self.strips.is_empty()
+    }
+
+    /// What lies between two distances from the A end, not counting the ends' own slopes.
+    pub fn between(&self, a: f64, b: f64) -> Strip {
+        let mut sum = Strip::default();
+        if self.is_empty() {
+            return sum;
+        }
+        let (a, b) = ((a + self.from).max(self.from), (b + self.from).min(self.to));
+        let first = (a / self.step).max(0.0) as usize;
+        for (i, strip) in self.strips.iter().enumerate().skip(first) {
+            let start = i as f64 * self.step;
+            if start >= b {
+                break;
+            }
+            let share = (b.min(start + self.step) - a.max(start)) / self.step;
+            if share > 0.0 {
+                sum.add(strip.scaled(share));
+            }
+        }
+        sum
+    }
+
+    /// The slope beyond an end.
+    pub fn end(&self, end: End) -> Strip {
+        self.ends[end as usize]
+    }
+
+    /// The profile of a part of the alignment. An end that is not one of the whole's has no
+    /// slope.
+    pub fn slice(&self, from: f64, to: f64) -> Profile {
+        let keep = |at_end: bool, end: End| if at_end { self.end(end) } else { Strip::default() };
+        let whole = self.to - self.from;
+        Profile {
+            strips: self.strips.clone(),
+            step: self.step,
+            from: self.from + from,
+            to: self.from + to,
+            ends: [keep(from <= 1e-6, End::A), keep(to >= whole - 1e-6, End::B)],
+        }
+    }
 }
 
 /// Which ends of an alignment finish in open ground. An end that joins existing track
@@ -184,9 +294,22 @@ fn under(structures: &[Structure], s: f64, length: f64, formation: &Formation) -
     }
 }
 
+/// A ground sample beside an alignment.
+struct Spot {
+    ix: i32,
+    iz: i32,
+    /// How far along the alignment it is, and whether it lies beyond an end.
+    s: f64,
+    beyond: Beyond,
+    /// The formation height there, and the distance from the centreline.
+    level: f32,
+    distance: f32,
+    /// Whether it may only be filled: it is under the end of a trestle.
+    fill_only: bool,
+}
+
 /// Visits every ground sample whose nearest built point of the alignment lies in
-/// `window`, giving its indices, the formation height there, its distance from the
-/// centreline, and whether it may only be filled (under the end of a trestle). Samples
+/// `window`. Samples
 /// on the formation of `keep`, under a trestle or above a tunnel are passed over.
 #[allow(clippy::too_many_arguments)]
 fn sweep(
@@ -199,7 +322,7 @@ fn sweep(
     stride: i32,
     keep: &[Existing],
     structures: &[Structure],
-    mut visit: impl FnMut(i32, i32, f32, f32, bool),
+    mut visit: impl FnMut(Spot),
 ) -> SampleRect {
     let (cut, fill) = depths(terrain, segment, window.0, window.1, structures);
     // Enough room for the slopes to run out, with slack for ground that rises to the side.
@@ -254,7 +377,7 @@ fn sweep(
                 if let Some(at) = at {
                     let distance = (p - segment.point(at)).length() as f32;
                     if distance <= reach {
-                        visit(ix, iz, segment.height_at(at), distance, fill_only);
+                        visit(Spot { ix, iz, s, beyond, level: segment.height_at(at), distance, fill_only });
                     }
                 }
             }
@@ -318,18 +441,41 @@ pub fn grade_around(
     keep: &[Existing],
     structures: &[Structure],
 ) -> Volumes {
+    grade_parted(terrain, segment, formation, built, window, caps, keep, structures, None).0
+}
+
+/// As [`grade_around`], and says how much of the cut was rock, if told what lies under
+/// the ground.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn grade_parted(
+    terrain: &mut Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    built: (f64, f64),
+    window: (f64, f64),
+    caps: Caps,
+    keep: &[Existing],
+    structures: &[Structure],
+    geology: Option<&Geology>,
+) -> (Volumes, f64) {
     let mut edits = Vec::new();
     let mut volumes = Volumes::default();
+    let mut rock = 0.0;
     let area = f64::from(CELL * CELL);
     let rect = {
         let mut reader = terrain.sampler();
-        sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, |ix, iz, level, distance, fill_only| {
+        let mut strata = geology.map(|g| g.reader(terrain));
+        sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, |spot| {
+            let Spot { ix, iz, level, distance, fill_only, .. } = spot;
             let current = reader.height(ix, iz);
             let target = fitted(current, level, distance, formation, fill_only);
             let change = target - current;
             if change.abs() > 1e-4 {
                 if change < 0.0 {
                     volumes.cut += f64::from(-change) * area;
+                    if let Some(strata) = &mut strata {
+                        rock += strata.cut(ix, iz, current, target).rock * area;
+                    }
                 } else {
                     volumes.fill += f64::from(change) * area;
                 }
@@ -347,7 +493,42 @@ pub fn grade_around(
         }
         terrain.note_change(rect);
     }
-    volumes
+    (volumes, rock)
+}
+
+/// Whether building the whole of an alignment would work the ground at a point, digging
+/// it, filling it or levelling it as formation, with a slope beyond either end. Answered
+/// for the nearest sample, as [`Terrain::is_disturbed`] is once it is done.
+pub(crate) fn works(
+    ground: &mut Sampler<'_>,
+    segment: &Segment,
+    formation: &Formation,
+    keep: &[Existing],
+    structures: &[Structure],
+    at: DVec2,
+) -> bool {
+    let cell = f64::from(CELL);
+    let (ix, iz) = ((at.x / cell).round() as i32, (at.y / cell).round() as i32);
+    let p = DVec2::new(f64::from(ix), f64::from(iz)) * cell;
+    let (s, beyond) = segment.project(p);
+    let in_air = match beyond {
+        Beyond::Start => structures.iter().any(|st| st.from <= 1e-6),
+        Beyond::End => structures.iter().any(|st| st.to >= segment.length - 1e-6),
+        Beyond::Within => false,
+    };
+    let (at, fill_only) = match under(structures, s, segment.length, formation) {
+        _ if in_air => return false,
+        Under::Ground => (s, false),
+        Under::Alone => return false,
+        Under::Spill(end) => (end, true),
+    };
+    let distance = (p - segment.point(at)).length() as f32;
+    if distance > formation.max_reach || keep.iter().any(|k| k.holds(p, formation.half_width)) {
+        return false;
+    }
+    let current = ground.height(ix, iz);
+    let target = fitted(current, segment.height_at(at), distance, formation, fill_only);
+    (target - current).abs() > 1e-4 || (distance <= formation.half_width && !fill_only)
 }
 
 /// Measures what building the whole of `segment` would move, without touching the
@@ -386,9 +567,30 @@ pub fn survey_around(
     keep: &[Existing],
     structures: &[Structure],
 ) -> Survey {
+    survey_parted(terrain, segment, formation, caps, stride, keep, structures, None).0
+}
+
+/// As [`survey_around`], and says how what is moved lies along the alignment, the cut
+/// parted into earth and rock if told what lies under the ground.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn survey_parted(
+    terrain: &Terrain,
+    segment: &Segment,
+    formation: &Formation,
+    caps: Caps,
+    stride: i32,
+    keep: &[Existing],
+    structures: &[Structure],
+    geology: Option<&Geology>,
+) -> (Survey, Profile) {
     let mut volumes = Volumes::default();
     let area = f64::from(CELL * CELL) * f64::from(stride * stride);
     let mut reader = terrain.sampler();
+    let mut strata = geology.map(|g| g.reader(terrain));
+    let count = (segment.length / STRIP).ceil().max(1.0) as usize;
+    let step = segment.length / count as f64;
+    let mut strips = vec![Strip::default(); count];
+    let mut ends = [Strip::default(); 2];
     // In stretches, so each uses only as wide a corridor as its own depth needs.
     let pieces = (segment.length / 60.0).ceil().max(1.0) as usize;
     for i in 0..pieces {
@@ -405,27 +607,48 @@ pub fn survey_around(
             formation,
             (0.0, segment.length),
             (from, to),
-            caps,
+            // Both ends' slopes are measured, for the profile, and counted if they are wanted.
+            Caps { start: true, end: true },
             stride,
             keep,
             structures,
-            |ix, iz, level, distance, fill_only| {
+            |spot| {
+                let Spot { ix, iz, level, distance, fill_only, .. } = spot;
                 let current = reader.height(ix, iz);
-                let change = fitted(current, level, distance, formation, fill_only) - current;
+                let target = fitted(current, level, distance, formation, fill_only);
+                let change = target - current;
+                let (strip, counted) = match spot.beyond {
+                    Beyond::Start => (&mut ends[0], caps.start),
+                    Beyond::End => (&mut ends[1], caps.end),
+                    Beyond::Within => (&mut strips[((spot.s / step) as usize).min(count - 1)], true),
+                };
                 if change < 0.0 {
-                    volumes.cut += f64::from(-change) * area;
+                    let cut = f64::from(-change) * area;
+                    let rock = strata.as_mut().map_or(0.0, |s| s.cut(ix, iz, current, target).rock * area).min(cut);
+                    strip.earth += cut - rock;
+                    strip.rock += rock;
+                    if counted {
+                        volumes.cut += cut;
+                    }
                 } else {
-                    volumes.fill += f64::from(change) * area;
+                    let fill = f64::from(change) * area;
+                    strip.fill += fill;
+                    if counted {
+                        volumes.fill += fill;
+                    }
                 }
             },
         );
     }
     let (max_cut, max_fill) = depths(terrain, segment, 0.0, segment.length, structures);
-    Survey {
-        volumes,
-        max_cut,
-        max_fill,
-    }
+    let profile = Profile { strips: strips.into(), step, from: 0.0, to: segment.length, ends };
+    (Survey { volumes, max_cut, max_fill }, profile)
+}
+
+/// How far from its middle a heap of loose material may reach, in metres: a cone on flat
+/// ground gives the radius, and uneven ground needs more.
+pub(crate) fn heap_reach(volume: f64, run: f32) -> f64 {
+    (3.0 * volume * f64::from(run) / std::f64::consts::PI).cbrt() * 2.0 + 20.0
 }
 
 /// Tips loose material in a heap centred on a point: a cone no steeper than `run` metres
@@ -439,9 +662,7 @@ pub fn tip(terrain: &mut Terrain, at: DVec2, volume: f64, run: f32) -> f64 {
     let area = cell * cell;
     let (cx, cz) = ((at.x / cell).round() as i32, (at.y / cell).round() as i32);
     let base = terrain.height_at(at.x, at.y);
-    // A cone on flat ground gives the radius to search; uneven ground needs more.
-    let flat_radius = (3.0 * volume * f64::from(run) / std::f64::consts::PI).cbrt();
-    let span = ((flat_radius * 2.0 + 20.0) / cell).ceil() as i32;
+    let span = (heap_reach(volume, run) / cell).ceil() as i32;
 
     let mut ground = Vec::with_capacity(((2 * span + 1) * (2 * span + 1)) as usize);
     {

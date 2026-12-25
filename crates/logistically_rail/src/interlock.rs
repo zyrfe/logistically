@@ -34,10 +34,11 @@
 //! who it is waiting for, which is enough for the game to show and for a later
 //! dispatcher to resolve.
 use crate::extent::Extent;
-use crate::network::{DirEdge, EPS, SignalId, SignalKind, UnitId, UnitKind};
+use crate::network::{DirEdge, EPS, Network, SignalId, SignalKind, UnitId, UnitKind};
 use crate::railway::{Aspect, CutId, Destination, Held, Holder, LegEnd, Railway, TrainStatus};
 use crate::route::Step;
 use logistically_core::TrainId;
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UnitState {
@@ -263,16 +264,7 @@ impl Railway {
     /// stands on. Fails, changing nothing, if another train holds any of them.
     pub(crate) fn place(&mut self, id: TrainId, extent: &Extent, head_odo: f64) -> Result<(), Holder> {
         self.ensure_units();
-        // Odometer at which the head entered each piece's edge.
-        let mut starts = Vec::with_capacity(extent.pieces.len());
-        let mut s = head_odo - extent.pieces.last().map_or(0.0, |p| p.to);
-        for (i, p) in extent.pieces.iter().enumerate().rev() {
-            if i + 1 < extent.pieces.len() {
-                s -= self.net.length(p.de);
-            }
-            starts.push(s);
-        }
-        starts.reverse();
+        let starts = entries(&self.net, extent, head_odo);
         let mut held = std::collections::VecDeque::new();
         let mut buf = Vec::new();
         for (i, p) in extent.pieces.iter().enumerate() {
@@ -308,13 +300,7 @@ impl Railway {
         for h in &held {
             self.units[h.unit.index()].train = Some(id);
         }
-        let trail = extent
-            .pieces
-            .iter()
-            .zip(&starts)
-            .rev()
-            .map(|(p, &s)| (p.de, s))
-            .collect();
+        let trail = trail_on(&self.net, extent, head_odo);
         let now = self.now;
         let train = self.trains[id.index()].as_mut().expect("live");
         train.held = held;
@@ -494,6 +480,11 @@ impl Railway {
             }
             if final_step {
                 return Ok((new, *odo, Some(LegEnd::Arrive)));
+            }
+            // No further than this while the line ahead is closed. The train that would
+            // run on it is named as its own obstacle; it is woken when the line opens.
+            if matches!(route.get(*j + 1), Some(Step::Edge(n)) if self.net.fast(n.edge).closed) {
+                return Err(Refusal { signal: gate, by: me, retry: None });
             }
             let (node, _) = self.net.next(de);
             let node = node.ok_or(Refusal { signal: gate, by: me, retry: None })?;
@@ -683,4 +674,25 @@ impl Railway {
         out.dedup();
         out
     }
+}
+
+/// The odometer reading at which the head entered the edge of each piece of `extent`, for a
+/// train standing on it with its head at `head_odo`.
+fn entries(net: &Network, extent: &Extent, head_odo: f64) -> Vec<f64> {
+    let mut starts = Vec::with_capacity(extent.pieces.len());
+    let mut s = head_odo - extent.pieces.last().map_or(0.0, |p| p.to);
+    for (i, p) in extent.pieces.iter().enumerate().rev() {
+        if i + 1 < extent.pieces.len() {
+            s -= net.length(p.de);
+        }
+        starts.push(s);
+    }
+    starts.reverse();
+    starts
+}
+
+/// The edges under a train standing on `extent`, head first, each with the odometer reading
+/// at which its head entered it.
+pub(crate) fn trail_on(net: &Network, extent: &Extent, head_odo: f64) -> VecDeque<(DirEdge, f64)> {
+    extent.pieces.iter().zip(entries(net, extent, head_odo)).rev().map(|(p, s)| (p.de, s)).collect()
 }

@@ -65,6 +65,11 @@ standard module (`platform`). Generators only make first passes;
 once the `.blend` exists, it is the source and the generator will not overwrite it
 without `--force`.
 
+Scenery comes in states that must match (a tree standing and felled, a rock whole, drilled
+and blasted), so those generators are a line each and the shapes are described once, in
+`logistically_flora.py` (`SPECIES`) and `logistically_rocks.py` (`ROCKS`, `WORK`). After changing one,
+regenerate all its states. Hand edits to one state do not carry over to the others.
+
 ## Conventions
 
 ### Units and scale
@@ -119,6 +124,10 @@ model's front should be at the arrow's head.
   `tunnel_portal` is in the plane of the portal's face with +Y out of the hill.
 - **Vegetation and rocks:** on the ground at the trunk (or the middle). They have no
   front; turn copies at random. Rocks and bushes are sunk a little into the ground.
+  `rock_outcrop` and `scree` do have a front: +Y points downhill.
+- **What clearing leaves:** `<tree>_felled` has its stump at the origin and the trunk lying
+  along +Y; `<rock>_drilled` and `<rock>_blasted` have the same origin and heading as the
+  rock. Each can take the place of the whole one without moving.
 
 Leave object transforms unrotated and unscaled where you can; the exporter measures in
 world space, so it is not fatal, but the game will animate bogies and wheels about
@@ -246,4 +255,8 @@ z = 0, when a model is over budget, or when a material uses an image.
 | `logistically_blender.py` | shared constants (gauge, budgets, classes), materials, mesh builder |
 | `logistically_kit.py` | the shared palette, railway parts: wheelsets, trucks, couplers, underframes, reference track |
 | `logistically_build.py` | building parts: walls and gables, roofs, windows, doors, porches, steps, fences, trestle bents, `recentre` |
+| `logistically_sculpt.py` | faceted lumps, tubes and blades of grass for scenery, painted a face at a time; drops buried faces |
+| `logistically_flora.py` | trees standing and felled, bushes, grass, flowers |
+| `logistically_rocks.py` | rocks whole, drilled and blasted; flags, kegs, sledges |
+| `logistically_site.py` | labourers, hand tools, cart wheels, a horse |
 | `logistically_manifest.py` | reads and writes `manifest.ron` |

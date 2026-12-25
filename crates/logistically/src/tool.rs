@@ -1,10 +1,12 @@
-//! The player's tools: surveying and ordering track, tipping spoil, building terminals
+//! The player's tools: planning track, tipping spoil, building terminals
 //! and choosing a train's route.
 //!
 //! T takes up the track tool: click a free end of track, or anywhere along track to
 //! branch off it, then click where the line should go next. Aim at other track and the
 //! new line curves in to join it. R and F raise and lower a far end in open ground.
-//! Backspace withdraws the last order if work has not begun. G takes up the tipping
+//! Each piece is added to a construction project, which nobody works on until it is
+//! started from its panel (see `projects.rs`); Backspace takes the last piece out again,
+//! and putting the tool down keeps the plan. G takes up the tipping
 //! tool. B takes up the terminal tool: click open track to build a terminal there. A
 //! train's panel starts the route tool: click the terminals it should call at, in
 //! order, then Enter. Escape or the right button puts a tool down.
@@ -12,13 +14,14 @@ use crate::{
     camera::{MainCamera, Rig},
     palette,
     sim::Sim,
-    track_view::{centreline, ring},
-    ui::Act,
+    inspect::Selection,
+    track_view::{centreline, profile_line, ring},
+    ui::{Act, Pick},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use bevy::math::DVec2;
 use logistically_core::TrainId;
-use logistically_land::{Attach, Problem, Proposal, StructureKind, TrackPoint, World, world::AnchorPoint};
+use logistically_land::{Attach, EdgeId, NodeId, Problem, Project, ProjectId, Proposal, TrackPoint, World, world::AnchorPoint};
 use logistically_sim::{TerminalId, TerminalView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -89,6 +92,11 @@ pub struct Tool {
     pub route: Option<Route>,
     /// The terminal a click would add to the route.
     pub over: Option<TerminalId>,
+    /// The project new pieces are added to; the next piece begins one if there is none.
+    pub draft: Option<ProjectId>,
+    /// The joint of a planned line that R and F raise and lower while nothing is being
+    /// aimed.
+    pub joint: Option<NodeId>,
 }
 
 impl Tool {
@@ -128,6 +136,31 @@ fn spot_near(world: &World, target: DVec2, snap: f64) -> Option<Spot> {
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, a)| Spot::End(a));
     end.or_else(|| world.track_near(target, snap).map(Spot::Along))
+}
+
+/// Takes the piece planned last out of a project, and the project away with its last
+/// piece. The next piece then leaves from where that one did.
+fn take_back(tool: &mut Tool, world: &mut World) -> String {
+    let Some(id) = tool.draft else {
+        return "Nothing is planned to take back.".into();
+    };
+    let planned: Vec<EdgeId> =
+        world.jobs.iter().rev().filter(|job| job.project() == Some(id)).map(|job| job.edge).collect();
+    for edge in planned {
+        let from = world.track.edge(edge).map(|e| e.a);
+        if world.remove_piece(edge).is_err() {
+            continue;
+        }
+        tool.surveyed = None;
+        tool.proposal = None;
+        tool.start = world.anchors().into_iter().find(|a| Some(a.anchor.node) == from).map(Spot::End);
+        if world.project(id).is_some_and(|p| p.pieces().is_empty()) && world.discard_project(id).is_ok() {
+            tool.draft = None;
+            return "That was the last piece: nothing is planned now.".into();
+        }
+        return "The last piece is taken out of the plan.".into();
+    }
+    "Nothing in this plan can be taken back: other track hangs from it.".into()
 }
 
 /// Track nearer than this to where a piece starts is not offered as somewhere to join,
@@ -183,6 +216,7 @@ fn use_tool(
     rig: Res<Rig>,
     mut sim: ResMut<Sim>,
     mut tool: ResMut<Tool>,
+    selection: Res<Selection>,
     mut acts: MessageWriter<Act>,
 ) {
     let tool = &mut *tool;
@@ -195,11 +229,21 @@ fn use_tool(
     for (key, mode) in [(KeyCode::KeyT, Mode::Track), (KeyCode::KeyG, Mode::Tip), (KeyCode::KeyB, Mode::Terminal)] {
         if keys.just_pressed(key) {
             tool.take(mode);
+            if tool.mode == Mode::Track {
+                // The plan being looked at is the one to carry on with.
+                if let Some(Pick::Project(id)) = selection.pick {
+                    tool.draft = Some(id);
+                }
+                tool.draft = tool.draft.filter(|id| sim.land.project(*id).is_some_and(Project::is_open_to_change));
+                acts.write_batch(tool.draft.map(|id| Act::Select(Pick::Project(id))));
+            }
         }
     }
     if keys.just_pressed(KeyCode::Escape) || buttons.just_pressed(MouseButton::Right) {
         if tool.start.is_some() {
             tool.start = None;
+        } else if tool.joint.is_some() {
+            tool.joint = None;
         } else {
             tool.take(Mode::Look);
         }
@@ -214,14 +258,17 @@ fn use_tool(
     }
     let mut laid = false;
     let world = &mut sim.land;
-    if keys.just_pressed(KeyCode::Backspace) && tool.mode != Mode::Route {
-        match world.cancel_last() {
-            Some(_) => say(tool, "Order withdrawn.".into()),
-            None => say(tool, "Nothing to withdraw: work has begun, or nothing is on order.".into()),
-        }
-        tool.surveyed = None;
+    if tool.draft.is_some_and(|id| !world.project(id).is_some_and(Project::is_open_to_change)) {
+        tool.draft = None;
     }
-    // The track a start is on can vanish under us when an order is withdrawn.
+    if keys.just_pressed(KeyCode::Backspace) && tool.mode == Mode::Track {
+        let said = take_back(tool, world);
+        say(tool, said);
+    }
+    if tool.joint.is_some_and(|node| !world.can_set_height(node)) {
+        tool.joint = None;
+    }
+    // The track a start is on can vanish under us when a piece is taken out.
     if tool.start.is_some_and(|start| !start.exists(world)) {
         tool.start = None;
     }
@@ -257,6 +304,7 @@ fn use_tool(
                     tool.hover = spot_near(world, target, snap);
                     if let (true, Some(spot)) = (click, tool.hover) {
                         tool.start = Some(spot);
+                        tool.joint = None;
                     }
                 }
                 Some(start) => {
@@ -299,8 +347,11 @@ fn use_tool(
                     if click {
                         match &tool.proposal {
                             Some(proposal) if proposal.problems.is_empty() => {
-                                if let Some(built) = world.commit_proposal(proposal) {
+                                if let Some(planned) = world.plan_proposal(tool.draft, proposal) {
                                     laid = true;
+                                    let built = planned.built;
+                                    tool.draft = Some(planned.project);
+                                    acts.write(Act::Select(Pick::Project(planned.project)));
                                     // Carry on from the new free end; a line that joined
                                     // other track has none, so choose a start again.
                                     tool.start = built.end.and_then(|end| {
@@ -433,34 +484,7 @@ fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>,
                     gizmos.linestrip(centreline(segment, 0.0, segment.length), palette::WRONG);
                     continue;
                 }
-                // The line, coloured by whether it cuts, fills or runs on the level,
-                // with a post from the ground to the formation every so often.
-                let stations = segment.stations(0.0, segment.length, 12.0);
-                let mut coloured = Vec::with_capacity(stations.len());
-                for (i, s) in stations.iter().enumerate() {
-                    let p = segment.point(*s);
-                    let level = segment.height_at(*s);
-                    let ground = world.terrain.height_at(p.x, p.y);
-                    let over = ground - level;
-                    let on = piece.structures.iter().find(|st| st.from <= *s && *s <= st.to).map(|st| st.kind);
-                    let colour = if on == Some(StructureKind::Trestle) {
-                        palette::TRESTLE
-                    } else if on == Some(StructureKind::Tunnel) {
-                        palette::TUNNEL
-                    } else if over > 0.75 {
-                        palette::CUT
-                    } else if over < -0.75 {
-                        palette::FILL
-                    } else {
-                        palette::LEVEL
-                    };
-                    let at = Vec3::new(p.x as f32, level + 0.8, p.y as f32);
-                    coloured.push((at, colour));
-                    if i % 4 == 0 && over.abs() > 0.75 && on != Some(StructureKind::Tunnel) {
-                        gizmos.line(at, at.with_y(ground), colour.with_alpha(0.6));
-                    }
-                }
-                gizmos.linestrip_gradient(coloured);
+                profile_line(&mut gizmos, world, segment, &piece.structures, 0.0);
             }
         }
     }

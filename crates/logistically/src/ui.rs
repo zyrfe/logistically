@@ -14,6 +14,7 @@ use bevy::{
     prelude::*,
 };
 use logistically_core::{SiteId, TownId, TrainId};
+use logistically_land::{GangId, OutfitId, ProjectId};
 use logistically_sim::{CutId, LoanId, ProposalId};
 
 /// Something the player can point at.
@@ -22,6 +23,8 @@ pub enum Pick {
     Train(TrainId),
     /// A works, a town's market, a terminal or the depot.
     Site(SiteId),
+    /// A construction project.
+    Project(ProjectId),
 }
 
 /// The company's panel has more to say than fits at once: these are its pages.
@@ -37,6 +40,8 @@ pub enum Page {
     Aid,
     /// Town lots it holds.
     Land,
+    /// Its construction projects and gangs.
+    Construction,
 }
 
 /// Something dear enough that the player is asked whether they mean it.
@@ -44,6 +49,9 @@ pub enum Page {
 pub enum Deed {
     BuyBusiness(SiteId),
     CompanyTown(SiteId),
+    DiscardProject(ProjectId),
+    DisbandGang(GangId),
+    BuyOutfit(GangId, OutfitId),
 }
 
 /// Something the player asked for, by a button, a click on the world or the command
@@ -86,6 +94,12 @@ pub enum Act {
     AcceptAid(TownId),
     /// Put the company's vacant lots in a town on sale.
     ListLots(TownId),
+    /// Something on a train's timetable page.
+    Timetable(crate::timetable::Ask),
+    /// Open, close or move the line diagram.
+    Diagram(crate::diagram::Ask),
+    /// Something about a construction project or a gang.
+    Project(crate::projects::Ask),
 }
 
 /// A row of buttons that changes with what it is for. Put it on a `Node` and give it

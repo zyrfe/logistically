@@ -1,0 +1,287 @@
+// The surface of the ground. What kind of ground a point is comes from the weights the
+// mesh carries (see `Weights` in `ground.rs`), its height and its slope at this very
+// pixel; what that kind looks like is made here from noise.
+//
+// The colours are in `palette.rs`. Every other number that sets the look is a constant
+// in the block below. Lengths are metres, `steep` is one less the upward part of the
+// ground's normal (0.10 is a slope of 26 degrees, 0.29 one of 45).
+
+import bevy_pbr::render::{
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::{globals, view},
+};
+import package::shaders::noise::{beds, layer, shown};
+
+// ---- Numbers to tune -------------------------------------------------------------
+
+// How many pixels wide a surface seen edge-on may smear before detail is given up: 0
+// keeps detail as if seen square on, 1 gives it up by the longer side of the pixel.
+const EDGE_ON: f32 = 0.5;
+
+// Grass: how far each scale of blotch shifts it between lush and straw.
+const GRASS_BROAD: f32 = 0.16;
+const GRASS_FIELD: f32 = 0.22;
+const GRASS_PATCH: f32 = 0.24;
+const GRASS_TUFT: f32 = 0.22;
+// How rough tufts make it, as a slope, and how much they lighten and darken it.
+const TUFT_RELIEF: f32 = 0.30;
+const TUFT_SHADE: f32 = 0.42;
+
+// Rock shows where it is steeper than this, give or take the raggedness.
+const ROCK_STEEP: f32 = 0.125;
+const ROCK_EDGE: f32 = 0.012;
+const ROCK_RAGGED: f32 = 0.055;
+// Turf thins to stony soil from here up to the rock.
+const THIN_STEEP: f32 = 0.055;
+// Beds of rock: how thick, and how far they wander from level.
+const BED_MASSIVE: f32 = 27.0;
+const BED_THICK: f32 = 8.5;
+const BED_MIDDLE: f32 = 2.6;
+const BED_THIN: f32 = 0.75;
+const BED_WANDER: f32 = 14.0;
+const BED_RELIEF: f32 = 0.8;
+const JOINT_DARK: f32 = 0.32;
+
+// Woods: the floor under trees gives way to the look of their tops between these
+// distances from the eye, since the trees themselves are only drawn near by.
+const CANOPY_FROM: f32 = 1800.0;
+const CANOPY_FULL: f32 = 4500.0;
+const CANOPY_RELIEF: f32 = 0.55;
+
+// The shore, by height above the sea and by distance from it.
+const SAND_TO: f32 = 2.1;
+const SHINGLE_AT: f32 = 0.75;
+const WET_REACH: f32 = 7.0;
+const SWASH: f32 = 2.2;
+const FOAM_WIDTH: f32 = 1.1;
+// The depth over which the sea hides about two thirds of its bed.
+const MURK: f32 = 1.3;
+
+// Snow: the metres of height over which it thickens either side of the snow line, how
+// far broad and fine noise move the line, and the slopes it slides off.
+const SNOW_SOFT: f32 = 14.0;
+const SNOW_BROAD: f32 = 90.0;
+const SNOW_FINE: f32 = 30.0;
+const SNOW_SLIDES: vec2<f32> = vec2(0.24, 0.36);
+
+// ----------------------------------------------------------------------------------
+
+// Must match `GroundUniform` in `ground.rs`.
+struct Ground {
+    lush: vec4<f32>,
+    grass: vec4<f32>,
+    olive: vec4<f32>,
+    straw: vec4<f32>,
+    soil: vec4<f32>,
+    litter: vec4<f32>,
+    canopy: vec4<f32>,
+    rock: vec4<f32>,
+    rock_dark: vec4<f32>,
+    rock_pale: vec4<f32>,
+    sand: vec4<f32>,
+    shingle: vec4<f32>,
+    seabed: vec4<f32>,
+    deep: vec4<f32>,
+    earth: vec4<f32>,
+    earth_dark: vec4<f32>,
+    earth_pale: vec4<f32>,
+    snow: vec4<f32>,
+    // Height above which snow lies.
+    snow_line: f32,
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ground: Ground;
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var pbr = pbr_input_from_standard_material(in, is_front);
+    let world = in.world_position.xyz;
+    let at = world.xz;
+    let height = world.y;
+    let away = distance(world, view.world_position.xyz);
+
+    // How much ground this pixel covers.
+    let across = length(dpdx(world));
+    let along = length(dpdy(world));
+    let small = min(across, along);
+    let pixel = max(mix(small, max(across, along), EDGE_ON), 0.001);
+    let pixel_up = max(max(abs(dpdx(height)), abs(dpdy(height))), 0.001);
+
+    let up = normalize(in.world_normal);
+    let steep = 1.0 - up.y;
+    let slope = length(up.xz) / max(up.y, 0.05);
+
+@if(VERTEX_COLORS)
+    let weights = in.color;
+@else
+    let weights = vec4(0.0, 0.5, 0.0, 0.0);
+
+    // Noise from the scale of a valley down to that of a tuft, used by every ground.
+    let n900 = layer(at, 900.0, 0.4, pixel);
+    let n310 = layer(at, 310.0, 1.3, pixel);
+    let n120 = layer(at + n310.yz * 25.0, 120.0, 2.2, pixel);
+    let n46 = layer(at + n120.yz * 9.0, 46.0, 0.9, pixel);
+    let n17 = layer(at + n46.yz * 4.0, 17.0, 1.9, pixel);
+    let n7 = layer(at, 7.0, 2.9, pixel);
+    let n2 = layer(at, 2.3, 0.6, pixel);
+    let n08 = layer(at, 0.8, 1.6, pixel);
+    let n03 = layer(at, 0.32, 2.5, pixel);
+    let n01 = layer(at, 0.13, 0.1, pixel);
+    let ragged = n46.x * 0.3 + n17.x * 0.35 + n7.x * 0.25 + n2.x * 0.2 + n08.x * 0.1;
+    let grain = n2.x * 0.3 + n08.x * 0.35 + n03.x * 0.4 + n01.x * 0.4;
+
+    // Grass, from lush through olive to straw.
+    let dry = weights.g + (n900.x * 0.6 + n310.x * 0.5) * GRASS_BROAD
+        + (n120.x * 0.6 + n46.x * 0.55) * GRASS_FIELD
+        + (n17.x * 0.55 + n7.x * 0.5) * GRASS_PATCH
+        + (n2.x * 0.5 + n08.x * 0.5) * GRASS_TUFT;
+    var colour = mix(ground.lush.rgb, ground.grass.rgb, smoothstep(0.22, 0.44, dry));
+    colour = mix(colour, ground.olive.rgb, smoothstep(0.46, 0.60, dry));
+    colour = mix(colour, ground.straw.rgb, 0.85 * smoothstep(0.62, 0.95, dry));
+    // Dead stalks among the green, and bare places among the dead.
+    colour = mix(colour, ground.straw.rgb, 0.32 * smoothstep(0.25, 0.75, n03.x * 0.7 + n08.x * 0.6 + dry - 0.45));
+    colour = mix(colour, ground.soil.rgb, 0.55 * smoothstep(0.30, 0.60, ragged - 0.28 + (dry - 0.5) * 0.5));
+    colour *= max(1.0 + grain * TUFT_SHADE, 0.6);
+    var relief = (n2.yz * 0.45 + n08.yz * 0.4 + n03.yz * 0.4 + n01.yz * 0.4) * TUFT_RELIEF + n7.yz * 0.05;
+    var roughness = 0.95;
+
+    // Woods. The broad weight is cut to a ragged edge.
+    let wooded = smoothstep(0.30, 0.62, weights.r + ragged * 0.35 + n120.x * 0.22 + n310.x * 0.15);
+    if wooded > 0.0 {
+        let tops = smoothstep(CANOPY_FROM, CANOPY_FULL, away);
+        let mossy = smoothstep(-0.35, 0.25, n17.x * 0.3 + n7.x * 0.45 + n2.x * 0.4 + n120.x * 0.2 + 0.12);
+        var floor_colour = mix(ground.litter.rgb, ground.lush.rgb * 0.8, mossy);
+        floor_colour *= 1.0 + grain * 0.5;
+        let clumps = n46.x * 0.45 + n17.x * 0.5 + n120.x * 0.3;
+        let canopy_colour = ground.canopy.rgb * (1.0 + clumps * 0.45);
+        colour = mix(colour, mix(floor_colour, canopy_colour, tops), wooded);
+        relief = mix(relief, mix(relief * 0.6, (n46.yz + n17.yz) * 0.25 * CANOPY_RELIEF, tops), wooded);
+    }
+
+    // Stony soil where the turf thins, then rock.
+    let thin = smoothstep(THIN_STEEP, ROCK_STEEP, steep + ragged * 0.05);
+    let stones = ground.soil.rgb * (0.95 + grain * 0.7 + n7.x * 0.15);
+    colour = mix(colour, stones, 0.6 * thin * smoothstep(-0.25, 0.35, ragged + n2.x * 0.3 + thin * 0.3));
+
+    // Earth the railway has dug (b) or tipped (a). The marks are on a 2 m grid, so the
+    // edge is worn ragged rather than drawn as steps.
+    let worked = weights.b + weights.a;
+    let bare = smoothstep(0.42, 0.62, worked + (n17.x * 0.35 + n7.x * 0.5 + n2.x * 0.5 + n08.x * 0.35) * 0.5 * smoothstep(0.0, 0.2, worked));
+    let dug = weights.b / max(worked, 0.001);
+
+    // Rock is only bared by nature or by digging: a bank is steep but never rock.
+    let ledges = beds(height + n46.x * 2.0, BED_MIDDLE, 7, pixel_up);
+    let bared = steep + (ragged + ledges.x * 0.25) * ROCK_RAGGED + bare * dug * 0.015;
+    let rocky = smoothstep(ROCK_STEEP - ROCK_EDGE, ROCK_STEEP + ROCK_EDGE, bared) * (1.0 - bare * (1.0 - dug));
+    var stone_relief = vec2(0.0);
+    var stone_tilt = 0.0;
+    var stone = vec3(0.0);
+    if rocky > 0.0 {
+        let level = height + (n310.x * 0.8 + n120.x * 0.5 + n46.x * 0.18) * BED_WANDER + n7.x * 0.25;
+        let massive = beds(level, BED_MASSIVE, 4, pixel_up);
+        let thick = beds(level + massive.x, BED_THICK, 1, pixel_up);
+        let middle = beds(level + thick.x * 1.2, BED_MIDDLE, 2, pixel_up);
+        let fine = beds(level + middle.x * 0.3, BED_THIN, 3, pixel_up);
+        // Some stretches are plainly bedded and some nearly solid, and stains run
+        // across the beds.
+        let banded = clamp(0.65 + n120.x * 0.7 + n17.x * 0.4, 0.15, 1.0);
+        let tone = (massive.x * 0.38 + thick.x * 0.42 + middle.x * 0.42 + fine.x * 0.34) * banded
+            + n46.x * 0.25 + n17.x * 0.22 + n7.x * 0.16;
+        stone = mix(ground.rock.rgb, ground.rock_dark.rgb, smoothstep(0.0, 1.0, tone));
+        stone = mix(stone, ground.rock_pale.rgb, smoothstep(0.0, 1.0, -tone));
+        // Joints: upright cracks, so they depend on where, not how high.
+        let wide = 1.0 - smoothstep(0.0, 0.10, abs(n17.x + n2.x * 0.12));
+        let narrow = 1.0 - smoothstep(0.0, 0.14, abs(layer(at, 4.2, 0.2, pixel).x + n08.x * 0.1));
+        let joints = max(wide * shown(17.0 * 0.1, pixel), 0.7 * narrow * shown(4.2 * 0.14, pixel));
+        stone *= (1.0 - joints * JOINT_DARK) * (1.0 + n7.x * 0.14 + grain * 0.28);
+        // Each bed stands a little proud of or back from the next.
+        stone_tilt = clamp(-(massive.y * 0.06 + thick.y * 0.10 + middle.y * 0.16 + fine.y * 0.14) * BED_RELIEF, -0.55, 0.55);
+        stone_relief = n17.yz * 0.10 + n7.yz * 0.13 + n2.yz * 0.14 + n08.yz * 0.10;
+    }
+
+    if bare > 0.0 {
+        // Barrow runs and rills down the batters, trodden grey on the level.
+        var soil = mix(ground.earth.rgb, ground.earth_dark.rgb, smoothstep(-0.1, 0.6, n7.x * 0.5 + n2.x * 0.5 + dug * 0.15));
+        soil = mix(soil, ground.earth_pale.rgb, smoothstep(0.0, 0.7, n17.x * 0.6 - n2.x * 0.5 + n08.x * 0.3 + (1.0 - dug) * 0.1));
+        let fall = up.xz / max(length(up.xz), 0.001);
+        let rill = layer(vec2(dot(at, vec2(-fall.y, fall.x)), height * 0.25) + n7.xx * 0.3, 0.9, 0.0, pixel).x;
+        soil *= 1.0 + grain * 0.45 + rill * 0.16 * smoothstep(0.04, 0.12, steep);
+        let level = 1.0 - smoothstep(0.004, 0.03, steep);
+        soil = mix(soil, ground.shingle.rgb * (0.85 + grain * 0.5), level * 0.45);
+        // Weeds take hold in a few places.
+        soil = mix(soil, ground.olive.rgb * (0.9 + grain * 0.4), 0.7 * smoothstep(0.34, 0.55, n7.x * 0.45 + n2.x * 0.4 + n08.x * 0.25));
+        colour = mix(colour, soil, bare);
+        relief = mix(relief, (n2.yz * 0.5 + n08.yz * 0.5 + n03.yz * 0.3) * 0.28, bare);
+    }
+
+    // The shore. `beach` is how far inland the point is, by its height and slope.
+    let beach = height / max(slope, 0.012);
+    let sandy = 1.0 - smoothstep(SAND_TO - 0.5, SAND_TO + 0.5, height + n46.x * 0.5 + n17.x * 0.35 + n7.x * 0.25 + n2.x * 0.15);
+    if sandy > 0.0 {
+        var shore = ground.sand.rgb * (1.0 + n17.x * 0.06 + n2.x * 0.05 + n08.x * 0.05 + n03.x * 0.09);
+        let pebbles = 1.0 - smoothstep(0.10, 0.45, abs(height - SHINGLE_AT + n46.x * 0.25 + n17.x * 0.2) - n2.x * 0.12);
+        shore = mix(shore, ground.shingle.rgb * (1.0 + n03.x * 0.7 + n08.x * 0.35), pebbles * 0.75);
+        // Marram and dune grass come in before the turf does.
+        shore = mix(shore, ground.straw.rgb * (0.9 + grain * 0.5), 0.8 * smoothstep(0.15, 0.4, n7.x * 0.4 + n2.x * 0.4 + (height - SAND_TO + 0.6) * 0.5));
+        colour = mix(colour, shore, sandy);
+        relief = mix(relief, n08.yz * 0.03 + n03.yz * (0.03 + pebbles * 0.16) + n2.yz * 0.03, sandy);
+    }
+
+    if rocky > 0.0 {
+        // Rubble and turf lodge where the rock is less steep.
+        let lodged = smoothstep(0.10, 0.34, ragged + ledges.x * 0.22 + (0.17 - steep) * 1.6) * (1.0 - bare);
+        stone = mix(stone, mix(stones, ground.olive.rgb * (0.85 + grain * 0.4), smoothstep(-0.1, 0.3, n7.x + n2.x * 0.5)), lodged * 0.8);
+        colour = mix(colour, stone, rocky);
+    }
+    relief = mix(relief, stone_relief, rocky);
+    var tilt = stone_tilt * rocky;
+
+    // Snow. To drive it from the climate, set `SnowLine` (`ground.rs`), which arrives as
+    // `ground.snow_line`; a depth for each vertex could replace `lies` here instead.
+    let lies = smoothstep(
+        -SNOW_SOFT,
+        SNOW_SOFT,
+        height - ground.snow_line + (weights.g - 0.5) * SNOW_BROAD + ragged * SNOW_FINE,
+    );
+    let snowy = lies * (1.0 - smoothstep(SNOW_SLIDES.x, SNOW_SLIDES.y, steep + ragged * 0.06 + ledges.x * 0.03));
+    if snowy > 0.0 {
+        colour = mix(colour, ground.snow.rgb * (1.0 + n7.x * 0.02), snowy);
+        relief = mix(relief, n7.yz * 0.05 + n2.yz * 0.04, snowy);
+        tilt *= 1.0 - snowy;
+        roughness = mix(roughness, 0.7, snowy);
+    }
+
+    // The water's edge: foam where the last wave ran to, wet sand behind it.
+    let swash = SWASH * (0.5 + 0.5 * sin(globals.time * 0.7 + n46.x * 5.0 + n17.x * 2.0)) + n7.x * 0.8 + n2.x * 0.3;
+    if height < 4.0 {
+        let wet = 1.0 - smoothstep(WET_REACH * 0.55, WET_REACH, beach + n7.x * 1.5 - swash * 0.3);
+        colour *= 1.0 - 0.42 * wet;
+        roughness = mix(roughness, 0.45, wet);
+        relief *= 1.0 - 0.7 * wet;
+        let line = 1.0 - smoothstep(0.0, FOAM_WIDTH, abs(beach - swash) - n08.x * 0.35);
+        let lace = smoothstep(-0.35, 0.35, n08.x * 0.6 + n03.x * 0.5 + 0.1);
+        colour = mix(colour, ground.snow.rgb, line * lace * 0.85 * shown(FOAM_WIDTH * 2.0, small));
+    }
+    // Under the sea the bed takes on the water's own colour with depth. The sea's plane
+    // above it only adds the shine, so shallows are light without knowing the depth.
+    if height < 0.0 {
+        let bed = mix(colour, ground.seabed.rgb * (1.0 + n17.x * 0.2 + n46.x * 0.2), smoothstep(0.3, 3.0, -height));
+        colour = mix(ground.deep.rgb, bed * vec3(0.55, 0.92, 0.86), exp(height / MURK));
+    }
+
+    // Bend the normal: across the ground by the relief, and up or down by the ledges.
+    let ledge = vec3(0.0, 1.0, 0.0) - up * up.y;
+    var bent = normalize(up - vec3(relief.x, 0.0, relief.y) + ledge * tilt);
+    // Nothing that can be seen faces away: a normal bent past edge-on would come out black.
+    let least = min(0.15, dot(up, pbr.V));
+    bent = normalize(bent + pbr.V * max(least - dot(bent, pbr.V), 0.0));
+    pbr.N = bent;
+    pbr.material.base_color = vec4(max(colour, vec3(0.0)), 1.0);
+    pbr.material.perceptual_roughness = roughness;
+
+    var out: FragmentOutput;
+    out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
+    return out;
+}

@@ -18,38 +18,64 @@
 //! - `stations`: terminals on the line, their stores and equipment, and the markets
 //!   they serve.
 //! - `trains`: train services, working wagons at terminals, buying rolling stock.
+//! - [`timetable`]: departures booked by the clock and the week, and proposing them from
+//!   how often a service is wanted.
+//! - `turns`: every turn a train makes, booked and actual, and how well it keeps time.
+//! - `sections`: the line cut into the stretches one train at a time may have.
+//! - `bookings`: those stretches booked by time for every timetabled turn, and the
+//!   conflicts between trains that want the same one at once.
+//! - `right_of_way`: when a train may set out, going by what others have booked.
+//! - `graph`: where every train was and when, as the data a train graph is drawn from.
 //! - `ventures`: businesses and their works: founding, building, staffing, producing.
 //! - `people`: towns, jobs, migration, passengers and mail.
 //! - `money`: the player's one account, and deals with businesses and public bodies.
+//! - `rating`: what an engine can take over each leg of its service, and how long that
+//!   leg should take it.
+//! - `weather`: the climate, and what snow, wet and frost do to the line.
 //! - `finance`: running costs by kind, credit and loans, solvency and receivership,
 //!   statements and the accounts of trains, sites and the line.
 //! - `aid`: offers of aid from towns that want the line.
 //! - `land`: the company's town lots: holding, listing, selling and buying them.
 //! - [`views`]: plain data for the map and its panels.
 mod aid;
+mod bookings;
 mod finance;
+mod graph;
 mod land;
 pub mod line;
 mod map;
 mod money;
 mod people;
 mod plan;
+mod rating;
+mod right_of_way;
 pub mod rules;
+mod sections;
 mod stations;
+pub mod timetable;
 mod trains;
+mod turns;
 mod ventures;
 pub mod views;
+mod weather;
 
 pub use aid::{AidState, AidView};
 pub use finance::{
     AccountLine, AccountView, BondView, CreditView, LoanView, Standing, StatementLine, StatementView, category_label,
 };
+pub use bookings::{BookingView, ConflictView, CrossingView, SectionView, TrainBookingsView};
+pub use sections::SectionKind;
+pub use graph::{GraphBooking, GraphCall, GraphConflict, GraphPath, GraphPoint, GraphStation, PathKind, TrainGraphView};
 pub use land::{LandView, LotView, TownLandView};
 pub use line::Line;
+pub use rating::{LegRating, RatingView};
 pub use rules::Rules;
+pub use weather::{LineWeatherView, PlaceOutlook, PlaceWeather};
 pub use money::Answer;
 pub use stations::TerminalId;
+pub use timetable::{Departure, Frequency, Hours, Timetable, TimetableProposal};
 pub use trains::{Bought, Stop};
+pub use turns::{CallView, PunctualityView, ServiceView, TurnState, TurnTime, TurnView};
 pub use logistically_rail::CutId;
 pub use logistically_core::{CommodityId, GameTime, Money, SiteId, TownId, TrainId, VehicleId};
 pub use logistically_economy::{Category, DealId, LoanId, ProposalId};
@@ -59,6 +85,7 @@ pub use views::*;
 use glam::DVec2;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use logistically_climate::Climate;
 use logistically_core::{Calendar, Catalog, Handling, PartyId, Rng, Span, Stocks, Unit};
 use logistically_economy::{Economy, Negotiation};
 use logistically_handling::{HandlingWorld, Tech};
@@ -138,20 +165,34 @@ pub struct Simulation {
     pub(crate) stations: Vec<stations::Station>,
     pub(crate) ventures: Vec<ventures::Venture>,
     pub(crate) services: BTreeMap<TrainId, trains::Service>,
+    /// The line cut into stretches one train at a time may have.
+    pub(crate) sections: sections::Sections,
+    /// Counts the timetables set, so that the first set has the first claim.
+    pub(crate) next_booking: u64,
+    /// What was booked over the days the train graph goes back, oldest first.
+    pub(crate) editions: std::collections::VecDeque<bookings::Edition>,
     pub(crate) waybills: HashMap<VehicleId, Vec<trains::Waybill>>,
     pub(crate) deliveries: Vec<logistically_economy::Delivery>,
     pub(crate) couplings: HashMap<TrainId, CutId>,
+    /// Where each train has been lately.
+    pub(crate) tracks: BTreeMap<TrainId, graph::Track>,
     /// What has left each terminal by train at least once.
     pub(crate) first_loads: HashSet<(TerminalId, CommodityId)>,
     pub(crate) people: people::People,
     pub(crate) tally: Tally,
     pub(crate) rng: Rng,
     pub(crate) next_party: u32,
+    /// How many of the towns' plots have had their ground kept clear of trees.
+    plots_reserved: u32,
+    /// Whether the player has been told that the gangs stand idle, this time.
+    told_gangs_idle: bool,
     pub(crate) passengers: CommodityId,
     pub(crate) mail: CommodityId,
     /// Where the company began: the home town, its market and the railway's depot.
     pub(crate) home_town: TownId,
     pub(crate) depot: SiteId,
+    pub(crate) climate: Climate,
+    pub(crate) weather: weather::LineWeather,
     pub(crate) finance: finance::Finance,
     pub(crate) aid: Vec<aid::AidOffer>,
     /// Money from each sale of the company's town lots (positive) and paid for lots it
@@ -171,14 +212,26 @@ pub struct Simulation {
 
 impl Simulation {
     /// A new game: the land from `seed`, its towns, deposits and prospects laid out
-    /// from the same seed, and the company with its starting track and train.
+    /// from the same seed, and the company with its starting track and train. It begins
+    /// in the spring of `start_year` (`Rules::opening_day`).
     pub fn new(seed: u32, start_year: i32) -> Self {
-        Self::with_seed(logistically_land::World::new(seed, start_year), u64::from(seed))
+        Self::with_seed(Self::opening_land(seed, start_year), u64::from(seed))
+    }
+
+    /// The land a new game begins on, at the time of year it begins, for a caller that
+    /// means to do something to it before handing it to [`Simulation::on`].
+    pub fn opening_land(seed: u32, start_year: i32) -> logistically_land::World {
+        let (month, day) = Rules::default().opening_day;
+        let mut land = logistically_land::World::new(seed, start_year);
+        land.calendar = Calendar::starting(start_year, month, day);
+        land.company.crews = Rules::default().starting_gangs;
+        land
     }
 
     /// A simulation of a land that already exists, taken up at its current time. Given
     /// the seed the land was made from, the towns and works are where [`Simulation::new`]
-    /// would put them.
+    /// would put them. The land's calendar is the game's: [`Simulation::opening_land`]
+    /// sets it to begin in spring, where a bare `World::new` begins on 1 January.
     pub fn on(land: logistically_land::World, seed: u32) -> Self {
         Self::with_seed(land, u64::from(seed))
     }
@@ -198,8 +251,12 @@ impl Simulation {
         );
         let mail = catalog.add("mail", "Mail", Unit::Tonne, Handling::BreakBulk, 1.0, rules.mail_cubic_metres_per_tonne);
         let now = land.now;
-        let year = land.calendar.date(now).year;
+        let calendar = land.calendar;
+        let year = calendar.date(now).year;
+        let latitude = rules.home_latitude;
         let kinds = rules.stock.iter().map(|k| k.vehicle_kind()).collect();
+        // Building is done by gangs of men, on shifts, by daylight, in the weather.
+        land.work_by_gangs();
         let line = Line::new(&land, catalog.clone(), kinds, rules.first_train, rules.exchange_signal);
         let mut economy = Economy::new(land.calendar, now, Negotiation::Negotiable);
         // The company's paid-in capital is this crate's rule, not the land's: what the
@@ -227,29 +284,38 @@ impl Simulation {
             stations: Vec::new(),
             ventures: Vec::new(),
             services: BTreeMap::new(),
+            sections: sections::Sections::default(),
+            next_booking: 0,
+            editions: Default::default(),
             waybills: HashMap::new(),
             deliveries: Vec::new(),
             couplings: HashMap::new(),
+            tracks: BTreeMap::new(),
             first_loads: HashSet::new(),
             people: people::People::default(),
             tally: Tally::default(),
             rng,
             next_party: PLAYER.0 + 1,
+            plots_reserved: 0,
+            told_gangs_idle: false,
             passengers,
             mail,
             home_town: TownId(0),
             depot: SiteId(0),
+            climate: Climate::new(seed, calendar, latitude),
+            weather: weather::LineWeather::default(),
             finance: finance::Finance { metered_to: now.0 as f64, ..finance::Finance::default() },
             aid: Vec::new(),
             land_sales: Vec::new(),
             log: Vec::new(),
             seconds: now.0 as f64,
             next_hour: GameTime(now.0 - now.0.rem_euclid(3600)) + Span::HOUR,
-            next_month: Calendar::new(year).next_month_start(now),
+            next_month: calendar.next_month_start(now),
         };
-        sim.next_month = sim.calendar().next_month_start(now);
+        sim.redraw_and_tell(&[]);
         sim.open_post_office();
         sim.lay_out_map();
+        sim.keep_plots_clear();
         sim.post_aid_offers();
         sim.economy.refresh_offers(&ventures::NoOtherTransport);
         sim
@@ -279,7 +345,9 @@ impl Simulation {
     pub fn advance(&mut self, seconds: f64) {
         while self.seconds < seconds {
             let boundary = ((self.seconds / STEP).floor() + 1.0) * STEP;
-            let to = boundary.min(seconds);
+            // A train booked for seven leaves at seven, not at the next step after it.
+            let booked = self.next_booked_moment().unwrap_or(f64::INFINITY);
+            let to = boundary.min(seconds).min(booked);
             self.seconds = to;
             self.step(to);
         }
@@ -299,10 +367,15 @@ impl Simulation {
         self.take_land_events(now);
         self.run_land(now);
         self.line.advance(to);
+        self.trains_clear_snow();
         self.meter_trains(to);
         let entries = self.economy.ledger().entries().len();
         let stops: Vec<(TrainId, usize)> = self.services.iter().map(|(t, s)| (*t, s.next)).collect();
+        self.drop_missed_turns(now);
         self.work_trains(now);
+        if to.rem_euclid(STEP) == 0.0 {
+            self.record_positions(now);
+        }
         self.credit_trains(entries, &stops);
         while self.next_hour <= now {
             let hour = self.next_hour;
@@ -313,6 +386,7 @@ impl Simulation {
 
     /// Everything that is worked out by the hour rather than by the step.
     fn hourly(&mut self, now: GameTime) {
+        self.run_weather(now);
         self.run_ventures(now);
         self.run_platforms();
         self.charge_hourly_costs();
@@ -341,10 +415,18 @@ impl Simulation {
         if self.land.now + Span::HOUR > now {
             return;
         }
-        self.land.advance(now);
-        self.square_land_funds();
+        let idle = !self.land.jobs.iter().any(|j| j.is_ordered());
+        self.land.advance_under(now, &self.climate);
+        if idle {
+            self.feed_idle_gangs();
+        } else {
+            self.square_land_funds();
+        }
         self.take_land_events(now);
-        self.line.sync(&self.land);
+        if self.line.sync(&self.land) {
+            self.work_out_all_legs();
+            self.redraw_and_tell(&[]);
+        }
         for note in std::mem::take(&mut self.line.notes) {
             self.note(note);
         }
@@ -356,7 +438,10 @@ impl Simulation {
     pub fn take_up_track(&mut self) {
         let now = self.now();
         self.take_land_events(now);
-        self.line.sync(&self.land);
+        if self.line.sync(&self.land) {
+            self.work_out_all_legs();
+            self.redraw_and_tell(&[]);
+        }
         for note in std::mem::take(&mut self.line.notes) {
             self.note(note);
         }
@@ -366,6 +451,7 @@ impl Simulation {
     /// and the stations on it, opened track logged and reported.
     fn take_land_events(&mut self, now: GameTime) {
         let events = std::mem::take(&mut self.land.events);
+        let mut split = false;
         for event in &events {
             match *event {
                 logistically_land::Event::Opened(edge) => {
@@ -377,18 +463,68 @@ impl Simulation {
                 }
                 logistically_land::Event::Split { edge, at, second, node, .. } => {
                     self.line.split(edge, at, second, node);
+                    if let (Some(first), Some(second)) = (self.line.rail_edge(edge), self.line.rail_edge(second)) {
+                        self.weather.follow_split(first, second);
+                        split = true;
+                    }
                     for station in &mut self.stations {
                         station.follow_split(edge, at, second);
                     }
                 }
                 // Materials at the railhead are not carried yet: the land's supply rule
                 // is off, so these do not happen.
-                logistically_land::Event::Started(_)
-                | logistically_land::Event::Stalled { .. }
+                logistically_land::Event::Started(_) => self.told_gangs_idle = false,
+                logistically_land::Event::Stalled { .. }
                 | logistically_land::Event::Resumed(_) => {}
             }
         }
         self.land_events.extend(events);
+        for news in self.land.take_project_news() {
+            let (project, what) = match news {
+                logistically_land::ProjectNews::Started(id) => (id, "Work ordered on"),
+                logistically_land::ProjectNews::Finished(id) => (id, "Finished"),
+            };
+            if let Some(name) = self.land.project(project).map(|p| p.name().to_string()) {
+                self.note(format!("{what} {name}."));
+            }
+        }
+        // Running times are kept by stretch of track, and those have changed.
+        if split {
+            self.work_out_all_legs();
+            self.redraw_and_tell(&[]);
+        }
+    }
+
+    /// How the track on order is expected to go: when each piece starts and opens, which
+    /// gang works where, what holds it up and what it will cost, if the sky does what it
+    /// usually does at that time of year. It looks no further than `until`. It takes some
+    /// milliseconds: ask when a panel opens or once an hour, not every frame.
+    pub fn construction_forecast(&self, until: GameTime) -> logistically_land::Forecast {
+        self.land.forecast(until, &self.climate.usual())
+    }
+
+    /// The same as if these planned projects were started now.
+    pub fn construction_forecast_with(
+        &self,
+        planned: &[logistically_land::ProjectId],
+        until: GameTime,
+    ) -> logistically_land::Forecast {
+        self.land.forecast_with(planned, until, &self.climate.usual())
+    }
+
+    /// What a project would take, in time, money and materials, if it were started now under
+    /// the usual weather for the time of year. None if there is no such project. It takes
+    /// some milliseconds: ask when the plan changes, not every frame.
+    pub fn estimate_project(&self, project: logistically_land::ProjectId) -> Option<logistically_land::Estimate> {
+        self.land.estimate(project, &self.climate.usual())
+    }
+
+    /// Orders a planned project. The estimate the land keeps, to compare with what it comes
+    /// to, is made under the usual weather too, for that is all anybody could know of the
+    /// days to come. False if there is no such project, it has nothing in it, it has
+    /// started already, or no gang is assigned to it.
+    pub fn start_project(&mut self, project: logistically_land::ProjectId) -> bool {
+        self.land.start_project(project, &self.climate.usual())
     }
 
     /// Hands out a new party id: a business, its promoters, a town's people.
