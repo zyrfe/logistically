@@ -14,7 +14,7 @@ type Channel = (ByMonth, ByMonth, ByMonth);
 /// Rivers as lines on the map, each with its channel at every point, and round lakes.
 #[derive(Default)]
 struct Country {
-    rivers: Vec<(Vec<DVec2>, Box<dyn Fn(DVec2) -> Channel>)>,
+    rivers: Vec<(Vec<DVec2>, Box<dyn Fn(DVec2) -> Channel + Sync>)>,
     lakes: Vec<(DVec2, f64)>,
 }
 
@@ -92,11 +92,11 @@ fn floods_in_spring() -> Channel {
 }
 
 /// A river straight down the middle of the map from its north edge to its south.
-fn down_the_middle(channel: impl Fn(DVec2) -> Channel + 'static) -> Country {
+fn down_the_middle(channel: impl Fn(DVec2) -> Channel + Sync + 'static) -> Country {
     river(vec![DVec2::new(100.0, -HALF * 1.1), DVec2::new(100.0, HALF * 1.1)], channel)
 }
 
-fn river(line: Vec<DVec2>, channel: impl Fn(DVec2) -> Channel + 'static) -> Country {
+fn river(line: Vec<DVec2>, channel: impl Fn(DVec2) -> Channel + Sync + 'static) -> Country {
     Country { rivers: vec![(line, Box::new(channel))], lakes: Vec::new() }
 }
 
@@ -108,7 +108,7 @@ fn town(id: u32, x: f64, z: f64, people: f64) -> Place {
     Place { id: TownId(id), at: DVec2::new(x, z), people }
 }
 
-fn lay(places: &[Place], ground: &dyn logistically_core::Ground, waters: &dyn Waters) -> Roads {
+fn lay(places: &[Place], ground: &(dyn logistically_core::Ground + Sync), waters: &(dyn Waters + Sync)) -> Roads {
     Roads::lay(places, ground, waters, &Unsurveyed, HALF, &RoadRules::default())
 }
 
@@ -260,7 +260,7 @@ impl Waters for Known {
 fn a_ford_is_made_at_the_shallows() {
     let river = || down_the_middle(|_| channel(60.0, 1.2, 0.9));
     let places = [town(1, -10_000.0, 0.0, 2000.0), town(2, 10_000.0, 0.0, 2000.0)];
-    let kind = |waters: &dyn Waters| lay(&places, &plain, waters).crossings()[0].kind;
+    let kind = |waters: &(dyn Waters + Sync)| lay(&places, &plain, waters).crossings()[0].kind;
     assert_eq!(kind(&river()), CrossingKind::Ferry);
     assert_eq!(kind(&Known(river(), 0.4, [false; 12])), CrossingKind::Ford);
 }
@@ -714,7 +714,7 @@ fn a_dozen() -> Vec<Place> {
     (0..12).map(|i| town(i, rng.range(-40e3, 40e3), rng.range(-40e3, 40e3), 80.0 / rng.unit().max(0.05))).collect()
 }
 
-fn lay_held(places: &[Place], waters: &dyn Waters, held: &Held) -> Roads {
+fn lay_held(places: &[Place], waters: &(dyn Waters + Sync), held: &Held) -> Roads {
     Roads::lay(places, &plain, waters, held, HALF, &RoadRules::default())
 }
 

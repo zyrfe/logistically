@@ -58,7 +58,7 @@ fn laid() -> &'static Laid {
     static LAID: OnceLock<Laid> = OnceLock::new();
     LAID.get_or_init(|| {
         let mut sim = rich();
-        sim.survey_country(Grain::Preview, &mut |_| {}).unwrap();
+        sim.lay_country_over(Grain::Preview, &mut |_| {}).unwrap();
         let rate = |line: &[DVec2], kind: HazardKind| -> f64 {
             sim.hazards_along(line).unwrap().hazards.iter().filter(|h| h.kind == kind).map(|h| h.a_year).sum()
         };

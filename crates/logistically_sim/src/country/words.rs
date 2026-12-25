@@ -1,4 +1,5 @@
 //! What governments do, how land was come by and what owners are like, in words.
+use crate::rules::CountryRules;
 use logistically_region::holdings::{Holding, LotKind, When};
 use logistically_region::owners::{Disposition, How, Owner, Right};
 use logistically_region::provinces::{Compulsion, Inheritance, Policies, Province, RailwayAid, RailwayTax, Standing};
@@ -53,14 +54,14 @@ pub(super) fn compulsion(compulsion: Option<&Compulsion>) -> String {
     }
 }
 
-pub(super) fn policies(p: &Policies) -> Vec<String> {
+pub(super) fn policies(p: &Policies, rules: &CountryRules) -> Vec<String> {
     let mut out = vec![format!("Public land is {} a hectare.", p.land_price.with_cents())];
     if let Some(hectares) = p.homestead {
         out.push(format!("A settler may have {hectares:.0} hectares for nothing by living on them."));
     }
     out.extend([aid(&p.aid), tax(&p.tax)]);
     if let Some(cents) = p.fare_ceiling {
-        out.push(format!("Fares may be no more than {cents:.2} cents a kilometre."));
+        out.push(format!("Fares may be no more than {:.0}% of the usual.", 100.0 * rules.fare_share(cents)));
     }
     if !p.sunday_trains {
         out.push("No trains may run on a Sunday.".into());

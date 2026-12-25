@@ -133,8 +133,9 @@ pub struct Survey {
     moved: Vec<bool>,
     /// Every figure of the grid has been worked out.
     known: bool,
-    /// Hours for each step with what those who hold the land make of it, while many
-    /// searches are being made. Empty at all other times.
+    /// What each step costs a road over new ground, with what those who hold the land make
+    /// of it and what is worn off it, while many searches are being made. Empty at all
+    /// other times.
     price: Vec<f64>,
     pub bridges: Vec<Bridge>,
 }
@@ -436,7 +437,7 @@ impl Land<'_> {
     pub fn is_wet(&mut self, cell: u32) -> bool {
         if self.survey.wet[cell as usize] == 0 {
             let at = self.survey.at(cell);
-            let wet = self.height(cell) < SEA_LEVEL || self.waters.is_water(at);
+            let wet = self.waters.is_water(at) || self.height(cell) < SEA_LEVEL;
             self.survey.wet[cell as usize] = if wet { WET } else { DRY };
         }
         self.survey.wet[cell as usize] == WET
@@ -622,25 +623,24 @@ impl Land<'_> {
     }
 
     /// Hours a straight line counts for as a road, its waters included; infinite if it
-    /// cannot be one. Water close to `bridged` is taken as bridged.
-    pub fn straight(&mut self, p: DVec2, q: DVec2, bridged: Option<DVec2>) -> f64 {
+    /// cannot be one, or if it is more than `most`. Water close to `bridged` is taken as
+    /// bridged.
+    pub fn straight(&mut self, p: DVec2, q: DVec2, bridged: Option<DVec2>, most: f64) -> f64 {
         if p.distance_squared(q) < 1.0 {
             return 0.0;
         }
         let habit = self.habits(p, q);
-        self.along_line(p, q, bridged, habit)
+        self.along_line(p, q, bridged, habit, most)
     }
 
     /// The same for a line of a survey, or one that is as good, whatever is held beside it.
-    pub fn along_line(&mut self, p: DVec2, q: DVec2, bridged: Option<DVec2>, habit: f64) -> f64 {
-        if self.tenure.bars(p, q) {
-            return f64::INFINITY;
-        }
+    pub fn along_line(&mut self, p: DVec2, q: DVec2, bridged: Option<DVec2>, habit: f64, most: f64) -> f64 {
         let mut cost = 0.0;
         self.along(p, q, |_, _, going| cost += going.map_or(f64::INFINITY, |g| g.cost));
         cost *= habit;
-        if cost.is_infinite() {
-            return cost;
+        // Waters only add to it, and are the slowest to ask about.
+        if cost.is_infinite() || cost > most || self.tenure.bars(p, q) {
+            return f64::INFINITY;
         }
         let waters = self.waters.crossings(p, q);
         if waters.is_empty() && self.drowned(p, q) {
@@ -770,9 +770,6 @@ impl Sight<'_> {
 
     /// See [`Land::cost`].
     fn cost(&self, step: Step) -> f64 {
-        if !self.before_claims && let Some(cost) = self.survey.price.get(step as usize) {
-            return *cost;
-        }
         self.survey.weigh(self.survey.cost[step as usize], &self.survey.held, step, self.before_claims, self.rules)
     }
 
@@ -781,13 +778,21 @@ impl Sight<'_> {
         if let Some(road) = self.survey.road(step) {
             return road.cost as f64 * reuse;
         }
+        if !self.before_claims && let Some(price) = self.survey.price.get(step as usize) {
+            return *price * self.fresh;
+        }
+        self.worn(step)
+    }
+
+    /// What a step costs over new ground, as it is worn.
+    fn worn(&self, step: Step) -> f64 {
         let cost = self.cost(step) * self.fresh;
         if self.survey.worn.is_empty() || !cost.is_finite() {
             return cost;
         }
         let (a, b) = self.survey.ends(step);
         let worn = (self.survey.worn[a as usize] + self.survey.worn[b as usize]) as f64 / 2.0;
-        cost * (1.0 - (1.0 - reuse) * worn / (worn + self.rules.wear as f64))
+        cost * (1.0 - (1.0 - self.rules.reuse) * worn / (worn + self.rules.wear as f64))
     }
 }
 
@@ -920,12 +925,17 @@ impl Survey {
         share_out(shares, |(n, ((((height, rough), soft), wet), held))| {
             for i in 0..height.len() {
                 let at = here.at((n * SHARE + i) as u32);
+                // The water first: nobody wants the height of its bed.
+                if wet[i] == 0 && country.waters.is_water(at) {
+                    wet[i] = WET;
+                }
+                if wet[i] == WET {
+                    continue;
+                }
                 if height[i].is_nan() {
                     height[i] = country.ground.height(at.x, at.y);
                 }
-                if wet[i] == 0 {
-                    wet[i] = if height[i] < SEA_LEVEL || country.waters.is_water(at) { WET } else { DRY };
-                }
+                wet[i] = if height[i] < SEA_LEVEL { WET } else { DRY };
                 if wet[i] == WET {
                     continue;
                 }
@@ -966,15 +976,24 @@ impl Survey {
                 }
             }
         });
+        (self.cost, self.held, self.known) = (cost, held, true);
+    }
 
-        let mut price = vec![f64::INFINITY; cost.len()];
-        let shares = price.chunks_mut(SHARE * ROOM).zip(cost.chunks(SHARE * ROOM)).enumerate();
-        share_out(shares, |(n, (price, cost))| {
-            for (i, cost) in cost.iter().enumerate().filter(|c| c.1.is_finite()) {
-                price[i] = here.weigh(*cost, &held, (n * SHARE * ROOM + i) as Step, false, rules);
+    /// Prices every step for the searches to come, over the ground as it is worn now. The
+    /// survey must have been filled.
+    pub fn price_all(&mut self, rules: &Rules) {
+        let mut price = std::mem::take(&mut self.price);
+        price.resize(self.cost.len(), f64::INFINITY);
+        let sight = Sight { survey: self, rules, before_claims: false, fresh: 1.0 };
+        share_out(price.chunks_mut(SHARE * ROOM).enumerate(), |(n, price)| {
+            let first = n * SHARE * ROOM;
+            for (i, price) in price.iter_mut().enumerate() {
+                if self.cost[first + i].is_finite() {
+                    *price = sight.worn((first + i) as Step);
+                }
             }
         });
-        (self.cost, self.held, self.price, self.known) = (cost, held, price, true);
+        self.price = price;
     }
 }
 
@@ -1220,5 +1239,89 @@ impl Desk {
         }
         self.dist[i] = dist;
         self.from[i] = from;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::waters::{ByMonth, Source, WaterKind};
+
+    /// A river down the middle, a lake in the west and holdings in the south.
+    struct Middling;
+
+    impl Waters for Middling {
+        fn sources(&self, _at: DVec2, _reach: f64) -> Vec<Source> {
+            Vec::new()
+        }
+
+        fn crossings(&self, from: DVec2, to: DVec2) -> Vec<Crossing> {
+            if (from.x < 0.0) == (to.x < 0.0) {
+                return Vec::new();
+            }
+            let t = from.x / (from.x - to.x);
+            let (at, steady) = (from.lerp(to, t), ByMonth::steady);
+            let along = t * from.distance(to);
+            vec![Crossing { kind: WaterKind::River, at, along, width: steady(40.0), depth: steady(1.0), flow: steady(30.0) }]
+        }
+
+        fn is_water(&self, at: DVec2) -> bool {
+            at.distance(DVec2::new(-9000.0, 3000.0)) < 2500.0
+        }
+    }
+
+    impl Tenure for Middling {
+        fn survey(&self, at: DVec2) -> Layout {
+            let lines = Lines { origin: DVec2::ZERO, bearing: 0.3, between: 1600.0, between_cross: 1600.0 };
+            if at.x > 5000.0 { Layout::Irregular } else { Layout::Sections(lines) }
+        }
+
+        fn taken(&self, at: DVec2) -> f32 {
+            (at.y / 10_000.0) as f32
+        }
+
+        fn bars(&self, from: DVec2, to: DVec2) -> bool {
+            from.midpoint(to).distance(DVec2::new(8000.0, 8000.0)) < 2000.0
+        }
+    }
+
+    #[test]
+    fn the_grid_is_the_same_filled_at_once_or_asked_a_step_at_a_time() {
+        let ground = |x: f64, z: f64| ((x / 2500.0).sin() * 90.0 + (z / 3100.0).cos() * 70.0 + 100.0) as f32;
+        let (rules, half) = (Rules::default(), 40_000.0);
+        let country = Middling;
+        let bare = || {
+            let mut survey = Survey::new(half, &rules);
+            survey.sit(820, Some(survey.at(820) + DVec2::new(300.0, -200.0)));
+            survey.worn = (0..survey.size()).map(|i| (i % 7) as f32).collect();
+            survey
+        };
+        let (mut filled, mut asked) = (bare(), bare());
+        filled.fill(Country { ground: &ground, waters: &country, tenure: &country }, &rules);
+        filled.price_all(&rules);
+        let land = |survey| Land {
+            survey,
+            ground: &ground,
+            waters: &country,
+            tenure: &country,
+            before_claims: false,
+            fresh: 1.0,
+            rules: &rules,
+        };
+        let (at_once, mut by_steps) = (land(&mut filled), land(&mut asked));
+        let (mut one, mut other) = (Vec::new(), Vec::new());
+        let (mut open, mut shut) = (0, 0);
+        // From the far end back, as no search would come.
+        for cell in (0..at_once.survey.size() as u32).rev() {
+            at_once.sight().steps(cell, &mut one);
+            by_steps.steps(cell, &mut other);
+            assert_eq!(one, other);
+            for &(step, _) in &one {
+                let price = at_once.sight().price(step);
+                assert_eq!(price.to_bits(), Eyes::price(&mut by_steps, step).to_bits(), "step {step}");
+                if price.is_finite() { open += 1 } else { shut += 1 }
+            }
+        }
+        assert!(open > 10_000 && shut > 100, "{open} open, {shut} shut");
     }
 }

@@ -1,5 +1,5 @@
 //! The ground in a saved game. Untouched ground comes from the seed again, so all that is
-//! written is the seed and, of each stored tile, the samples that have been worked: which
+//! written is the seed, which of its two countries this is and, of each stored tile, the samples that have been worked: which
 //! they are, as runs along the rows, and how high each now stands. The changes not yet
 //! taken by whoever draws the ground are left out: they have it all to draw afresh.
 use super::{Mark, TILE, Terrain};
@@ -10,6 +10,8 @@ const SAMPLES: usize = (TILE * TILE) as usize;
 #[derive(Serialize, Deserialize)]
 struct SavedTerrain {
     seed: u32,
+    /// Which of the seed's two countries it is: see [`Terrain::open`].
+    open: bool,
     tiles: Vec<SavedTile>,
 }
 
@@ -40,14 +42,14 @@ impl Serialize for Terrain {
             })
             .collect();
         tiles.sort_unstable_by_key(|t| t.key);
-        SavedTerrain { seed: self.generator.seed, tiles }.serialize(to)
+        SavedTerrain { seed: self.generator.seed, open: self.open, tiles }.serialize(to)
     }
 }
 
 impl<'de> Deserialize<'de> for Terrain {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let saved = SavedTerrain::deserialize(from)?;
-        let mut terrain = Terrain::new(saved.seed);
+        let mut terrain = Terrain::of_kind(saved.seed, saved.open);
         for SavedTile { key, marks, heights } in saved.tiles {
             let samples: usize = marks.iter().map(|run| usize::from(run.1)).sum();
             let worked: usize = marks.iter().filter(|run| run.0 != 0).map(|run| usize::from(run.1)).sum();

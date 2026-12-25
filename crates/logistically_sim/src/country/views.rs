@@ -1,5 +1,6 @@
 //! The country as plain data for a map. Positions are metres, `x` east and `y` south.
 use super::{Country, CountryPlace, Grain, Groundwork, words};
+use crate::rules::CountryRules;
 use glam::DVec2;
 use logistically_core::{Ground, TownId};
 use logistically_land::{Terrain, WORLD_HALF};
@@ -25,7 +26,8 @@ pub struct CountryView {
     pub rivers: Vec<RiverView>,
     pub lakes: Vec<LakeView>,
     pub coasts: Vec<CoastView>,
-    /// The country's settlements, the largest first, and then the simulation's own towns.
+    /// The country's settlements, the largest first, and after them the towns of a bare game
+    /// it was laid over.
     pub settlements: Vec<SettlementView>,
     pub roads: Vec<RoadView>,
     pub crossings: Vec<RoadCrossingView>,
@@ -73,7 +75,10 @@ pub struct SettlementView {
     pub rank: Rank,
     /// Why it is there, the chief reason first.
     pub reasons: Vec<String>,
-    /// Whether it is one of the simulation's own towns, by the same id.
+    /// Whether it is a simulated town, by the same id. Only [`Simulation::country_view`]
+    /// can say so of a game played in the country, and it changes as the railway spreads.
+    ///
+    /// [`Simulation::country_view`]: crate::Simulation::country_view
     pub own: bool,
 }
 
@@ -202,7 +207,7 @@ impl Known<'_> {
             organised: p.organised,
             outline: governments.outline(p.id).to_vec(),
             land_system: p.system.name(),
-            policies: if p.standing == Standing::Unorganised { Vec::new() } else { words::policies(&p.policies) },
+            policies: if p.standing == Standing::Unorganised { Vec::new() } else { words::policies(&p.policies, &CountryRules::default()) },
             land: p.land * 1e-6,
             people: p.people,
         });

@@ -164,3 +164,46 @@ fn a_game_saved_with_a_renewal_in_hand_goes_on_the_same() {
     }
     assert_eq!(loaded.digest(), sim.digest());
 }
+
+#[test]
+fn a_train_waits_while_the_line_is_shut_and_goes_on_when_it_is_open() {
+    use logistically_rail::{Destination, Order, TrackPos};
+    let mut sim = new_game();
+    // A second piece on the end of the first.
+    let (home, first) = sim.land.track.edges().next().map(|(id, e)| (id, e.clone())).unwrap();
+    let (end, heading) = (first.segment.end(), first.segment.heading_at(first.segment.length));
+    let height = first.segment.h1;
+    let segment = Segment::straight(end, end + DVec2::from_angle(heading) * 300.0).with_heights(height, height);
+    let track = &mut sim.land.track;
+    let (edge, _) = track.extend(first.b, Side::Forward, segment, Survey::default(), EdgeState::Open).unwrap();
+    sim.land.events.push(Event::Opened(edge));
+    sim.take_up_track();
+    let rail = |id| sim.line.rail_edge(id).unwrap();
+    let (home, beyond) = (rail(home), rail(edge));
+    let train = sim.line.works_train.unwrap();
+    let to = |edge, offset| Order::GoTo(Destination::Track(TrackPos { edge, offset }));
+    sim.line.order(train, vec![to(beyond, 280.0), to(home, 20.0)], true).unwrap();
+    let moves = |sim: &mut Simulation| {
+        let mut seen = 0;
+        for _ in 0..120 {
+            sim.run_for(Span::minutes(2));
+            seen += usize::from(sim.line.railway.train_speed(train).is_some_and(|v| v > 0.5));
+        }
+        seen
+    };
+    assert!(moves(&mut sim) > 0, "it runs up and down");
+    let mut trestle = Structure::new(StructureKind::Trestle, (100.0, 140.0), false);
+    (trestle.height, trestle.mean_height, trestle.built) = (6.0, 5.0, Some(GameTime(-years(50.0).0)));
+    sim.land.track.edge_mut(edge).unwrap().structures.push(trestle);
+    sim.run_for(Span::days(32));
+    assert!(condition(&sim, edge).closed);
+    // It may have been caught beyond, and then comes home and stays.
+    moves(&mut sim);
+    assert_eq!(moves(&mut sim), 0, "it is held");
+    assert_eq!(said(&sim, "while the line is shut"), 1);
+    let trestle = sim.upkeep().structures[0].clone();
+    sim.renew_structure(edge, trestle.what, trestle.from).unwrap();
+    sim.run_for(Span::days(4));
+    assert!(!condition(&sim, edge).closed);
+    assert!(moves(&mut sim) > 0, "it goes on by itself");
+}

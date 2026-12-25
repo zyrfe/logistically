@@ -42,6 +42,7 @@ use crate::{
     tally::Tally,
     terrain::{Terrain, WORLD_HALF},
     track::{EdgeId, EdgeState, End, NodeId, Side, TrackGraph},
+    watercourses::{Water, WaterKind, tuning::LEAST_CLEAR},
 };
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -527,10 +528,20 @@ impl World {
     /// A new world: untouched land, and a company with a short stretch of open track on
     /// a level site near the middle of the map.
     pub fn new(seed: u32, start_year: i32) -> Self {
-        let rules = Rules::default();
-        let mut terrain = Terrain::new(seed);
-        let mut track = TrackGraph::default();
+        Self::on(Terrain::new(seed), start_year)
+    }
+
+    /// The same on some other land, such as [`Terrain::open`]'s.
+    pub fn on(terrain: Terrain, start_year: i32) -> Self {
         let (home, heading) = find_site(&terrain);
+        Self::beginning_at(terrain, home, heading, start_year)
+    }
+
+    /// The same with the company's first track centred on a place its caller has chosen, and
+    /// running along `heading`. The place must be dry, and is graded level.
+    pub fn beginning_at(mut terrain: Terrain, home: DVec2, heading: f64, start_year: i32) -> Self {
+        let rules = Rules::default();
+        let mut track = TrackGraph::default();
         let level = terrain.height_at(home.x, home.y);
         let half = crate::alignment::direction(heading) * (0.5 * rules.starting_track);
         let segment = Segment::straight(home - half, home + half).with_heights(level, level);
@@ -624,7 +635,7 @@ impl World {
         let height = start.pose.height;
         let end = ground
             .clamp(height - rise, height + rise)
-            .max(SEA_LEVEL + rules.freeboard);
+            .max(self.least_height(target));
         let segment = segment.with_heights(height, end);
         Some(self.assess(start, None, vec![segment]))
     }
@@ -1214,18 +1225,36 @@ impl World {
     /// Whether a segment would cross water anywhere but on a trestle, or on a trestle
     /// too near the water.
     pub(crate) fn crosses_water(&self, segment: &Segment, structures: &[Structure]) -> bool {
-        let steps = (segment.length / 10.0).ceil().max(1.0) as usize;
+        // Rivers may be much narrower than an arm of the sea.
+        let look = if self.terrain.watercourses().is_some() { 3.0 } else { 10.0 };
+        let steps = (segment.length / look).ceil().max(1.0) as usize;
         (0..=steps).any(|i| {
             let s = segment.length * i as f64 / steps as f64;
             let p = segment.point(s);
-            if self.terrain.height_at(p.x, p.y) >= SEA_LEVEL {
+            let Some(water) = self.terrain.water_at(p.x, p.y) else { return false };
+            let on = |kind: StructureKind| {
+                structures.iter().any(|st| st.kind == kind && s >= st.from - 1e-6 && s <= st.to + 1e-6)
+            };
+            if water.kind != WaterKind::Sea && on(StructureKind::Tunnel) {
                 return false;
             }
-            let bridged = structures
-                .iter()
-                .any(|st| st.kind == StructureKind::Trestle && s >= st.from - 1e-6 && s <= st.to + 1e-6);
-            !bridged || segment.height_at(s) < SEA_LEVEL + self.rules.freeboard
+            !on(StructureKind::Trestle) || segment.height_at(s) < self.clear_of(&water)
         })
+    }
+
+    /// The least height of track over some water.
+    fn clear_of(&self, water: &Water) -> f32 {
+        match water.kind {
+            WaterKind::Sea => SEA_LEVEL + self.rules.freeboard,
+            _ => water.surface + LEAST_CLEAR,
+        }
+    }
+
+    /// The least height at which track may end at a place: above the sea, and above any
+    /// river or lake there.
+    pub(crate) fn least_height(&self, at: DVec2) -> f32 {
+        let sea = SEA_LEVEL + self.rules.freeboard;
+        self.terrain.water_at(at.x, at.y).map_or(sea, |water| sea.max(self.clear_of(&water)))
     }
 
     /// Orders a surveyed segment built. Returns the new edge and the free end at its far
@@ -1477,7 +1506,7 @@ impl World {
     /// Hauls spoil on hand to a point and tips it there. Returns the volume placed.
     pub fn tip_spoil(&mut self, at: DVec2) -> f64 {
         let volume = self.company.spoil.min(self.rules.tip_load);
-        if volume < 1.0 || self.terrain.height_at(at.x, at.y) < SEA_LEVEL {
+        if volume < 1.0 || self.terrain.water_at(at.x, at.y).is_some() {
             return 0.0;
         }
         let placed = earthworks::tip(&mut self.terrain, at, volume, self.rules.tip_run);

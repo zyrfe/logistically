@@ -1,28 +1,29 @@
-# The country round the company's district, founded in the background and then looked at: on
-# the map from far, from middling and from near, and along a planned line, whose land it
-# takes and what threatens it. It stands by itself on a new game, for the default map
-# (--seed 1870), and takes a minute or two, most of it the founding.
+# A line dealt for before it is built: the country founded at the coarse grain, a line
+# surveyed over other people's land, every owner on it asked, the waiting, the building,
+# and what the company then has from owners and governments. It stands by itself on a new
+# game (--seed 1880, where the country round home is settled), and takes a minute or two.
 #
-#   cargo run -- --speed paused --play plays/country.txt --shot shots/country.png
+#   cargo run -- --seed 1880 --speed paused --play plays/country.txt --shot shots/country.png
 #
-# It leaves pictures beside that one, all named country-something. Steps are explained in
+# It leaves pictures beside that one, all named country-something. The founding itself, at
+# the game's own grain, and the map of it are in plays/founding.txt. Steps are explained in
 # crates/logistically/src/script.rs.
 
 gangs
-survey:Hollinstead Quarry, wait:20
+country:preview, wait:20
+survey:Elmcombe, wait:20
 press:Crews, wait:10, press:Assign No. 1, wait:10
-press:Ways to build, wait:200, press:Land, wait:20, shot:country-unsurveyed
+press:Ways to build, wait:200, press:Land, wait:30, shot:country-before
+press:Owner 1, wait:30, shot:country-owner, press:Shut 1, wait:10
 
-# As a game with somebody at it does by itself: what it is at is told along the foot.
-country:begin, wait:300, shot:country-founding
-country, wait:500
+# Every owner and every government on the way is asked, and the work ordered the same day:
+# the gangs go as far as they may.
+charter, deal, wait:70, shot:country-asked
+press:Start work now, wait:70, shot:country-waiting
+days:40, wait:70, shot:country-settling
 
-press:Land, wait:20, shot:country-land
-press:Owner 1, wait:40, shot:country-owner
-press:Hazards, wait:20, press:Hazard 1, wait:40, shot:country-hazards
-
-# The whole of it; as far as the next provinces; and near enough for the lots.
-key:m, wait:20, press:Whole country, wait:200, shot:country-far
-press:Our line, wait:20, press:Farther, press:Farther, press:Farther, wait:200, shot:country-middle
-press:Our line, wait:20, press:Nearer, press:Nearer, wait:200, shot:country-near
-key:m, wait:20
+# Whatever is still to be had is waited for, and the line built.
+finish, wait:30
+key:o, wait:20, press:Charters and land, wait:30, shot:country-company
+key:n, wait:30, shot:country-news
+notes

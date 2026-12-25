@@ -49,6 +49,7 @@ mod map;
 mod palette;
 mod places;
 mod notices;
+mod origin;
 mod planting;
 mod projects;
 mod reports;
@@ -61,6 +62,7 @@ mod shell;
 mod shot;
 mod signals;
 mod sim;
+mod steady;
 mod structures;
 mod table;
 mod terrain_view;
@@ -306,7 +308,7 @@ fn main() -> AppExit {
             logistically_assets::ModelsPlugin::default(),
             ui::UiPlugin,
             (sim::SimPlugin, launcher::LauncherPlugin, founding::FoundingPlugin),
-            script::ScriptPlugin,
+            (script::ScriptPlugin, origin::OriginPlugin),
             camera::CameraPlugin,
             (ground::GroundPlugin, terrain_view::TerrainViewPlugin),
             track_view::TrackViewPlugin,
@@ -319,7 +321,7 @@ fn main() -> AppExit {
             (shell::ShellPlugin, reports::ReportsPlugin, chart::ChartPlugin, map::MapPlugin, notices::NoticesPlugin),
             shot::ShotPlugin,
         ))
-        .add_plugins(signals::SignalsPlugin)
+        .add_plugins((signals::SignalsPlugin, steady::SteadyPlugin))
         .add_plugins(timetable::TimetablePlugin)
         .add_plugins(diagram::DiagramPlugin)
         .add_plugins(projects::ProjectsPlugin);

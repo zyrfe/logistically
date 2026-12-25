@@ -707,6 +707,12 @@ pub fn woods(x: f64, z: f64, height: f32, steepness: f32) -> f32 {
     smoothstep(0.08, 0.3, noise::fbm(x / 2600.0, z / 2600.0, 3, 55)) * room(height, steepness)
 }
 
+/// Whether a place as nature left it is out of all water, and so far above the sea.
+fn dry(terrain: &Terrain, at: DVec2, shore: f32) -> bool {
+    let ground = terrain.untouched_height_at(at.x, at.y);
+    ground >= SEA_LEVEL + shore && terrain.water_over(at.x, at.y, ground).is_none()
+}
+
 /// One less the upward part of the normal of ground with this rise over run.
 fn steepness(slope: f32) -> f32 {
     1.0 - 1.0 / (1.0 + slope * slope).sqrt()
@@ -822,7 +828,7 @@ impl Cover {
     // What grows where.
 
     fn square(&self, terrain: &Terrain, square: Square) -> Arc<Vec<Thing>> {
-        self.grown.get(terrain.seed(), square, || self.grow(terrain, square))
+        self.grown.get(terrain.ground_key(), square, || self.grow(terrain, square))
     }
 
     fn grow(&self, terrain: &Terrain, square: Square) -> Vec<Thing> {
@@ -837,7 +843,7 @@ impl Cover {
                 let place = |g: i32, salt: u32| (f64::from(g) + f64::from(draw.between(salt, (0.15, 0.85)))) * spacing;
                 let at = DVec2::new(place(draw.gx, 1), place(draw.gz, 2));
                 if let Some((form, size, turn)) = self.rock_at(draw, at, &sheet.at(at.x, at.y))
-                    && terrain.untouched_height_at(at.x, at.y) >= SEA_LEVEL + self.rules.scatter.shore
+                    && dry(terrain, at, self.rules.scatter.shore)
                 {
                     let slot = TREE_SLOTS + (i * ROCKS_ACROSS + j) as u16;
                     let (id, stage) = (ThingId { square, slot }, Stage::Rock(RockStage::Whole));
@@ -853,7 +859,7 @@ impl Cover {
                 let place = |g: i32, salt: u32| (f64::from(g) + f64::from(draw.chance(salt))) * spacing;
                 let at = DVec2::new(place(draw.gx, 1), place(draw.gz, 2));
                 if let Some(species) = self.tree_at(draw, at, &sheet.at(at.x, at.y))
-                    && terrain.untouched_height_at(at.x, at.y) >= SEA_LEVEL + self.rules.growth.shore
+                    && dry(terrain, at, self.rules.growth.shore)
                     && !things[..rocks].iter().any(|rock| rock.at.distance(at) < rock.radius() + 0.5)
                 {
                     let id = ThingId { square, slot: (i * TREES_ACROSS + j) as u16 };

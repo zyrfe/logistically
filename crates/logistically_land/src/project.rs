@@ -26,7 +26,7 @@ use crate::{
     track::{EdgeId, EdgeState, End, NodeId, TrackGraph},
     world::{Built, Entry, JobStatus, Problem, Proposal, World},
 };
-use logistically_core::{GameTime, Money, SEA_LEVEL, Sky, Span, Steady};
+use logistically_core::{GameTime, Money, Sky, Span, Steady};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 
@@ -490,7 +490,7 @@ impl World {
             n.height = height;
         }
         let mut problems = Vec::new();
-        if height < SEA_LEVEL + self.rules.freeboard {
+        if self.track.node(node).is_some_and(|n| height < self.least_height(n.position)) {
             problems.push(Problem::UnderWater);
         }
         for id in self.survey_closely(&edges) {

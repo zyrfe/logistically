@@ -1,7 +1,7 @@
 //! Signals beside the track: a semaphore for each one the railway has, standing to the
 //! driver's right and facing the trains it governs, its arm level for danger and
 //! dropped for clear.
-use crate::sim::Sim;
+use crate::{origin::Pose, sim::Sim};
 use bevy::{platform::collections::HashMap, prelude::*};
 use logistically_assets::ModelLibrary;
 use logistically_rail::Aspect;
@@ -66,16 +66,16 @@ fn keep(
         return;
     }
     posts.next = now + EVERY;
-    let mut wanted: HashMap<Place, (Transform, Aspect)> = HashMap::default();
+    let mut wanted: HashMap<Place, (Pose, Aspect)> = HashMap::default();
     for signal in sim.line.signals(&sim.land) {
         let ahead = signal.facing.normalize_or_zero();
         if ahead == Vec3::ZERO {
             continue;
         }
         let right = Vec3::new(-ahead.z, 0.0, ahead.x);
-        let foot = signal.position + right * ASIDE - Vec3::Y * RAIL_TOP;
+        let foot = signal.position + (right * ASIDE - Vec3::Y * RAIL_TOP).as_dvec3();
         // Its face is turned to the train coming up to it.
-        let pose = Transform::from_translation(foot).looking_to(-ahead, Vec3::Y);
+        let pose = Pose::at(foot).facing(-ahead);
         let place = ((signal.position * 10.0).round().as_ivec3(), (ahead.xz() * 10.0).round().as_ivec2());
         wanted.insert(place, (pose, signal.aspect));
     }

@@ -15,6 +15,7 @@
 //! which it is left out, and grass thins out by thirds before it stops.
 use crate::{
     camera::MainCamera,
+    origin::{Pose, spot},
     planting::{Baked, Clear, Shape, Stock, chance, ground_up, leaning},
     sim::Sim,
 };
@@ -438,7 +439,7 @@ fn dress(
     clear: Res<Clear>,
     stock: Res<Stock>,
     mixes: Res<Mixes>,
-    camera: Single<&Transform, With<MainCamera>>,
+    camera: Single<&Pose, With<MainCamera>>,
     mut cover: ResMut<GroundCover>,
     mut told: Local<bool>,
 ) {
@@ -447,10 +448,9 @@ fn dress(
     }
     let world = &sim.land;
     let terrain = &world.terrain;
-    let eye = camera.translation;
-    let under = DVec2::new(f64::from(eye.x), f64::from(eye.z));
-    let up = f64::from(eye.y - terrain.height_at(under.x, under.y).max(0.0)).max(0.0);
-    let ahead = camera.forward();
+    let under = camera.at.xz();
+    let up = (camera.at.y - f64::from(terrain.height_at(under.x, under.y).max(0.0))).max(0.0);
+    let ahead = camera.turn * Vec3::NEG_Z;
     let ahead = DVec2::new(f64::from(ahead.x), f64::from(ahead.z)).normalize_or_zero();
 
     // The nearest cells missing from each layer, those in front of the camera first.
@@ -514,9 +514,9 @@ fn dress(
             let up = ground_up(terrain, at, 1.5);
             // Scree fans out down the hill; nothing else has a front.
             let yaw = if name == "scree" { (-up.x).atan2(-up.z) } else { chance(own.0, own.1, 56) * TAU };
-            let pose = Transform::from_xyz(at.x as f32, terrain.height_at(at.x, at.y) - 0.03, at.y as f32)
-                .with_rotation(leaning(up, 1.0, yaw))
-                .with_scale(Vec3::splat(0.8 + 0.45 * chance(own.0, own.1, 57)));
+            let pose = Pose::at(spot(at, terrain.height_at(at.x, at.y) - 0.03))
+                .turned(leaning(up, 1.0, yaw))
+                .scaled(Vec3::splat(0.8 + 0.45 * chance(own.0, own.1, 57)));
             let material = if mix.is_some_and(|mix| mix.soft) { &stock.soft } else { &stock.material };
             let look = (Mesh3d(model.mesh.clone()), MeshMaterial3d(material.clone()), model.aabb);
             dressings.push(Dressing { at, entity: commands.spawn((look, pose, NotShadowCaster)).id() });

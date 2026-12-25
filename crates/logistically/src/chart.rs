@@ -275,7 +275,9 @@ fn write(commands: &mut Commands, chart: &Chart, parts: &Parts, wide: f32, point
     }
     let count = chart.names.len();
     let each = slot(count, wide, 0).1;
-    let longest = chart.names.iter().map(|n| n.chars().count()).max().unwrap_or(1) as f32;
+    // The last may be "Apr 1873 so far", which would run off the end.
+    let short = |name: &String| name.trim_end_matches(" so far").to_string();
+    let longest = chart.names.iter().map(|n| short(n).chars().count()).max().unwrap_or(1) as f32;
     let every = ((longest + 2.0) * palette::TINY * palette::LETTER / each).ceil().max(1.0) as usize;
     // Counted back from the latest, which is the one most looked at.
     for (at, name) in chart.names.iter().enumerate().filter(|(at, _)| (count - 1 - at).is_multiple_of(every)) {
@@ -291,7 +293,7 @@ fn write(commands: &mut Commands, chart: &Chart, parts: &Parts, wide: f32, point
             },
             Pickable::IGNORE,
             ChildOf(parts.labels),
-            children![label(name.clone(), palette::QUIET)],
+            children![label(short(name), palette::QUIET)],
         ));
     }
     let at = pointed.unwrap_or(count - 1);

@@ -173,7 +173,7 @@ impl Simulation {
         let percent = |x: f64| format!("{:.0}%", (x * 100.0).max(0.0).abs());
         let mut checks = Vec::new();
         let seen = self.months_judged(venture).count();
-        checks.push(CheckView { met: seen >= r.plant_months, words: format!("{seen} months of steady work seen (wants {})", r.plant_months) });
+        checks.push(CheckView { met: seen >= r.plant_months, words: format!("{seen} month{} of steady work seen (wants {})", if seen == 1 { "" } else { "s" }, r.plant_months) });
         let ran = self.lately(venture, WorkMonth::share_ran);
         checks.push(CheckView { met: ran >= r.plant_ran, words: format!("Ran at {} of its plant (wants {})", percent(ran), percent(r.plant_ran)) });
         let full = self.lately(venture, |m| m.share_lost(|c| matches!(c, Cause::StoreFull(_))));

@@ -599,6 +599,93 @@ pub struct CountryRules {
     pub grant_look: f64,
     /// Squares of 8 km whose slopes are kept once read for hazards.
     pub hazard_squares: usize,
+
+    // ---- Land and law ----------------------------------------------------------------
+    /// Metres along the pieces a line is cut into to see whose land each is on; the square
+    /// metres of one on a holding that are let pass as a slip of the chain; and how far aside
+    /// of the ground dealt for a line may run and still be on it.
+    pub leg: f64,
+    pub sliver: f64,
+    pub right_slack: f64,
+    /// Dollars to the lawyers for each dealing.
+    pub conveyancing: f64,
+    /// The share of a dealing's days before the owner signs, and the days after the papers
+    /// are done that one who has signed waits for the money.
+    pub agree_share: f64,
+    pub option_days: f64,
+    /// Dollars for a province's charter, and the days it takes.
+    pub charter_fee: f64,
+    pub charter_days: f64,
+    /// Dollars for a kilometre of line fenced on both sides: some 400 rods of post and rail
+    /// at about a dollar.
+    pub fence_per_km: f64,
+    /// Metres from track already open within which new track is no new line, and earns no aid.
+    pub new_line_apart: f64,
+    /// The share of granted land that would be sold in a year in country all taken up; what
+    /// is added to the share round about that is taken up, where few are; and what a station
+    /// near by adds.
+    pub grant_sales_a_year: f64,
+    pub grant_floor: f64,
+    pub grant_by_station: f64,
+    /// The most granted land sells for, in times the province's price for public land: within
+    /// reach of a station, and elsewhere. It is raw land, whatever town lots near by fetch.
+    pub grant_price_by_station: f64,
+    pub grant_price: f64,
+    /// The share of the usual fare allowed for each cent a kilometre of a province's limit.
+    /// See [`CountryRules::fare_share`].
+    pub fare_share_per_cent: f64,
+
+    // ---- Beginning in a country --------------------------------------------------------
+    /// Metres from the middle of the map within which a company's home is looked for; the
+    /// fewest and most people in it; and how many other settlements it must have within how
+    /// many metres. The most people is some three times what a bare game's home has.
+    pub home_from_middle: f64,
+    pub home_people: (f64, f64),
+    pub home_neighbours: usize,
+    pub home_neighbours_within: f64,
+    /// Metres in a straight line that a loaded wagon goes in a day: the 20 miles a day of the
+    /// roads' rules, less what roads wind.
+    pub day_haul: f64,
+    /// A home must have so many square metres of land within so many metres that can be
+    /// reached dry-shod, looked at in squares so many metres across.
+    pub mainland_least: f64,
+    pub mainland_reach: f64,
+    pub mainland_look: f64,
+    /// Metres from the town within which ground is looked for for the first track, how far
+    /// apart the places looked at are, and how many metres of unevenness each metre away
+    /// counts for.
+    pub home_site_reach: f64,
+    pub home_site_look: f64,
+    pub home_site_apart: f64,
+    /// Metres that the ground under it may rise or fall, metres past its ends that should be
+    /// level too, and its least height above the sea.
+    pub home_rough: f64,
+    pub home_spare: f64,
+    pub home_site_height: f32,
+    /// How much wider all that is thrown when nothing does, and how often it may be.
+    pub home_relax: f64,
+    pub home_relaxed_most: u32,
+    /// Metres from water that nothing is built within.
+    pub bank: f64,
+    /// Metres from home within which the country's settlements are simulated towns from the
+    /// first day, and from track or a terminal, planned or built, within which they become so.
+    pub simulated_from_home: f64,
+    pub simulated_from_track: f64,
+    /// Metres from where the country has a town within which its square may be laid out.
+    pub town_site_reach: f64,
+    /// Metres from home to the town that would work the first camp, and its fewest people.
+    pub camp_town_distance: (f64, f64),
+    pub camp_town_people: f64,
+}
+
+impl CountryRules {
+    /// The most a fare may be under a limit in cents a kilometre, as a share of the usual.
+    /// This stands in for the limit itself until rates are settled: the game's fare is one
+    /// price for any journey, some ten times what these limits come to over a short one.
+    /// The real rule is the least of the fare and `cents / 100 * kilometres`.
+    pub fn fare_share(&self, cents: f64) -> f64 {
+        (cents * self.fare_share_per_cent).min(1.0)
+    }
 }
 
 impl Default for CountryRules {
@@ -614,6 +701,45 @@ impl Default for CountryRules {
             nearest_map: 30_000.0,
             grant_look: 2_048.0,
             hazard_squares: 150,
+            leg: 25.0,
+            sliver: 5.0,
+            right_slack: 7.5,
+            conveyancing: 25.0,
+            agree_share: 0.6,
+            option_days: 60.0,
+            charter_fee: 1_000.0,
+            charter_days: 60.0,
+            fence_per_km: 400.0,
+            new_line_apart: 30.0,
+            grant_sales_a_year: 0.08,
+            grant_floor: 0.1,
+            grant_by_station: 2.0,
+            grant_price_by_station: 4.0,
+            grant_price: 2.0,
+            fare_share_per_cent: 0.35,
+
+            home_from_middle: 80_000.0,
+            home_people: (600.0, 3_000.0),
+            home_neighbours: 3,
+            home_neighbours_within: 30_000.0,
+            day_haul: 25_000.0,
+            mainland_least: 4e9,
+            mainland_reach: 60_000.0,
+            mainland_look: 2_000.0,
+            home_site_reach: 1_500.0,
+            home_site_look: 100.0,
+            home_site_apart: 0.005,
+            home_rough: 4.0,
+            home_spare: 500.0,
+            home_site_height: 3.0,
+            home_relax: 1.5,
+            home_relaxed_most: 6,
+            bank: 60.0,
+            simulated_from_home: 40_000.0,
+            simulated_from_track: 20_000.0,
+            town_site_reach: 1_000.0,
+            camp_town_distance: (4_000.0, 10_000.0),
+            camp_town_people: 100.0,
         }
     }
 }

@@ -7,7 +7,8 @@
 //!   bound at the figure; the right is the company's when the papers are done, and is paid
 //!   for then and not before, with the lawyers' fee.
 //! - If the land changes hands before anybody has signed, the new owner is asked afresh,
-//!   and names a figure of their own. Once signed, it binds whoever comes after.
+//!   and names a figure of their own. Once signed, it binds whoever comes after. So is
+//!   whoever comes after somebody who refused.
 //! - If the company has not the money on the day, the owner waits so many days
 //!   ([`CountryRules::option_days`](crate::rules::CountryRules::option_days)) and then is
 //!   free of it.
@@ -19,9 +20,9 @@
 //! holding bought whole changes hands in the country's books.
 use super::land::RightView;
 use super::possession::{Ground, Under, metres};
-use super::{Simulation, charters, words};
+use super::{charters, words};
 use crate::finance::About;
-use crate::{Outcome, PLAYER, Refusal};
+use crate::{Outcome, PLAYER, Refusal, Simulation};
 use logistically_core::{GameTime, Money, Span, TimeOfDay, Weekday};
 use logistically_economy::Category;
 use logistically_land::{EdgeId, ProjectId};
@@ -42,6 +43,9 @@ pub(crate) struct Dealings {
     /// Those under way, and those refused.
     pub deals: Vec<Deal>,
     pub rights: Vec<Held>,
+    /// Whose land has been settled for since the player was last told, and for how much.
+    settled: Vec<String>,
+    settled_for: Money,
     pub charters: Vec<charters::Charter>,
     /// Track opened that the governments have not looked at yet.
     pub openings: Vec<EdgeId>,
@@ -316,11 +320,11 @@ impl Simulation {
         Ok(dealt)
     }
 
-    /// Asks one owner on a project's line for one of the rights they offer
+    /// Asks one owner on a planned line for one of the rights they offer
     /// ([`LotStateView::offers`]).
-    pub fn ask_for_land(&mut self, project: ProjectId, lot: u64, right: Right) -> Outcome<()> {
+    pub fn ask_for_land(&mut self, pieces: &[EdgeId], lot: u64, right: Right) -> Outcome<()> {
         self.refuse_if_bankrupt()?;
-        for (under, ground) in self.wanted_of(project, lot)? {
+        for (under, ground) in self.wanted_of(pieces, lot)? {
             let Some(offer) = under.claim.offers.iter().find(|o| o.right == right).copied() else {
                 let (owner, _) = self.owner_words(&under.claim.owner);
                 return Err(Refusal::new(match under.claim.disposition {
@@ -336,11 +340,11 @@ impl Simulation {
         Ok(())
     }
 
-    /// Has the strip over one holding on a project's line taken by law. The company must
+    /// Has the strip over one holding on a planned line taken by law. The company must
     /// have the province's charter.
-    pub fn take_by_law(&mut self, project: ProjectId, lot: u64) -> Outcome<()> {
+    pub fn take_by_law(&mut self, pieces: &[EdgeId], lot: u64) -> Outcome<()> {
         self.refuse_if_bankrupt()?;
-        for (under, ground) in self.wanted_of(project, lot)? {
+        for (under, ground) in self.wanted_of(pieces, lot)? {
             let province = under.claim.holding.province;
             let title = self.province_title(province);
             if !self.dealings.chartered(province) {
@@ -401,11 +405,10 @@ impl Simulation {
         wanted
     }
 
-    /// One holding on a project's line, to begin a dealing over.
-    fn wanted_of(&self, project: ProjectId, lot: u64) -> Outcome<Vec<(Under, Ground)>> {
+    /// One holding on a planned line, to begin a dealing over.
+    fn wanted_of(&self, pieces: &[EdgeId], lot: u64) -> Outcome<Vec<(Under, Ground)>> {
         self.need_country()?;
-        let pieces = self.pieces_of(project).ok_or_else(|| Refusal::new("There is no such project."))?;
-        let wanted: Vec<_> = self.wanted(&pieces).into_iter().filter(|(u, _)| u.claim.holding.id.0 == lot).collect();
+        let wanted: Vec<_> = self.wanted(pieces).into_iter().filter(|(u, _)| u.claim.holding.id.0 == lot).collect();
         if wanted.is_empty() {
             return Err(Refusal::new("The company needs nothing there, or has it already."));
         }
@@ -422,9 +425,10 @@ impl Simulation {
     fn dealt_over(&self, under: &Under, ground: &Ground) -> Option<&Deal> {
         let slack = self.rules.country.right_slack;
         let middle = |leg: &[glam::DVec2]| leg[0].midpoint(leg[1]);
-        let lot = under.claim.holding.id;
+        // By the ground, not the number: strips are numbered afresh when one is divided.
+        let lot = under.claim.holding.id.undivided();
         self.dealings.deals.iter().find(|d| {
-            (d.lot == lot || d.lot == lot.undivided())
+            d.lot.undivided() == lot
                 && ground.runs.iter().flat_map(|run| run.windows(2)).all(|leg| d.ground.covers(middle(leg), slack))
         })
     }
@@ -442,7 +446,7 @@ impl Simulation {
             id: self.dealings.next,
             lot: claim.holding.id,
             holding: words::lot(&claim.holding),
-            owner: self.owner_words(&claim.owner).0,
+            owner: self.name_in_deals(&claim.owner),
             title: claim.since.zip(claim.how),
             estate: matches!(claim.owner, Owner::Estate { .. }),
             right: offer.map_or(Right::Way, |o| o.right),
@@ -473,6 +477,7 @@ impl Simulation {
         self.learn_laws();
         self.read_post(now);
         self.close_dealings(now);
+        self.tell_of_settled(now);
     }
 
     fn pay_rents(&mut self, now: GameTime) {
@@ -491,14 +496,20 @@ impl Simulation {
     fn read_post(&mut self, now: GameTime) {
         let date = self.calendar().date(now);
         let monday = date.weekday == Weekday::Monday && date.time_of_day() == POST;
-        let waiting = self.dealings.deals.iter().filter(|d| d.stage == Stage::Asked && (monday || d.next <= now));
+        let waits = |d: &&Deal| match d.stage {
+            Stage::Asked => monday || d.next <= now,
+            // Whoever comes after somebody who would not deal may think otherwise.
+            Stage::Refused => monday,
+            _ => false,
+        };
+        let waiting = self.dealings.deals.iter().filter(waits);
         for id in waiting.map(|d| d.id).collect::<Vec<_>>() {
             if self.changed_hands(id) {
                 continue;
             }
             let option = days(self.rules.country.option_days);
             let calendar = self.calendar();
-            let Some(deal) = self.dealings.deals.iter_mut().find(|d| d.id == id && d.next <= now) else { continue };
+            let Some(deal) = self.dealings.deals.iter_mut().find(|d| d.id == id && d.stage == Stage::Asked && d.next <= now) else { continue };
             deal.stage = Stage::Option { until: (&calendar.date(deal.closes + option)).into() };
             deal.next = deal.closes;
         }
@@ -507,23 +518,19 @@ impl Simulation {
     /// Asks afresh if the land has another owner than the one first asked.
     fn changed_hands(&mut self, id: u32) -> bool {
         let Some(deal) = self.dealings.deals.iter().find(|d| d.id == id && !d.estate).cloned() else { return false };
-        let Some(country) = self.country() else { return false };
-        let on = self.today();
-        let mut now_there: Vec<(Under, Ground)> = Vec::new();
-        for run in &deal.ground.runs {
-            for under in country.under(run, on) {
-                if under.claim.holding.id.undivided() == deal.lot.undivided() {
-                    let legs = self.wanting(&under, run);
-                    now_there.push((under, Ground::of(run, &legs)));
-                }
-            }
-        }
-        let same = |u: &Under| u.claim.holding.id == deal.lot && u.claim.since.zip(u.claim.how) == deal.title;
-        if now_there.iter().any(|(u, _)| same(u)) {
+        let now_there = self.now_there(&deal);
+        // The same owner by the same title, though the strip may have another number now.
+        let same = |u: &Under| u.claim.since.zip(u.claim.how) == deal.title && self.name_in_deals(&u.claim.owner) == deal.owner;
+        if let Some(lot) = now_there.iter().find(|(u, _)| same(u)).map(|(u, _)| u.claim.holding.id) {
+            self.dealings.deals.iter_mut().filter(|d| d.id == id).for_each(|d| d.lot = lot);
             return false;
         }
         self.dealings.deals.retain(|d| d.id != id);
         for (under, ground) in now_there.into_iter().filter(|(_, g)| !g.runs.is_empty()) {
+            // The end of the ground may be a neighbour's too, who has been asked already.
+            if self.dealt_over(&under, &ground).is_some() {
+                continue;
+            }
             let alike = under.claim.offers.iter().find(|o| o.right == deal.right).copied();
             let offer = alike.or_else(|| cheapest(&under.claim.offers).copied());
             let (owner, _) = self.owner_words(&under.claim.owner);
@@ -531,6 +538,9 @@ impl Simulation {
             let news = match (under.claim.how, offer) {
                 (Some(How::Died), Some(o)) => {
                     format!("{was} has died before signing. The executors ask {} for the company's right, in about {:.0} days.", o.figure, o.days)
+                }
+                (_, Some(o)) if deal.stage == Stage::Refused => {
+                    format!("The land of {was}, who would not deal, is now that of {owner}, who asks {} for the company's right.", o.figure)
                 }
                 (_, Some(o)) => {
                     format!("The land of {was} is now that of {owner}, who asks {} for the company's right where {} was asked before.", o.figure, deal.figure)
@@ -544,11 +554,28 @@ impl Simulation {
         true
     }
 
+    /// Everybody who now has some of the ground of a dealing, and what is wanted of each.
+    fn now_there(&self, deal: &Deal) -> Vec<(Under, Ground)> {
+        let Some(country) = self.country() else { return Vec::new() };
+        let mut found = Vec::new();
+        for run in &deal.ground.runs {
+            let theirs = country.under(run, self.today()).into_iter();
+            for under in theirs.filter(|u| u.claim.holding.id.undivided() == deal.lot.undivided()) {
+                let legs = self.wanting(&under, run);
+                found.push((under, Ground::of(run, &legs)));
+            }
+        }
+        found
+    }
+
+    fn name_in_deals(&self, owner: &Owner) -> String {
+        if *owner == Owner::Crown { "the government".into() } else { self.owner_words(owner).0 }
+    }
+
     /// Pays for whatever is ready, and takes it.
     fn close_dealings(&mut self, now: GameTime) {
         let ready = |d: &&Deal| d.next <= now && matches!(d.stage, Stage::Option { .. } | Stage::Compelled);
         let ready: Vec<u32> = self.dealings.deals.iter().filter(ready).map(|d| d.id).collect();
-        let (mut from, mut paid) = (Vec::new(), Money::ZERO);
         let lawyers = self.lawyers();
         let today = self.today();
         for id in ready {
@@ -578,10 +605,14 @@ impl Simulation {
                 self.charge_for(cost, Category::Capital, About::Line);
             }
             if deal.right == Right::Whole {
-                self.convey(Deed { lots: vec![deal.lot], to: Holder::Party(PLAYER), on: today });
+                let most = self.now_there(&deal).into_iter().max_by_key(|(u, _)| u.legs.len());
+                let lot = most.map_or(deal.lot, |(u, _)| u.claim.holding.id);
+                self.convey(Deed { lots: vec![lot], to: Holder::Party(PLAYER), on: today });
             }
-            paid += cost;
-            from.push(deal.owner.clone());
+            self.dealings.settled_for += cost;
+            if !self.dealings.settled.contains(&deal.owner) {
+                self.dealings.settled.push(deal.owner.clone());
+            }
             self.dealings.rights.push(Held {
                 lot: deal.lot,
                 holding: deal.holding,
@@ -594,11 +625,24 @@ impl Simulation {
             });
             self.dealings.stale = true;
         }
-        if !from.is_empty() {
-            let left = self.dealings.deals.len();
-            let rest = if left == 0 { String::new() } else { format!(" {left} more are still to be settled with.") };
-            self.note(format!("The company has its right over the land of {}, for {paid}.{rest}", some_of(&from)));
+    }
+
+    /// Says on a Monday, or once there is nobody left, whom the company has settled with.
+    fn tell_of_settled(&mut self, now: GameTime) {
+        let left = self.dealings.deals.iter().filter(|d| d.stage != Stage::Refused).count();
+        let date = self.calendar().date(now);
+        let monday = date.weekday == Weekday::Monday && date.time_of_day() == POST;
+        if self.dealings.settled.is_empty() || !(monday || left == 0) {
+            return;
         }
+        let from = std::mem::take(&mut self.dealings.settled);
+        let paid = std::mem::take(&mut self.dealings.settled_for);
+        let rest = match left {
+            0 => String::new(),
+            1 => " One more is still to be settled with.".into(),
+            n => format!(" {n} more are still to be settled with."),
+        };
+        self.note(format!("The company has its right over the land of {}, for {paid}.{rest}", some_of(&from)));
     }
 
     /// Puts land in somebody's name, in the country and in what is saved of it.
@@ -674,15 +718,15 @@ impl Simulation {
             for under in country.under(&points, self.today()) {
                 let legs = self.wanting(&under, &points);
                 let claim = &under.claim;
-                let deal = self.deal_over(claim).filter(|_| !legs.is_empty());
+                let deal = legs.first().and_then(|k| self.deal_over(claim, points[*k].midpoint(points[*k + 1])));
                 let public = claim.owner == Owner::Crown;
                 let state = match deal {
                     _ if legs.is_empty() => {
                         let held = self.dealings.rights.iter().rev().find(|r| r.lot.undivided() == claim.holding.id.undivided());
                         LandState::Held(held.map_or(Right::Whole, |r| r.right))
                     }
+                    _ if public => LandState::Public,
                     Some(deal) => self.state_of(deal),
-                    None if public => LandState::Public,
                     None => LandState::Unasked,
                 };
                 if !legs.is_empty() && !public {
@@ -690,7 +734,7 @@ impl Simulation {
                 }
                 let mut lot = claim_state(claim, &party, self.today());
                 lot.words = match (deal, state) {
-                    (Some(deal), _) => self.deal_words(deal, &lot.owner),
+                    (Some(deal), _) => self.deal_words(deal, &deal.owner),
                     (None, LandState::Held(right)) => format!("The company's: {}", held_words(right)),
                     (None, LandState::Public) => "Public land, which a chartered railway may enter".into(),
                     (None, _) => format!("{} has not been asked", lot.owner),
@@ -771,7 +815,8 @@ impl Simulation {
         let charter = view.charters.first().map(|c| c.words.clone());
         let owner = view.lots.iter().filter(|l| !matches!(l.state, LandState::Held(_) | LandState::Public));
         let why = charter.or_else(|| owner.min_by(|a, b| a.from.total_cmp(&b.from)).map(|l| l.words.clone())).unwrap_or_default();
-        self.note(format!("{name}: no gang may work past {:.1} km. {why}.", at / 1_000.0));
+        let far = if at < 50.0 { "no gang may begin".into() } else { format!("no gang may work past {:.1} km", at / 1_000.0) };
+        self.note(format!("{name}: {far}. {why}."));
     }
 }
 

@@ -5,7 +5,7 @@
 //! knows the other, so this is where a finished piece of track becomes somewhere a train
 //! can go. Wherever opened track makes a switch, the railway signals it itself
 //! (`Railway::signal_junctions`), so loops and sidings work with nothing placed by hand.
-use glam::{DVec2, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use logistically_core::{Catalog, Span, TrainId, VehicleId};
@@ -122,7 +122,7 @@ fn distance_to(points: &[DVec2], at: DVec2) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SignalPost {
     /// Top of rail under the signal.
-    pub position: Vec3,
+    pub position: DVec3,
     /// The way a train it governs travels, in plan.
     pub facing: Vec3,
     pub aspect: Aspect,
@@ -449,7 +449,7 @@ impl Line {
                     Dir::Backward => -1.0,
                 };
                 Some(SignalPost {
-                    position: Vec3::new(at.x as f32, segment.height_at(offset) + RAIL_TOP, at.y as f32),
+                    position: DVec3::new(at.x, f64::from(segment.height_at(offset) + RAIL_TOP), at.y),
                     facing: Vec3::new(along.x as f32, 0.0, along.y as f32) * sign,
                     aspect: s.aspect,
                     automatic: s.automatic,
@@ -460,7 +460,7 @@ impl Line {
 
     /// Where a vehicle's middle is and the way the track runs under it, in the
     /// direction its train faces. Heights are top of rail.
-    pub(crate) fn pose(&self, world: &World, place: &VehiclePlace) -> Option<(Vec3, Vec3)> {
+    pub(crate) fn pose(&self, world: &World, place: &VehiclePlace) -> Option<(DVec3, Vec3)> {
         let segment = &world.track.edge(*self.land_edges.get(&place.edge)?)?.segment;
         let at = segment.point(place.offset);
         let along = direction(segment.heading_at(place.offset));
@@ -468,19 +468,19 @@ impl Line {
             Dir::Forward => 1.0,
             Dir::Backward => -1.0,
         };
-        let position = Vec3::new(at.x as f32, segment.height_at(place.offset) + RAIL_TOP, at.y as f32);
+        let position = DVec3::new(at.x, f64::from(segment.height_at(place.offset) + RAIL_TOP), at.y);
         let tangent = Vec3::new(along.x as f32, segment.grade() as f32, along.y as f32).normalize() * sign;
         Some((position, tangent))
     }
 
     /// Every vehicle on the line: which it is, where, and the way its front points.
-    pub fn vehicles(&self, world: &World) -> Vec<(VehicleId, Vec3, Vec3)> {
+    pub fn vehicles(&self, world: &World) -> Vec<(VehicleId, DVec3, Vec3)> {
         let trains: Vec<TrainId> = self.railway.trains().collect();
         let cuts: Vec<rail::CutId> = self.railway.cuts().map(|(id, _)| id).collect();
         let mut places = Vec::new();
         self.railway.train_vehicle_places(&trains, &mut places);
         self.railway.cut_vehicle_places(&cuts, &mut places);
-        let poses: HashMap<VehicleId, (Vec3, Vec3)> = places
+        let poses: HashMap<VehicleId, (DVec3, Vec3)> = places
             .iter()
             .filter_map(|place| Some((place.vehicle, self.pose(world, place)?)))
             .collect();
@@ -493,7 +493,7 @@ impl Line {
                     None => None,
                 };
                 let front = match toward {
-                    Some(toward) if toward.dot(*tangent) < 0.0 => -*tangent,
+                    Some(toward) if toward.dot(tangent.as_dvec3()) < 0.0 => -*tangent,
                     _ => *tangent,
                 };
                 (*vehicle, *position, front)
@@ -527,7 +527,7 @@ impl Line {
     }
 
     /// Where the head of the works train is, in plan.
-    pub fn works_train_at(&self, world: &World) -> Option<Vec3> {
+    pub fn works_train_at(&self, world: &World) -> Option<DVec3> {
         let first = *self.railway.train_vehicles(self.works_train?)?.first()?;
         let mut places = Vec::new();
         self.railway.train_vehicle_places(&[self.works_train?], &mut places);

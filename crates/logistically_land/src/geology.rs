@@ -193,7 +193,7 @@ impl Geology {
     }
 
     pub(crate) fn sheet(&self, terrain: &Terrain, square: Square) -> Arc<Sheet> {
-        self.sheets.get(terrain.seed(), square, || self.draw(terrain, square))
+        self.sheets.get(terrain.ground_key(), square, || self.draw(terrain, square))
     }
 
     /// Works out the grid over one square.

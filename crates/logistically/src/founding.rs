@@ -11,6 +11,7 @@
 //! What a map draws of the country is worked out along with it and kept here.
 use crate::{Launch, launcher::Launcher, sim::Sim, tool::Tool, ui::Act};
 use bevy::prelude::*;
+use logistically_land::ProjectState;
 use logistically_sim::{Country, CountryView, FoundingStage, Grain, Groundwork, SettledLandView, prepare_country};
 use std::{
     sync::{
@@ -240,7 +241,16 @@ fn found(
             let taken_in = begins.elapsed().as_secs_f32();
             info!("The country was founded in {took:.1} s and taken in in {taken_in:.3} s: {}", stages.join(", "));
             founding.drawn = Some(drawn);
-            tool.say("The country is surveyed: its rivers, roads, towns and owners are on the map (M).", time.elapsed_secs());
+            let mut news = "The country is surveyed: its rivers, roads, towns and owners are on the map (M).".to_string();
+            // Work ordered before there were owners to ask stops at their land.
+            let land = &sim.land;
+            let ordered = land.projects.iter().filter(|p| p.state() == ProjectState::UnderWay);
+            let stopped = ordered.filter(|p| sim.project_land(p.id()).is_some_and(|l| l.stops_at.is_some())).map(|p| p.name());
+            let stopped: Vec<&str> = stopped.collect();
+            if !stopped.is_empty() {
+                news += &format!(" {} must have the right to its land to go on: open it, then Land.", stopped.join(", "));
+            }
+            tool.say(news, time.elapsed_secs());
         }
         Err(why) => {
             warn!("The country was not taken in: {}", why.0);
@@ -250,8 +260,9 @@ fn found(
 }
 
 fn begin(sim: &Sim, grain: Grain, laid: Option<Laid>) -> Option<Job> {
-    // A game saved with its country has a record to go by, and the groundwork has not.
-    let fits = |laid: &Laid| grain == Grain::Full && laid.seed == sim.land.terrain.seed() && !sim.country_is_due();
+    // A game saved with its country has a record to go by, and the groundwork has not; and
+    // groundwork is laid on open ground, which a bare game does not stand on.
+    let fits = |laid: &Laid| sim.is_in_country() && grain == Grain::Full && laid.seed == sim.land.terrain.seed() && !sim.country_is_due();
     if let Some(Laid { watch, work, .. }) = laid.filter(fits) {
         let told = watch.0.clone();
         return job(watch, move || {
@@ -259,7 +270,8 @@ fn begin(sim: &Sim, grain: Grain, laid: Option<Laid>) -> Option<Job> {
             ground.finish(&mut |stage| told.begun(stage))
         });
     }
-    let commission = sim.commission_country(grain);
+    // The launcher still begins bare games, which can only have a country laid over them.
+    let commission = sim.commission_country().unwrap_or_else(|_| sim.commission_overlay(grain));
     let watch = Arc::new(Watch::default());
     let told = watch.clone();
     job(Waiting(watch), move || commission.found(&mut |stage| told.begun(stage)))

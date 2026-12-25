@@ -177,6 +177,7 @@ pub fn category_label(category: Category, income: bool) -> &'static str {
         (Fuel, _) => "Fuel",
         (Maintenance, _) => "Track upkeep and repairs",
         (Interest, _) => "Interest",
+        (Tax, _) => "Taxes",
         (Coupon, _) => "Bond coupons",
         (Capital, true) => "Capital paid in",
         (Capital, false) => "Construction and equipment",

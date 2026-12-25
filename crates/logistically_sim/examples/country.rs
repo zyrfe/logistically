@@ -28,7 +28,7 @@ fn main() {
     println!("A new game of seed {seed} in {:.2} s", start.elapsed().as_secs_f64());
     let start = Instant::now();
     let mut say = |stage: FoundingStage| eprintln!("{}...", stage.words());
-    let half = sim.commission_country(grain).groundwork(&mut say);
+    let half = sim.commission_overlay(grain).groundwork(&mut say);
     let shown = half.view();
     println!("Its rivers, settlements and provinces, ready to show, in {:.2} s", start.elapsed().as_secs_f64());
     sim.adopt_country(half.finish(&mut say)).expect("nobody has surveyed it yet");
@@ -54,7 +54,7 @@ fn main() {
     println!("\nA saved game is {:.1} MB, {:.1} of it the country's record", file.len() as f64 / 1e6, kept.bytes as f64 / 1e6);
     let mut again = Simulation::load(&mut &file[..]).expect("it can be loaded");
     let start = Instant::now();
-    again.survey_country(grain, &mut |_| {}).expect("it is due");
+    again.survey_country(&mut |_| {}).expect("it is due");
     let same = again.country_view() == Some(view) && again.digest() == sim.digest();
     println!("Loaded and founded again in {:.2} s: {}", start.elapsed().as_secs_f64(), if same { "the same" } else { "NOT THE SAME" });
 }

@@ -3,8 +3,9 @@
 //! its buttons send are carried out here, by asking the simulation.
 use crate::{
     camera::{MainCamera, Rig},
+    origin::{Origin, Pencil, spot},
     palette, projects,
-    reports::{Report, held_by},
+    reports::{self, Report, held_by},
     served::Served,
     shell::{Filling, Shell, scrolling},
     sheet::{Tone, Words},
@@ -12,10 +13,13 @@ use crate::{
     table::{self, Part, Stack},
     timetable,
     tool::{Mode, Route, Tool},
-    track_view::ring,
     ui::{Act, Buttons, Deed, Page, Pick, PointerOnUi, offer, panel, panel_node, plain},
 };
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+    window::PrimaryWindow,
+};
 use logistically_core::{Money, SiteId, TrainId};
 use logistically_rail::{TrainStatus, Whereabouts};
 use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, TownId};
@@ -162,7 +166,7 @@ fn click(
     sim: Res<Sim>,
     scripted: Res<crate::script::ScriptedPointer>,
     cursor: Res<crate::tool::Cursor>,
-    rig: Res<Rig>,
+    (rig, origin): (Res<Rig>, Res<Origin>),
     mut acts: MessageWriter<Act>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) || on_ui.0 || tool.mode != Mode::Look {
@@ -171,13 +175,14 @@ fn click(
     let (camera, eye) = *camera;
     let scripted = scripted.0.and_then(|at| {
         let height = sim.land.terrain.height_at(at.x, at.y);
-        camera.world_to_viewport(eye, Vec3::new(at.x as f32, height, at.y as f32)).ok()
+        camera.world_to_viewport(eye, origin.shown(spot(at, height))).ok()
     });
     let Some(pointer) = scripted.or_else(|| window.cursor_position()) else {
         return;
     };
     // How far outside a ball of `radius` metres at `at` the pointer is, in pixels.
-    let miss = |at: Vec3, radius: f32| {
+    let miss = |at: DVec3, radius: f32| {
+        let at = origin.shown(at);
         let centre = camera.world_to_viewport(eye, at).ok()?;
         let edge = camera.world_to_viewport(eye, at + eye.right() * radius).ok()?;
         Some(centre.distance(pointer) - centre.distance(edge).max(REACH))
@@ -207,8 +212,8 @@ fn click(
     });
 }
 
-fn ground(sim: &Sim, at: bevy::math::DVec2) -> Vec3 {
-    Vec3::new(at.x as f32, sim.land.terrain.height_at(at.x, at.y), at.y as f32)
+fn ground(sim: &Sim, at: DVec2) -> DVec3 {
+    spot(at, sim.land.terrain.height_at(at.x, at.y))
 }
 
 /// Carries out what was asked: changes of selection here, everything else by asking the
@@ -250,7 +255,7 @@ fn act(
             }
             Act::Look(east, south) => {
                 selection.follow = false;
-                rig.focus = ground(&sim, bevy::math::DVec2::new(f64::from(east), f64::from(south)));
+                rig.focus = ground(&sim, DVec2::new(f64::from(east), f64::from(south)));
                 None
             }
             Act::Speed(speed) => {
@@ -418,10 +423,18 @@ fn act(
                 }
                 said
             }
+            // How a report is set out is its own affair; the rest are orders.
+            Act::Report(ask) => {
+                if let Some(at) = reports::place_of(ask) {
+                    selection.follow = false;
+                    rig.focus = ground(&sim, at);
+                }
+                reports::order(ask, &mut sim)
+            }
             // The diagram reads these for itself.
             Act::Diagram(_) => None,
             // The launcher, the frame, the reports, the map and the plots carry these out.
-            Act::Launcher(_) | Act::Open(_) | Act::Report(_) | Act::Map(_) | Act::Plots | Act::Resize(_) => None,
+            Act::Launcher(_) | Act::Open(_) | Act::Map(_) | Act::Plots | Act::Resize(_) => None,
         };
         if let Some(said) = said {
             tool.say(said, now);
@@ -464,12 +477,12 @@ fn amount(a: &Amount) -> String {
 }
 
 /// Where the head of a train is.
-fn head_of(sim: &Sim, train: TrainId) -> Option<Vec3> {
+fn head_of(sim: &Sim, train: TrainId) -> Option<DVec3> {
     let first = *sim.line.railway.train_vehicles(train)?.first()?;
     sim.line.vehicles(&sim.land).into_iter().find(|(vehicle, ..)| *vehicle == first).map(|(_, at, _)| at)
 }
 
-fn place_of(sim: &Sim, pick: Option<Pick>) -> Option<Vec3> {
+fn place_of(sim: &Sim, pick: Option<Pick>) -> Option<DVec3> {
     match pick? {
         Pick::Train(train) => head_of(sim, train),
         Pick::Site(site) => sim.site_view(site).map(|s| ground(sim, s.at)),
@@ -603,16 +616,9 @@ fn train_card(sim: &Sim, served: &Served, tool: &Tool, selection: &Selection, ti
     // The same kind several times in a row, carrying nothing, reads as one line.
     let mut lines: Vec<(String, usize)> = Vec::new();
     for vehicle in &view.vehicles {
-        let line = if vehicle.load.is_empty() {
-            vehicle.name.clone()
-        } else {
-            let loads: Vec<String> = vehicle
-                .load
-                .iter()
-                .map(Amount::words)
-                .collect();
-            format!("{} with {}", vehicle.name, loads.join(", "))
-        };
+        let told = vehicle.load.iter().filter(|a| crate::format::worth_telling(a.quantity, a.unit));
+        let loads: Vec<String> = told.map(|a| crate::format::load(a.quantity, a.unit, &a.name)).collect();
+        let line = if loads.is_empty() { vehicle.name.clone() } else { format!("{} with {}", vehicle.name, loads.join(", ")) };
         match lines.last_mut() {
             Some((last, count)) if *last == line => *count += 1,
             _ => lines.push((line, 1)),
@@ -1203,7 +1209,7 @@ fn account_words(account: &AccountView) -> String {
 }
 
 /// Rings what is selected, so it can be found on the ground.
-fn mark(mut gizmos: Gizmos, selection: Res<Selection>, sim: Res<Sim>) {
+fn mark(mut pencil: Pencil, selection: Res<Selection>, sim: Res<Sim>) {
     match selection.pick {
         Some(Pick::Train(train)) => {
             let Some(vehicles) = sim.line.railway.train_vehicles(train) else {
@@ -1211,14 +1217,14 @@ fn mark(mut gizmos: Gizmos, selection: Res<Selection>, sim: Res<Sim>) {
             };
             for (vehicle, at, _) in sim.line.vehicles(&sim.land) {
                 if vehicles.contains(&vehicle) {
-                    ring(&mut gizmos, at - Vec3::Y * 0.5, 6.0, palette::SELECTED);
+                    pencil.ring(at - DVec3::Y * 0.5, 6.0, palette::SELECTED);
                 }
             }
         }
         Some(Pick::Site(site)) => {
             if let Some(site) = sim.site_view(site) {
                 let radius = site.half_size.max_element().max(SITE_RADIUS) as f32 * 1.2;
-                ring(&mut gizmos, ground(&sim, site.at) + Vec3::Y, radius, palette::SELECTED);
+                pencil.ring(ground(&sim, site.at) + DVec3::Y, radius, palette::SELECTED);
             }
         }
         Some(Pick::Project(_)) | None => {}

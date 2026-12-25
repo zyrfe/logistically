@@ -31,6 +31,10 @@ pub fn distance(metres: f64) -> String {
 
 /// A quantity with its unit: "1,240 t", "3.5 t".
 pub fn quantity(quantity: f64, unit: &str) -> String {
+    // Letters are light.
+    if unit.trim() == "t" && quantity > 0.0 && quantity < 0.95 {
+        return format!("{} kg", count((quantity * 1000.0).max(1.0)));
+    }
     if quantity.abs() < 10.0 && (quantity - quantity.round()).abs() > 0.05 {
         format!("{quantity:.1}{unit}")
     } else {
@@ -38,8 +42,16 @@ pub fn quantity(quantity: f64, unit: &str) -> String {
     }
 }
 
+/// Whether there is enough of it to be told of: the simulation carries parts of a person,
+/// and "0 passengers" is no load.
+pub fn worth_telling(much: f64, unit: &str) -> bool {
+    much > 0.0 && (unit.trim() != "passengers" || much >= 0.5)
+}
+
 /// What of what: "18 m3 logs", "51 passengers".
 pub fn load(much: f64, unit: &str, name: &str) -> String {
+    // Nobody travels in part.
+    let much = if unit.trim() == "passengers" { much.round() } else { much };
     let (figure, name) = (quantity(much, unit), name.to_lowercase());
     if unit.trim() != name {
         return format!("{figure} {name}");
@@ -69,6 +81,9 @@ mod tests {
         assert_eq!((change(12.0), change(-3.0), change(0.2)), ("+12".into(), "-3".into(), "0".into()));
         assert_eq!(share(0.724), "72%");
         assert_eq!((load(18.0, " m3", "Logs"), load(51.0, " passengers", "Passengers")), ("18 m3 logs".into(), "51 passengers".into()));
+        assert_eq!((quantity(0.02, " t"), quantity(2.3, " t"), quantity(0.0, " t")), ("20 kg".into(), "2.3 t".into(), "0 t".into()));
+        assert!(!worth_telling(0.3, " passengers") && worth_telling(0.6, " passengers") && worth_telling(0.02, " t"));
         assert_eq!(load(1.0, " passengers", "Passengers"), "1 passenger");
+        assert_eq!((load(3.3, " passengers", "Passengers"), load(0.02, " t", "Mail")), ("3 passengers".into(), "20 kg mail".into()));
     }
 }

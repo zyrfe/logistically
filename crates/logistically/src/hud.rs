@@ -203,7 +203,7 @@ fn figures(
 ) {
     let now = time.elapsed_secs();
     if slow.as_ref().is_none_or(|(at, ..)| now >= at + EVERY) {
-        let weather = sim.weather_at(bevy::math::DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z)));
+        let weather = sim.weather_at(rig.plan());
         let sky = match () {
             () if weather.falling > 0.0 && weather.snowing => ", snowing",
             () if weather.falling > 0.0 => ", raining",

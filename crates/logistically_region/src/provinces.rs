@@ -200,7 +200,7 @@ impl Provinces {
     /// country always give the same provinces.
     pub fn found(
         seed: u64,
-        ground: &dyn Ground,
+        ground: &(dyn Ground + Sync),
         waters: &dyn Waters,
         courses: &Courses,
         settlements: &[Settlement],

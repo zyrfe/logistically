@@ -386,7 +386,7 @@ impl Simulation {
         if timetable.not_before.len() > service.stops.len() {
             return Err(Refusal::new("The timetable has more stops than the service."));
         }
-        Ok(())
+        self.refuse_sundays(train, timetable)
     }
 
     fn book(&mut self, train: TrainId, timetable: Timetable, insisted: bool) -> Outcome<()> {
@@ -442,6 +442,11 @@ impl Simulation {
         if !self.services.contains_key(&train) {
             return Err(no_service());
         }
+        let asked_for = days;
+        let days = self.lawful_days(train, days);
+        if days.is_empty() && !asked_for.is_empty() {
+            return Err(Refusal::new("No train may run on a Sunday on that way."));
+        }
         let turn = self
             .turn_time(train)
             .ok_or_else(|| Refusal::new("There is no way along the track between the stops of that service."))?;
@@ -493,6 +498,9 @@ impl Simulation {
             // What would work comes first: a page may have room for little more.
             if workings.iter().any(|w| !w.conflicts.is_empty()) {
                 words.splice(0..0, self.fewer_that_are_clear(train, &fit, asked_turns, by, each, &busy));
+            }
+            if days != asked_for {
+                words.insert(0, "Sundays are left out: a province on the way allows no trains then.".into());
             }
             words.extend(self.no_time_words(&workings));
             words.extend(self.meeting_words(train, &workings));

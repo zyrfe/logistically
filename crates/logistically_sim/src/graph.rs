@@ -194,6 +194,19 @@ pub struct GraphBooking {
     pub far: f64,
 }
 
+/// Track shut or slowed, as [`Simulation::closures`] tells of it: a rectangle on the graph.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GraphClosure {
+    pub from: GameTime,
+    /// The end of the graph, if nobody can say when it will be over.
+    pub to: GameTime,
+    pub near: f64,
+    pub far: f64,
+    /// Trains may pass, but slowly.
+    pub slowed: bool,
+    pub words: String,
+}
+
 /// Two trains booked on one section at once: a rectangle on the graph.
 #[derive(Clone, PartialEq, Debug)]
 pub struct GraphConflict {
@@ -226,6 +239,8 @@ pub struct TrainGraphView {
     /// booked at the time, whatever has been booked since; so are the conflicts.
     pub bookings: Vec<GraphBooking>,
     pub conflicts: Vec<GraphConflict>,
+    /// Track along the way that is shut or slowed in this time, snow apart.
+    pub closures: Vec<GraphClosure>,
     /// Kept clear of other trains before and after each booking.
     pub margin: Span,
 }
@@ -515,7 +530,23 @@ impl Simulation {
         calls.sort_by_key(|c| c.arrived);
         let (bookings, conflicts) = self.booked_on(&line, from, to);
         let margin = Span(self.rules.booking_margin);
-        Ok(TrainGraphView { from, to, length: distances[distances.len() - 1], stations, paths, calls, bookings, conflicts, margin })
+        let closures = self
+            .closures()
+            .into_iter()
+            .filter_map(|c| {
+                let ends = c.reaches.iter().flat_map(|(edge, a, b)| {
+                    let segment = self.land.track.edge(*edge).map(|e| e.segment);
+                    segment.into_iter().flat_map(move |s| [s.point(*a), s.point(*b)])
+                });
+                let along: Vec<f64> = ends.filter_map(|at| line.locate(at)).collect();
+                let near = along.iter().copied().reduce(f64::min)?;
+                let far = along.iter().copied().reduce(f64::max)?;
+                let begins = c.since.unwrap_or(from).max(from);
+                let ends = c.until.unwrap_or(to).min(to);
+                (begins < ends).then_some(GraphClosure { from: begins, to: ends, near, far, slowed: c.limit.is_some(), words: c.words })
+            })
+            .collect();
+        Ok(TrainGraphView { from, to, length: distances[distances.len() - 1], stations, paths, calls, bookings, conflicts, closures, margin })
     }
 
     /// What is booked along a run between two times, and what conflicts there.

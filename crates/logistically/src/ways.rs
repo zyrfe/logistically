@@ -3,7 +3,8 @@
 //! by side, what could be added to guard it, whose land it takes and what threatens it. All
 //! of it is the simulation's one answer (`Simulation::inquire_project`), put into words here
 //! and, for the lots and the hazard looked at, drawn on the ground. The land and the hazards
-//! are in `ways/country.rs`.
+//! are in `ways/country.rs`, and the dealings with owners and provinces in
+//! `ways/dealing.rs`.
 //!
 //! An appraisal takes an estimate for every way of building every site, so it is made on
 //! another thread when the tab is opened or the plan changes. While one is being made the
@@ -24,8 +25,10 @@ use logistically_sim::{CountryView, ProjectAnswer};
 use std::{thread::JoinHandle, time::Instant};
 
 mod country;
+mod dealing;
 
-pub use country::Marks;
+pub use country::{Marks, unsurveyed};
+pub use dealing::{Dealing, dealt_words, order, stop_words};
 
 /// How stale the dates in an appraisal may grow by the clock before it is made again, and
 /// the least real seconds between two of the same plan.
@@ -85,9 +88,8 @@ pub struct Around<'a> {
 #[derive(Default)]
 pub struct Ways {
     section: Section,
-    /// The owner and the hazard looked at, and whether every owner is listed.
+    /// The owner and the hazard looked at.
     owner: Option<u64>,
-    all_owners: bool,
     threat: Option<country::Struck>,
     /// Goes up whenever what is drawn on the ground may have changed.
     changes: u64,
@@ -215,7 +217,7 @@ impl Ways {
     }
 
     /// Everything on the tab.
-    pub fn tab(&self, sim: &Sim, project: &Project, plan: u64, around: &Around) -> Vec<Block> {
+    pub fn tab(&self, sim: &Sim, project: &Project, plan: u64, dealing: &Dealing, around: &Around) -> Vec<Block> {
         let plan = with_country(sim, plan);
         if sim.land.rules.labour.is_none() {
             return vec![quiet("Ways of building are weighed only where the work is done by gangs.")];
@@ -249,7 +251,7 @@ impl Ways {
             }
             _ if sim.country().is_none() => out.extend(country::unsurveyed(around)),
             _ if answer.lines.is_empty() => out.push(working()),
-            Section::Land => out.extend(self.land(answer, around)),
+            Section::Land => out.extend(self.land(sim, project.id(), dealing, answer, around)),
             Section::Hazards => out.extend(self.hazards(sim, answer, fresh)),
         }
         out
@@ -482,10 +484,23 @@ fn ways_of(site: &Weighed, fresh: bool) -> Vec<Block> {
         out.push(quiet(&lines.join("\n")));
     }
     out.push(Block::Row(
-        Words::toned(site.why.clone(), Tone::Quiet),
+        Words::toned(why_chosen(site), Tone::Quiet),
         if site.why == BY_COMPANY { offered(fresh, ask("Leave to the engineer", Ask::Unchoose(site.edge, site.site))) } else { Vec::new() },
     ));
     out
+}
+
+/// Why the way chosen was, by its name: the line stands under the last of the ways, and
+/// would be read as being about that one.
+fn why_chosen(site: &Weighed) -> String {
+    match site.ways.iter().find(|way| way.chosen) {
+        Some(way) if site.why != BY_COMPANY => {
+            let mut why = site.why.chars();
+            let first = why.next().map(|c| c.to_ascii_lowercase());
+            format!("{}: {}{}", way.name, first.into_iter().collect::<String>(), why.as_str())
+        },
+        _ => site.why.clone(),
+    }
 }
 
 /// How the land's appraisal says that the player chose a way.

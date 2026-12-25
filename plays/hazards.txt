@@ -1,0 +1,23 @@
+# What the country does to the opening's two lines: a flood that shuts one of them, on the
+# map, the line diagram and in the hazard record; then snow fences ordered against the
+# drifts, and what they will cost to keep. Play the opening first:
+#
+#   cargo run -- --speed paused --play plays/opening.txt --play plays/hazards.txt --shot shots/hazards.png
+#
+# The country is the coarse one of `country:preview`, so that it takes seconds and not a
+# minute. It leaves pictures beside that one, all named hazards-something.
+
+country:preview, wait:10
+until:1871-6-20, wait:10
+key:u, wait:20, press:Hazards, wait:20, shot:hazards-shut
+key:m, wait:20, press:Our line, wait:60, shot:hazards-map
+key:m, wait:10, select-train:1, wait:20, press:Line diagram, wait:40, press:Show a week, wait:40, shot:hazards-diagram
+press:Hide diagram, wait:10
+
+key:u, wait:20, press:Hazards, wait:20, press:Snow drifts, wait:20, shot:hazards-stretch
+press:Snow fence, wait:20, shot:hazards-asked
+press:Yes, wait:20
+days:40, wait:10
+press:Structures, wait:20, press:Snow fence, wait:20, press:Renew it, wait:20, shot:hazards-structures
+press:No, wait:10, press:Renew everything, wait:20
+notes

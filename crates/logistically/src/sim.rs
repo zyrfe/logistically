@@ -9,6 +9,7 @@
 //! own (a `Local`) can compare [`Sim::generation`] instead.
 use crate::{
     Launch,
+    ground::SnowAfar,
     launcher::{BACKDROP_DAYS, START_YEAR},
 };
 use bevy::ecs::schedule::ScheduleLabel;
@@ -17,7 +18,11 @@ use bevy::math::DVec2;
 use logistically_core::{GameTime, Span};
 use logistically_land::{World as Land, alignment::direction};
 use logistically_sim::Simulation;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 /// The most game hours simulated in one frame, so a slow frame cannot snowball.
 const MOST_HOURS_PER_FRAME: f64 = 12.0;
@@ -287,7 +292,7 @@ impl Plugin for SimPlugin {
         app.insert_resource(Sim::new(game, speed))
         .init_schedule(Replaced)
         .add_systems(Replaced, |mut line: ResMut<crate::ground::SnowLine>| line.0 = None)
-        .add_systems(Update, ((speed_keys, tick).chain(), snow_line.after(tick)));
+        .add_systems(Update, ((speed_keys, tick).chain(), (snow_line, snow_afar).chain().after(tick)));
     }
 }
 
@@ -348,6 +353,76 @@ pub fn tick(time: Res<Time>, mut sim: ResMut<Sim>) {
 /// How often the ground is told where the snow lies, in real seconds. The line moves
 /// with the weather, which is slow beside a frame.
 const SNOW_EVERY: f32 = 0.5;
+/// From this far off, in metres, a view takes in country with a snow line of its own.
+const SNOW_AFAR_FROM: f32 = 8_000.0;
+/// How far the game's clock goes before the snow lines of the whole map are worked out again.
+const SNOW_AFAR_EVERY: Span = Span::hours(6);
+
+type SnowTold = dyn Fn(GameTime, DVec2) -> Option<f64> + Send + Sync;
+
+/// The working out of the snow lines for the whole map, which takes some seconds the first
+/// time in a year and is done on threads of its own with a copy of the climate.
+#[derive(Default)]
+struct SnowSurvey {
+    /// What tells the snow line at a time and place, by the number of the world.
+    climate: Option<(u32, Arc<SnowTold>)>,
+    /// When the lines there are were true.
+    known: Option<GameTime>,
+    work: Option<(GameTime, JoinHandle<Vec<Option<f32>>>)>,
+}
+
+fn snow_lines(climate: &SnowTold, at: GameTime) -> Vec<Option<f32>> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut lines = vec![None; SnowAfar::COUNT];
+    let share = SnowAfar::COUNT.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (n, lines) in lines.chunks_mut(share).enumerate() {
+            scope.spawn(move || {
+                for (i, line) in lines.iter_mut().enumerate() {
+                    *line = climate(at, SnowAfar::place(n * share + i)).map(|height| height as f32);
+                }
+            });
+        }
+    });
+    lines
+}
+
+/// Keeps the snow lines for country far off, while the view is one that shows it. Until
+/// they are known for a world the whole of it has the one where the camera looks. A run
+/// that plays a script waits for them, so that its pictures are always the same.
+fn snow_afar(
+    sim: Res<Sim>,
+    launch: Res<Launch>,
+    rig: Res<crate::camera::Rig>,
+    line: Res<crate::ground::SnowLine>,
+    mut afar: ResMut<SnowAfar>,
+    mut survey: Local<SnowSurvey>,
+) {
+    let survey = &mut *survey;
+    if survey.climate.as_ref().is_none_or(|(world, _)| *world != sim.generation) {
+        let sky = sim.climate().clone();
+        let told: Arc<SnowTold> = Arc::new(move |at, place| sky.snow_line(at, place.x, place.y));
+        *survey = SnowSurvey { climate: Some((sim.generation, told)), ..default() };
+    }
+    if survey.known.is_none() {
+        (0..SnowAfar::COUNT).for_each(|i| SnowAfar::note(afar.reborrow(), i, line.0));
+    }
+    let now = sim.now();
+    if survey.work.is_none()
+        && rig.distance > SNOW_AFAR_FROM
+        && survey.known.is_none_or(|known| now - known >= SNOW_AFAR_EVERY)
+        && let Some((_, climate)) = &survey.climate
+    {
+        let climate = climate.clone();
+        survey.work = Some((now, std::thread::spawn(move || snow_lines(&*climate, now))));
+    }
+    if let Some((at, work)) = survey.work.take_if(|(_, work)| launch.scripted() || work.is_finished()) {
+        survey.known = Some(at);
+        for (i, line) in work.join().unwrap_or_default().into_iter().enumerate() {
+            SnowAfar::note(afar.reborrow(), i, line);
+        }
+    }
+}
 
 /// Tells the ground the height above which snow lies where the camera is looking, from
 /// the simulation's climate.
@@ -367,7 +442,7 @@ fn snow_line(
     *told = Some(sim.generation);
     let lies = sim
         .climate()
-        .snow_line(sim.now(), f64::from(rig.focus.x), f64::from(rig.focus.z))
+        .snow_line(sim.now(), rig.focus.x, rig.focus.z)
         .map(|height| height as f32);
     if line.0 != lies {
         line.0 = lies;

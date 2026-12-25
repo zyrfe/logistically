@@ -220,7 +220,7 @@ fn by_lines(web: &Web, land: &mut Land, lines: &Lines, guide: &[DVec2]) -> Optio
             if far < 0.5 {
                 return 0.0;
             }
-            let cost = land.along_line(p, q, None, 1.0);
+            let cost = land.along_line(p, q, None, 1.0, f64::INFINITY);
             let road = [0.25, 0.5, 0.75].into_iter().all(|t| web.nearest(p.lerp(q, t), 1.0).is_some());
             let astray = lattice.astray((p + q) / 2.0);
             if astray > room {

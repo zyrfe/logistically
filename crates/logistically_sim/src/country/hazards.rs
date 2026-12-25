@@ -166,11 +166,12 @@ impl Country {
     /// Looks at a line with the desk: what the last line's surveyors read is not read again.
     fn at_the_desk<T>(&self, line: &Line, ask: impl FnOnce(&mut Desk, &hazards::Country) -> T) -> T {
         let earth = |at: DVec2| self.earth(at);
-        let banks = hazards::banks(&self.waters);
+        let water = self.water();
+        let banks = |at: DVec2| water.bank(at);
         let country = hazards::Country {
             earth: Some(&earth),
             banks: Some(&banks),
-            ..hazards::Country::new(&self.ground, &self.sky, &self.waters)
+            ..hazards::Country::new(&self.cut, &self.sky, &water)
         };
         // A desk left by a panic is only half-read work: begin again.
         let mut desk = self.desk.lock().unwrap_or_else(|broken| {
@@ -186,7 +187,7 @@ impl Country {
     /// The soil, the rock and the trees at a point, as nature left them: what the company
     /// has dug or felled is not seen.
     fn earth(&self, at: DVec2) -> Earth {
-        let earth = self.cover.earth_at(&self.ground, at.x, at.y);
+        let earth = self.cover.earth_at(&self.cut, at.x, at.y);
         Earth { soil: earth.soil_depth, rock: earth.bare_rock, wooded: earth.trees }
     }
 

@@ -1,33 +1,56 @@
-//! The country at large round the company's own district: its rivers, settlements,
-//! provinces, holdings and roads, founded from the seed, and the questions a railway asks
-//! of it when it draws a line.
+//! The country at large: its rivers, settlements, provinces, holdings and roads, founded
+//! from the seed, and the questions a railway asks of it when it draws a line.
 //!
-//! A [`Country`] is worked out and never saved. It takes many seconds to found, so no
-//! simulation makes one unasked: [`Simulation::survey_country`] does it at once, or
-//! [`Simulation::commission_country`] gives a [`Commission`] that another thread can found
-//! and [`Simulation::adopt_country`] takes in. What has happened to the country since is
-//! kept in a [`CountryRecord`], which is saved. A loaded game has the record and not yet
-//! the country: the same three calls bring it back as it was. Until then, and in a game
-//! that never asked for one, everything else goes on without it.
+//! A game is one of two kinds, fixed when it is made. A bare game ([`Simulation::new`]) has
+//! no country: its land has the old home in the middle, and it makes up its own few towns.
+//! A game in a country ([`Simulation::in_country`]) is played on the open land a country was
+//! founded on, and its towns are the country's settlements. For tests, a bare game can have
+//! a country laid over it ([`Simulation::lay_country_over`]).
 //!
+//! A [`Country`] is worked out and never saved. It takes many seconds to found, so it can be
+//! done on another thread: a [`Commission`] is everything that takes. What has happened to
+//! the country since is kept in a [`CountryRecord`], which is saved. A loaded game has the
+//! record and not yet the country: [`Simulation::commission_country`] and
+//! [`Simulation::adopt_country`], or [`Simulation::survey_country`] here and now, bring it
+//! back as it was. A game played in the country waits for it; one with a country laid over
+//! it goes on without.
+//!
+//! - `home`: where a company begins in a country.
+//! - `settle`: a game in a country: its towns, prospects and first track.
 //! - `names`: what the settlements are called.
 //! - `views`: the country as plain data for a map.
 //! - `land`: who holds the land along a line, and what they would take for it.
 //! - `hazards`: what the weather and the ground may do to a line.
 //! - `project`: all of it at once for a planned project, with what it takes to build.
 //! - `strikes`: what they do to the open line, and putting it right.
+//! - `dealings`: asking the owners for the land, or having it taken by law.
+//! - `possession`: what ground the gangs may work on.
+//! - `charters`: what the governments give, charge and forbid.
+//! - `waters`: the surveyed rivers and lakes handed over to be cut into the ground, and
+//!   asked about as they lie there.
 //! - `words`: laws, titles and tempers in words.
+mod charters;
+mod dealings;
 mod hazards;
+mod home;
 mod land;
 mod names;
+mod possession;
 mod project;
+mod settle;
 pub(crate) mod strikes;
 mod views;
+mod waters;
 mod words;
 
+pub use charters::{CharterView, GrantsView};
+pub(crate) use dealings::Dealings;
+pub use dealings::{CharterWanted, DealingView, LandState, LineDealt, LotStateView, ProjectLandView, RightHeldView};
 pub use hazards::{HazardView, HazardsView, RemedyView};
+pub use home::HomeChoice;
 pub use land::{ClaimView, HolderKind, LineLandView, LineProvinceView, LotLandView, RightView};
 pub use project::{ProjectAnswer, ProjectLine};
+pub use settle::HomeView;
 pub use strikes::{ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent};
 pub(crate) use strikes::{Reach, Strikes, time_words};
 pub use views::{
@@ -35,12 +58,14 @@ pub use views::{
     SettlementView,
 };
 
+pub use waters::surveyed_water;
+
 use crate::rules::CountryRules;
 use crate::{Outcome, Refusal, Simulation};
 use glam::DVec2;
 use logistically_climate::Climate;
 use logistically_core::TownId;
-use logistically_land::{Cover, Terrain, WORLD_HALF};
+use logistically_land::{Cover, Terrain, Watercourses, WORLD_HALF};
 use logistically_region::holdings::{self, Draw, Holdings};
 use logistically_region::viability::{self, Attraction, Rank, Settlement, Viability};
 use logistically_region::{Courses, Hydrology, Place, Provinces, Roads, hydrology, provinces, roads};
@@ -93,7 +118,7 @@ impl FoundingStage {
     }
 }
 
-/// One of the simulation's own towns, as the country was told of it.
+/// One of a bare game's own towns, as the country laid over it was told of it.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct HomeTown {
     pub town: TownId,
@@ -107,6 +132,7 @@ pub struct HomeTown {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct CountryRecord {
     pub grain: Grain,
+    /// The towns of the bare game it was laid over. None in a game played in the country.
     pub homes: Vec<HomeTown>,
     pub holdings: holdings::Record,
     pub roads: roads::Record,
@@ -122,6 +148,8 @@ pub struct Commission {
     /// The year to carry it forward to.
     year: i32,
     grain: Grain,
+    /// Whether it is founded on the open land, and not on a bare game's.
+    open: bool,
     climate: Climate,
     homes: Vec<HomeTown>,
     rules: CountryRules,
@@ -148,7 +176,11 @@ pub struct Groundwork {
     grain: Grain,
     rules: CountryRules,
     record: Option<CountryRecord>,
+    /// The ground the survey was made on, with no river cut into it, and the same with the
+    /// rivers cut, which is what a game is played on. A bare game's land is never cut, and
+    /// then the two are alike.
     ground: Terrain,
+    cut: Terrain,
     sky: Climate,
     waters: Hydrology,
     courses: Courses,
@@ -165,8 +197,10 @@ pub struct Country {
     begins: i32,
     grain: Grain,
     rules: CountryRules,
-    /// The untouched ground: what the company digs changes nothing here.
+    /// The untouched ground as it was surveyed, and with the rivers cut into it: what the
+    /// company digs changes nothing here.
     ground: Terrain,
+    cut: Terrain,
     /// What grew on it before anybody felled any.
     cover: Cover,
     sky: Climate,
@@ -182,7 +216,27 @@ pub struct Country {
     timings: Vec<(FoundingStage, f64)>,
 }
 
+/// The ground a country is founded on, and a game in one is played on.
+fn open_ground(seed: u32) -> Terrain {
+    Terrain::open(seed)
+}
+
 impl Commission {
+    /// The country of a new game with this seed, as it is on the game's first day.
+    pub fn of(seed: u32, start_year: i32, grain: Grain) -> Commission {
+        Commission {
+            seed,
+            begins: start_year,
+            year: start_year,
+            grain,
+            open: true,
+            climate: home::opening_sky(seed, start_year),
+            homes: Vec::new(),
+            rules: CountryRules::default(),
+            record: None,
+        }
+    }
+
     pub fn grain(&self) -> Grain {
         self.grain
     }
@@ -195,19 +249,25 @@ impl Commission {
     /// Founds as much of the country as a map of it at the start of a game needs: the rivers,
     /// the settlements and the provinces. [`Groundwork::finish`] does the rest.
     pub fn groundwork(self, begun: &mut dyn FnMut(FoundingStage)) -> Groundwork {
-        let Commission { seed, begins, year, grain, climate: sky, homes, rules, record } = self;
+        let Commission { seed, begins, year, grain, open, climate: sky, homes, rules, record } = self;
         let wide = u64::from(seed);
-        let ground = Terrain::new(seed);
+        let ground = if open { open_ground(seed) } else { Terrain::new(seed) };
         let mut clock = Clock { begun, timings: Vec::new() };
 
-        let (waters, courses) = clock.time(FoundingStage::Rivers, || {
+        let (waters, courses, cut) = clock.time(FoundingStage::Rivers, || {
             let rules = match grain {
                 Grain::Preview => hydrology::Rules::preview(),
                 Grain::Full => hydrology::Rules::default(),
             };
             let waters = Hydrology::survey(&ground, &sky, WORLD_HALF, &rules);
             let courses = Courses::of(&waters);
-            (waters, courses)
+            let cut = if open {
+                let (rivers, lakes) = surveyed_water(&waters);
+                Terrain::carved(Arc::new(Watercourses::fit(seed, WORLD_HALF, &rivers, &lakes)))
+            } else {
+                ground.untouched()
+            };
+            (waters, courses, cut)
         });
         let living = viability::Rules::default();
         let mut viability =
@@ -231,7 +291,7 @@ impl Commission {
         });
         let timings = clock.timings;
         Groundwork {
-            seed, begins, year, grain, rules, record, ground, sky, waters, courses, viability, homes, places, provinces, timings,
+            seed, begins, year, grain, rules, record, ground, cut, sky, waters, courses, viability, homes, places, provinces, timings,
         }
     }
 }
@@ -250,7 +310,7 @@ impl Groundwork {
     /// [`Commission::found`] gives.
     pub fn finish(self, begun: &mut dyn FnMut(FoundingStage)) -> Country {
         let Groundwork {
-            seed, begins, year, grain, rules, record, ground, sky, waters, courses, viability, homes, places, provinces, timings,
+            seed, begins, year, grain, rules, record, ground, cut, sky, waters, courses, viability, homes, places, provinces, timings,
         } = self;
         let wide = u64::from(seed);
         let settlements: Vec<Settlement> = places.iter().map(|p| p.settlement.clone()).collect();
@@ -288,6 +348,7 @@ impl Groundwork {
             grain,
             rules,
             ground,
+            cut,
             sky,
             waters,
             viability,
@@ -342,19 +403,16 @@ fn gather(seed: u64, settlements: Vec<Settlement>, homes: &[HomeTown], living: &
     own.chain(homes).collect()
 }
 
-/// Founds the country of a new game with this seed, with no simulation at hand: the same
-/// one that [`Simulation::survey_country`] gives on the game's first day. It lays out a
-/// new game to find where the home towns are.
+/// Founds the country of a new game with this seed, with no simulation at hand.
 pub fn found_country(seed: u32, start_year: i32, grain: Grain, begun: &mut dyn FnMut(FoundingStage)) -> Country {
-    Simulation::new(seed, start_year).commission_country(grain).found(begun)
+    Commission::of(seed, start_year, grain).found(begun)
 }
 
 /// The first half of the country of a new game with this seed, at the full grain. A screen
-/// for choosing a seed keeps it, shows its [`Groundwork::view`], and once the game is begun
-/// finishes it on another thread for [`Simulation::adopt_country`]. The game must begin with
-/// the same seed and year.
+/// for choosing a seed keeps it, shows its [`Groundwork::view`] and its [`Groundwork::home`],
+/// and makes the game of it with [`Simulation::in_country`].
 pub fn prepare_country(seed: u32, start_year: i32, begun: &mut dyn FnMut(FoundingStage)) -> Groundwork {
-    Simulation::new(seed, start_year).commission_country(Grain::Full).groundwork(begun)
+    Commission::of(seed, start_year, Grain::Full).groundwork(begun)
 }
 
 /// The country a new game with this seed will have, as [`prepare_country`] finds it: its
@@ -423,7 +481,7 @@ impl Simulation {
     /// The country to be changed. An inquiry on another thread may still be reading it (see
     /// [`Simulation::inquire_project`]): then this waits the second or two it takes, so that
     /// what changes and when never hangs on how fast the machine is. It is asked for once a
-    /// year and when a terminal opens.
+    /// year, when a terminal opens and when land is conveyed.
     fn country_mut(&mut self) -> Option<&mut Country> {
         let country = self.country.as_mut()?;
         while Arc::get_mut(country).is_none() {
@@ -438,9 +496,23 @@ impl Simulation {
         self.country.is_none() && self.country_record.is_some()
     }
 
-    /// What it takes to found this game's country, to be done anywhere. A game that has had
-    /// its country surveyed before gets the same one again, whatever grain is asked for.
-    pub fn commission_country(&self, grain: Grain) -> Commission {
+    /// What it takes to found this game's country again, to be done anywhere. Refused in a
+    /// bare game, which never had one.
+    pub fn commission_country(&self) -> Outcome<Commission> {
+        match &self.country_record {
+            Some(record) => Ok(self.commission(record.grain)),
+            None => Err(Refusal::new("This game has no country round it, and cannot be given one: begin a new game in a country.")),
+        }
+    }
+
+    /// What it takes to found a country to be laid over a bare game, for tests: see
+    /// [`Simulation::lay_country_over`]. A game that has its country already, or had one
+    /// before it was saved, gets the same one again whatever grain is asked for.
+    pub fn commission_overlay(&self, grain: Grain) -> Commission {
+        self.commission(grain)
+    }
+
+    fn commission(&self, grain: Grain) -> Commission {
         let record = self.country_record.clone();
         let homes = match &record {
             Some(record) => record.homes.clone(),
@@ -460,6 +532,7 @@ impl Simulation {
             begins: self.first_year(),
             year: self.calendar().date(self.now()).year,
             grain: record.as_ref().map_or(grain, |r| r.grain),
+            open: self.is_in_country(),
             climate: self.climate.clone(),
             homes,
             rules: self.rules.country.clone(),
@@ -476,9 +549,13 @@ impl Simulation {
         if country.seed != self.land.terrain.seed() || country.begins != self.first_year() {
             return Err(Refusal::new("That is the country of another game."));
         }
+        if country.ground.is_open() != self.is_in_country() {
+            return Err(Refusal::new("That country lies on other ground than this game's: begin a new game in it."));
+        }
         if self.country.is_some() {
             return Err(Refusal::new("The country has been surveyed already."));
         }
+        let rivers = country.watercourses().cloned();
         match &self.country_record {
             Some(record) => {
                 if record.grain != country.grain || record.homes != country.homes {
@@ -495,20 +572,39 @@ impl Simulation {
                 for at in self.stations.iter().map(|s| s.at).collect::<Vec<_>>() {
                     self.country_draws_to(at);
                 }
+                self.charter_what_stands();
                 self.strikes.line_changed();
             }
+        }
+        // A saved game's own ground has no rivers in it until now.
+        if let Some(rivers) = rivers {
+            self.land.terrain.set_watercourses(rivers);
         }
         self.look_over_line();
         Ok(())
     }
 
-    /// Founds the country here and now, which takes many seconds at the full grain. `begun`
-    /// is told of each stage as it begins.
-    pub fn survey_country(&mut self, grain: Grain, begun: &mut dyn FnMut(FoundingStage)) -> Outcome<()> {
+    /// Founds a loaded game's country again here and now, which takes many seconds at the full
+    /// grain. `begun` is told of each stage as it begins. Refused in a bare game.
+    pub fn survey_country(&mut self, begun: &mut dyn FnMut(FoundingStage)) -> Outcome<()> {
         if self.country.is_some() {
             return Err(Refusal::new("The country has been surveyed already."));
         }
-        let country = self.commission_country(grain).found(begun);
+        let country = self.commission_country()?.found(begun);
+        self.adopt_country(country)
+    }
+
+    /// Lays a country over a bare game, here and now: a quick way for tests and scripted
+    /// plays to have owners, governments and hazards beside the towns and track they know.
+    /// It is no country to play in. It is founded on the bare game's own land, the old home
+    /// and all, and the two disagree about the middle of the map: a lake or a river of the
+    /// country may lie where the game has dry ground and a town, and the country's
+    /// settlements stand beside the game's own towns without the game knowing of them.
+    pub fn lay_country_over(&mut self, grain: Grain, begun: &mut dyn FnMut(FoundingStage)) -> Outcome<()> {
+        if self.country.is_some() {
+            return Err(Refusal::new("The country has been surveyed already."));
+        }
+        let country = self.commission_overlay(grain).found(begun);
         self.adopt_country(country)
     }
 
@@ -536,9 +632,16 @@ impl Simulation {
 
 /// Asking about the country, which answers nothing until it has been surveyed.
 impl Simulation {
-    /// The whole country for a map: see [`Country::view`].
+    /// The whole country for a map: see [`Country::view`]. In a game played in the country the
+    /// settlements that are simulated towns are marked as the simulation's own.
     pub fn country_view(&self) -> Option<CountryView> {
-        Some(self.country()?.view())
+        let mut view = self.country()?.view();
+        if self.is_in_country() {
+            for place in &mut view.settlements {
+                place.own = self.towns.town(place.id).is_some();
+            }
+        }
+        Some(view)
     }
 
     /// Who holds the land along a line, what each would let the company have, and what the

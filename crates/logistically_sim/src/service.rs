@@ -127,6 +127,8 @@ pub(crate) struct Journey {
     return_share: f64,
     gap: f64,
     lateness: f64,
+    /// Dollars.
+    fare: f64,
     pub hours: f64,
 }
 
@@ -341,6 +343,7 @@ impl Simulation {
             return_share: returns as f64 / days.len() as f64,
             gap,
             lateness,
+            fare: self.fare_between(a, b),
             hours: 0.0,
         };
         journey.hours = self.weigh(&journey);
@@ -351,7 +354,7 @@ impl Simulation {
     fn weigh(&self, j: &Journey) -> f64 {
         let r = &self.rules;
         let gap = j.gap * if j.booked { r.booked_gap_weighs } else { r.unbooked_gap_weighs };
-        r.station_hours + j.run + r.fare / r.hour_worth + gap + j.lateness + r.night_away_hours * (1.0 - j.return_share)
+        r.station_hours + j.run + j.fare / r.hour_worth + gap + j.lateness + r.night_away_hours * (1.0 - j.return_share)
     }
 
     /// People of one town who go to another and back in a month, on a journey like this.
@@ -526,7 +529,9 @@ impl Simulation {
         let seen = self.days_seen(terminal, None, most);
         let calls: Vec<&CallRecord> = self.service.calls.iter().filter(|c| c.terminal == terminal).collect();
         let calendar = self.calendar();
-        let days_served = calls.iter().map(|c| calendar.midnight(c.left).0).collect::<BTreeSet<_>>().len() as u32;
+        // The days looked back over touch one more date than there are days.
+        let days_seen = (seen.round() as u32).max(1);
+        let days_served = calls.iter().map(|c| calendar.midnight(c.left).0).collect::<BTreeSet<_>>().len().min(days_seen as usize) as u32;
         let weeks = (seen / WEEK_DAYS).max(1.0);
         let goods = self
             .sent_from()
@@ -534,7 +539,8 @@ impl Simulation {
             .filter(|(s, _)| *s == site)
             .map(|(_, c)| {
                 let sum = |what: fn(&Offered) -> f64| -> f64 {
-                    calls.iter().flat_map(|r| &r.offered).filter(|o| o.commodity == c).map(what).sum::<f64>() / weeks
+                    // A sum of nothing is minus nothing.
+                    calls.iter().flat_map(|r| &r.offered).filter(|o| o.commodity == c).map(what).sum::<f64>() / weeks + 0.0
                 };
                 let (space, carried) = (sum(|o| o.space), sum(|o| o.loaded));
                 let standing = self.standing_for(site, c);
@@ -572,7 +578,7 @@ impl Simulation {
         let mut words = if calls.is_empty() {
             "No train has called here lately".to_string()
         } else {
-            format!("{calls_a_week:.0} trains a week; one called on {days_served} of the last {seen:.0} days")
+            format!("{calls_a_week:.0} trains a week; one called on {days_served} of the last {days_seen} days")
         };
         if booked > 0 {
             words += &format!(". Of the last {booked} booked, {on_time} left on time");
@@ -587,7 +593,7 @@ impl Simulation {
             terminal,
             calls_a_week,
             days_served,
-            days_seen: seen.round() as u32,
+            days_seen,
             goods,
             booked,
             on_time,

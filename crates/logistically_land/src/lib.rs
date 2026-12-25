@@ -8,6 +8,7 @@
 //! - [`noise`] and [`terrain`]: the ground. A deterministic generator gives the untouched
 //!   land anywhere; only tiles that have been dug or filled are stored.
 //! - [`relief`]: the shape of the country at large: coasts, mountain belts, plains.
+//! - [`watercourses`]: rivers and lakes fitted to the ground and cut into it.
 //! - [`alignment`]: one piece of track centreline, a straight or a circular arc on a
 //!   steady grade.
 //! - [`earthworks`]: fitting the ground to an alignment, and measuring what that moves.
@@ -54,6 +55,7 @@ pub mod structure;
 pub mod tally;
 pub mod terrain;
 pub mod track;
+pub mod watercourses;
 pub mod world;
 
 pub use alignment::Segment;
@@ -83,6 +85,7 @@ pub use structure::{Bent, Design, Portal, Structure, StructureKind};
 pub use tally::{Costs, Tally};
 pub use terrain::{CELL, Mark, SampleRect, Sampler, StoredTile, TILE, Terrain, WORLD_HALF};
 pub use track::{Edge, EdgeId, EdgeState, End, Node, NodeId, Side, TrackGraph};
+pub use watercourses::{Water, WaterKind, Watercourses};
 pub use world::{
     Anchor, Attach, Built, Company, Event, Job, JobStatus, Piece, Pose, Problem, Proposal,
     Quote, Railhead, TrackPoint, World,

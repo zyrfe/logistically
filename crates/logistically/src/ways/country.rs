@@ -1,20 +1,22 @@
 //! Whose land a planned line takes and what threatens it: two parts of the tab that weighs
 //! the ways to build it, and what is drawn of them on the ground.
-use super::{Around, Section, Ways, cannot, heading, offered, quiet, warn};
+use super::{Around, Dealing, Section, Ways, cannot, heading, offered, quiet};
 use crate::{
     palette,
-    projects::{Ask, ask, metres, plural},
+    origin::{Pencil, spot},
+    projects::{Ask, ask, metres},
     sheet::{Block, Tone, Words},
     sim::Sim,
     tool::thousands,
 };
-use bevy::{math::DVec2, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    prelude::*,
+};
 use logistically_core::Money;
-use logistically_land::{EdgeId, WorkKind, World};
-use logistically_sim::{ClaimView, HazardKind, HazardView, ProjectAnswer, RemedyView, RightView};
+use logistically_land::{EdgeId, ProjectId, WorkKind, World};
+use logistically_sim::{ClaimView, HazardKind, HazardView, ProjectAnswer, RemedyView};
 
-/// Owners listed until all are asked for: those who will not deal, then the dearest.
-const FEW: usize = 6;
 /// Metres between two drifts for them to be told of apart.
 const DRIFTS_APART: f64 = 600.0;
 /// Metres between the points at which an outline is laid on the ground, and how far over it.
@@ -163,29 +165,12 @@ pub fn unsurveyed(around: &Around) -> Vec<Block> {
     }
 }
 
-/// "Buy the strip: $74 in 36 days".
-fn right_words(right: &RightView) -> String {
-    let each = if right.yearly { " a year" } else { "" };
-    format!("{}: {}{each}, {:.0} days", right.words, right.figure, right.days.ceil())
-}
-
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
 }
 
-fn owner_words(from: f64, claim: &ClaimView) -> Words {
-    let mut words = Words::new(format!("km {:.1}  {}", from / 1000.0, claim.owner));
-    words = match claim.cheapest() {
-        _ if claim.ours => words.then("  ours", Tone::Good),
-        Some(way) if claim.will_not_deal() => words.then(format!("  {} by award", way.figure), Tone::Warn),
-        Some(way) => words.then(format!("  {}", way.figure), Tone::Plain),
-        None => words.then("  cannot be passed", Tone::Warn),
-    };
-    words.then(format!("\n  {}. {}", claim.holding, claim.temper), Tone::Quiet)
-}
-
-/// All there is to say of one owner.
+/// What more there is to say of one owner than their terms.
 fn owner_details(claim: &ClaimView) -> Vec<Block> {
     let who = if claim.who.is_empty() { String::new() } else { format!("{}. ", claim.who) };
     let hectares = |area: f64| format!("{:.1} ha", area / 10_000.0);
@@ -194,30 +179,17 @@ fn owner_details(claim: &ClaimView) -> Vec<Block> {
         1 => format!("{} left in one piece", hectares(claim.left[0])),
         n => format!("cut into {n}, of {}", claim.left.iter().map(|a| hectares(*a)).collect::<Vec<_>>().join(" and ")),
     };
-    let mut out = vec![quiet(&format!(
+    vec![quiet(&format!(
         "  {who}{}\n  Holding worth {}. Wanted {}, worth {}; {left}; the rest loses {}.",
         claim.came_by,
         claim.worth,
         hectares(claim.area),
         claim.strip_worth,
         claim.severance
-    ))];
-    let mut lines: Vec<String> = claim.offers.iter().map(|o| format!("  {}", capital(&right_words(o)))).collect();
-    if lines.is_empty() && !claim.ours {
-        lines.push("  Offers nothing.".into());
-    }
-    if let Some(award) = &claim.award {
-        lines.push(format!("  {}", capital(&right_words(award))));
-    }
-    out.push(Block::Text(Words::new(lines.join("\n"))));
-    out
+    ))]
 }
 
 impl Ways {
-    pub fn list_owners(&mut self, all: bool) {
-        self.all_owners = all;
-    }
-
     /// Picks an owner to look at, or lets go. Gives the place to look at.
     pub fn pick_owner(&mut self, lot: Option<u64>) -> Option<DVec2> {
         self.owner = lot;
@@ -257,28 +229,16 @@ impl Ways {
         })
     }
 
-    pub(super) fn land(&self, answer: &ProjectAnswer, around: &Around) -> Vec<Block> {
-        let mut out = vec![heading("LAND FOR THE LINE")];
-        let sum = |of: fn(&logistically_sim::LineLandView) -> Money| answer.lines.iter().map(|l| of(&l.land)).sum::<Money>();
+    pub(super) fn land(&self, sim: &Sim, project: ProjectId, dealing: &Dealing, answer: &ProjectAnswer, around: &Around) -> Vec<Block> {
         let total = |of: fn(&logistically_sim::LineLandView) -> f64| answer.lines.iter().map(|l| of(&l.land)).sum::<f64>();
-        let (unwilling, barred) =
-            answer.lines.iter().fold((0, 0), |sum, l| (sum.0 + l.land.unwilling, sum.1 + l.land.barred));
-        let days = answer.lines.iter().map(|l| l.land.days).fold(0.0, f64::max);
-        let mut owners: Vec<(f64, &ClaimView)> =
-            answer.lines.iter().flat_map(|l| l.land.claims.iter().map(|c| (l.starts + c.from, c))).collect();
-        let awards = sum(|l| l.awards);
-        out.push(Block::Text(
-            Words::new(format!("{} for the cheapest way through, {:.0} days for the slowest", sum(|l| l.cheapest), days.ceil()))
-                .then(if awards > Money::ZERO { format!("; {awards} of it awards") } else { String::new() }, Tone::Quiet),
-        ));
-        out.push(quiet("The company cannot buy land yet: these are the terms to be had, and are not in the cost."));
-        if unwilling > 0 {
-            let how = if barred == 0 {
-                "their land would have to be taken by law".to_string()
-            } else {
-                format!("{barred} cannot be passed at all")
-            };
-            out.push(warn(&format!("{} will not deal: {how}.", plural(unwilling, "owner"))));
+        let opens = answer.appraisal.estimate.finishes.map(|at| (at - sim.now()).as_days());
+        let details = |lot: u64| {
+            let claim = answer.lines.iter().flat_map(|l| &l.land.claims).find(|c| c.lot == lot);
+            claim.map_or(Vec::new(), owner_details)
+        };
+        let Some((mut out, owners)) = dealing.blocks(sim, project, opens, details) else { return unsurveyed(around) };
+        if dealing.view(project).is_some_and(|land| land.stops_at.is_some()) {
+            out.push(quiet("What the land costs is not in the cost above."));
         }
         let (wild, water) = (total(|l| l.unsurveyed), total(|l| l.water));
         let public: Vec<String> = [(wild, "in country nobody has surveyed"), (water, "over water")]
@@ -289,6 +249,8 @@ impl Ways {
         if !public.is_empty() {
             out.push(quiet(&format!("Public, and free to cross: {}.", public.join(" and "))));
         }
+        out.extend(owners);
+        out.push(heading("WHAT THE LAW SAYS"));
         for line in &answer.lines {
             for province in &line.land.provinces {
                 out.push(Block::Text(Words::new(format!("{}, {:.1} km", province.title, province.length / 1000.0))));
@@ -314,32 +276,6 @@ impl Ways {
                 }
             }
         }
-        let many = owners.len();
-        out.push(heading(if self.all_owners || many <= FEW { "OWNERS, IN ORDER ALONG THE LINE" } else { "HOLDOUTS AND THE DEAREST" }));
-        if !self.all_owners && many > FEW {
-            let figure = |c: &ClaimView| c.cheapest().map_or(Money(i64::MAX), |w| w.figure);
-            owners.sort_by_key(|(_, c)| (!c.will_not_deal(), std::cmp::Reverse(figure(c))));
-            // The one looked at stays in sight.
-            let picked = owners.iter().position(|(_, c)| Some(c.lot) == self.owner).filter(|i| *i >= FEW).map(|i| owners[i]);
-            owners.truncate(FEW);
-            owners.extend(picked);
-        }
-        for (i, (from, claim)) in owners.iter().enumerate() {
-            let shown = self.owner == Some(claim.lot);
-            let label = format!("{} {}", if shown { "Shut" } else { "Owner" }, i + 1);
-            let button = ask(label, Ask::Owner((!shown).then_some(claim.lot))).chosen(shown);
-            out.push(Block::Row(owner_words(*from, claim), vec![button]));
-            if shown {
-                out.extend(owner_details(claim));
-            }
-        }
-        if many > FEW {
-            out.push(Block::Buttons(vec![if self.all_owners {
-                ask("Show only the awkward", Ask::Owners(false))
-            } else {
-                ask(format!("Show all {many} owners"), Ask::Owners(true))
-            }]));
-        }
         out
     }
 
@@ -352,7 +288,7 @@ impl Ways {
             return out;
         }
         out.push(quiet(&format!("The line would be shut {:.0} hours in a usual year at the most, snow on the rails apart.", shut.ceil())));
-        out.push(quiet("A surveyor's advice: nothing strikes the line in the game yet."));
+        out.push(quiet("A surveyor's advice. What does strike the line once it is open is in the Building report (U)."));
         for (i, threat) in threats.iter().enumerate() {
             let shown = self.threat.as_ref().is_some_and(|picked| threat.is(picked));
             let label = format!("{} {}", if shown { "Shut" } else { "Hazard" }, i + 1);
@@ -401,22 +337,22 @@ impl Ways {
 #[derive(Default)]
 pub struct Marks {
     drawn_for: Option<u64>,
-    lines: Vec<(Vec<Vec3>, Color)>,
+    lines: Vec<(Vec<DVec3>, Color)>,
 }
 
 impl Marks {
-    pub fn draw(&mut self, gizmos: &mut Gizmos, land: &World, ways: &Ways) {
+    pub fn draw(&mut self, pencil: &mut Pencil, land: &World, ways: &Ways) {
         if self.drawn_for != Some(ways.changes) {
             self.drawn_for = Some(ways.changes);
             self.lines = lines(land, ways);
         }
         for (points, colour) in &self.lines {
-            gizmos.linestrip(points.iter().copied(), *colour);
+            pencil.strip(points.iter().copied(), *colour);
         }
     }
 }
 
-fn lines(land: &World, ways: &Ways) -> Vec<(Vec<Vec3>, Color)> {
+fn lines(land: &World, ways: &Ways) -> Vec<(Vec<DVec3>, Color)> {
     let Some(answer) = ways.answer() else { return Vec::new() };
     let mut out = Vec::new();
     match ways.section {
@@ -446,7 +382,7 @@ fn lines(land: &World, ways: &Ways) -> Vec<(Vec<Vec3>, Color)> {
 }
 
 /// Points laid on the ground, close enough together to follow it.
-fn draped(land: &World, points: &[DVec2], closed: bool) -> Vec<Vec3> {
+fn draped(land: &World, points: &[DVec2], closed: bool) -> Vec<DVec3> {
     let mut out = Vec::new();
     let round = if closed { points.first() } else { None };
     let ends: Vec<DVec2> = points.iter().chain(round).copied().collect();
@@ -454,7 +390,7 @@ fn draped(land: &World, points: &[DVec2], closed: bool) -> Vec<Vec3> {
         let steps = (leg[0].distance(leg[1]) / DRAPE).ceil().max(1.0) as usize;
         for i in 0..=steps {
             let at = leg[0].lerp(leg[1], i as f64 / steps as f64);
-            out.push(Vec3::new(at.x as f32, land.terrain.height_at(at.x, at.y).max(0.0) + LIFT, at.y as f32));
+            out.push(spot(at, land.terrain.height_at(at.x, at.y).max(0.0) + LIFT));
         }
     }
     out
@@ -470,7 +406,7 @@ mod tests {
     fn drifts_are_told_of_by_the_stretch_and_everything_named_can_be_built() {
         let mut sim = Simulation::new(1870, 1870);
         sim.land.work_by_gangs();
-        sim.survey_country(Grain::Preview, &mut |_| {}).unwrap();
+        sim.lay_country_over(Grain::Preview, &mut |_| {}).unwrap();
         let mut project = None;
         for _ in 0..4 {
             let end = *sim.land.anchors().last().unwrap();

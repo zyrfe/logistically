@@ -4,6 +4,7 @@
 use crate::{
     Launch,
     lineside::{is_worked, wooded},
+    origin::{Pose, flat, spot},
     sim::Sim,
 };
 use bevy::{math::DVec2, platform::collections::HashMap, prelude::*};
@@ -75,12 +76,8 @@ impl Plugin for SceneryPlugin {
 
 /// Where a model stands, on the ground at a plan point, with its front facing a plan
 /// direction.
-fn standing(world: &World, at: DVec2, facing: DVec2) -> Transform {
-    let ground = world.terrain.height_at(at.x, at.y);
-    Transform::from_xyz(at.x as f32, ground, at.y as f32).looking_to(
-        Vec3::new(facing.x as f32, 0.0, facing.y as f32),
-        Vec3::Y,
-    )
+fn standing(world: &World, at: DVec2, facing: DVec2) -> Pose {
+    Pose::at(spot(at, world.terrain.height_at(at.x, at.y))).facing(flat(facing))
 }
 
 /// Part of the depot where the company starts, which stands for as long as its world does.
@@ -109,7 +106,7 @@ fn place_depot(mut commands: Commands, sim: Res<Sim>, models: Res<ModelLibrary>,
     };
     let along = direction(edge.segment.heading);
     let left = DVec2::new(-along.y, along.x);
-    let mut put = |key: &str, pose: Transform| {
+    let mut put = |key: &str, pose: Pose| {
         let entity = models.spawn(&mut commands, key, pose);
         commands.entity(entity).insert(Yard);
     };
@@ -175,7 +172,7 @@ fn move_camps(
         }
         let head = Railhead { edge, from, progress };
         if camp.tents.is_empty() {
-            let mut stand = |key: &str, pose: Transform| {
+            let mut stand = |key: &str, pose: Pose| {
                 // A model not made yet would show as a plain box.
                 if models.manifest().get(key).is_some() {
                     camp.tents.push(models.spawn(&mut commands, key, pose));
@@ -184,7 +181,7 @@ fn move_camps(
             pitch(&sim, &head, whole, &mut stand);
         }
         if camp.gang.is_empty() && whole {
-            let mut stand = |key: &str, pose: Transform| {
+            let mut stand = |key: &str, pose: Pose| {
                 if models.manifest().get(key).is_some() {
                     camp.gang.push(models.spawn(&mut commands, key, pose));
                 }
@@ -229,7 +226,7 @@ impl Railhead<'_> {
 /// Finds ground for a camp near the railhead, clear of everything that is to be dug, and
 /// pitches it: two rows of tents facing each other across a lane with the fire in it,
 /// the wagons and stores at the end nearest the line.
-fn pitch(sim: &Sim, head: &Railhead, whole: bool, stand: &mut dyn FnMut(&str, Transform)) {
+fn pitch(sim: &Sim, head: &Railhead, whole: bool, stand: &mut dyn FnMut(&str, Pose)) {
     let world = &sim.land;
     let formation = world.rules.formation;
     let segment = &head.edge.segment;
@@ -331,7 +328,7 @@ fn pitch(sim: &Sim, head: &Railhead, whole: bool, stand: &mut dyn FnMut(&str, Tr
 
 /// The gang where the rails are being laid, with their rails and sleepers behind them
 /// and the diggers in front. Nothing stands but on formation that is level already.
-fn set_to_work(world: &World, head: &Railhead, stand: &mut dyn FnMut(&str, Transform)) {
+fn set_to_work(world: &World, head: &Railhead, stand: &mut dyn FnMut(&str, Pose)) {
     // What, how far ahead of the last rail, how far to the right, and which way it faces:
     // ahead, back, or to the right.
     const PLACES: [(&str, f64, f64, (f64, f64)); 12] = [
@@ -375,25 +372,23 @@ fn furnish(
     furnished.next = now + EVERY;
     let world = &sim.land;
     let open = |edges: &[EdgeId]| edges.iter().all(|id| world.track.edge(*id).is_some_and(|edge| edge.is_open()));
-    let mut wanted: HashMap<NodeId, (Furniture, Transform)> = HashMap::default();
+    let mut wanted: HashMap<NodeId, (Furniture, Pose)> = HashMap::default();
     for (id, node) in world.track.nodes() {
         let along = direction(node.heading);
         let left = DVec2::new(-along.y, along.x);
-        let at = |plan: DVec2, lift: f32| Vec3::new(plan.x as f32, node.height + lift, plan.y as f32);
-        let facing = |plan: DVec2| Vec3::new(plan.x as f32, 0.0, plan.y as f32);
+        let standing = |plan: DVec2, lift: f32| Pose::at(spot(plan, node.height + lift));
         match (node.forward.len(), node.back.len()) {
             // The end of the line: the stop faces the train that comes up to it.
             (1, 0) if open(&node.forward) => {
-                let pose = Transform::from_translation(at(node.position, RAIL_TOP)).looking_to(facing(along), Vec3::Y);
+                let pose = standing(node.position, RAIL_TOP).facing(flat(along));
                 wanted.insert(id, (Furniture::BufferStop, pose));
             }
             (0, 1) if open(&node.back) => {
-                let pose = Transform::from_translation(at(node.position, RAIL_TOP)).looking_to(facing(-along), Vec3::Y);
+                let pose = standing(node.position, RAIL_TOP).facing(flat(-along));
                 wanted.insert(id, (Furniture::BufferStop, pose));
             }
             (forward, back) if (forward > 1 || back > 1) && open(&node.forward) && open(&node.back) => {
-                let pose = Transform::from_translation(at(node.position + left * STAND_SETBACK, 0.0))
-                    .looking_to(facing(-left), Vec3::Y);
+                let pose = standing(node.position + left * STAND_SETBACK, 0.0).facing(flat(-left));
                 wanted.insert(id, (Furniture::SwitchStand, pose));
             }
             _ => {}

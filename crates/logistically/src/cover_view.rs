@@ -11,6 +11,7 @@
 //! town or a yard, is left out here, in case the simulation has not been told of the place.
 use crate::{
     camera::Rig,
+    origin::{Pose, spot},
     planting::{Clear, Stock, chance, ground_up, leaning},
     sim::Sim,
 };
@@ -225,7 +226,7 @@ fn draw(
         return;
     }
     let view = &mut *view;
-    let focus = DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z));
+    let focus = rig.plan();
     let reach = if rig.distance > OUT_OF_SIGHT { 0.0 } else { (f64::from(rig.distance) * 2.0).clamp(NEAR, FAR) };
 
     // Take away squares well out of reach.
@@ -262,7 +263,7 @@ fn draw(
         let things = land.cover.things_in(terrain, square);
         let signature = signature(&things, terrain, square, &clear);
         let mut entities = Vec::with_capacity(things.len());
-        let mut put = |key: &str, shade: f32, pose: Transform| {
+        let mut put = |key: &str, shade: f32, pose: Pose| {
             if let Some(model) = stock.shade(key, shade) {
                 let look = (Mesh3d(model.mesh.clone()), MeshMaterial3d(stock.material.clone()), model.aabb);
                 entities.push(commands.spawn((look, pose)).id());
@@ -288,10 +289,9 @@ fn thing_number(thing: &Thing) -> (i32, i32) {
 }
 
 /// How a thing sits on the ground as the ground is now. `length` is its model's.
-fn pose(thing: &Thing, terrain: &Terrain, length: f32) -> Transform {
+fn pose(thing: &Thing, terrain: &Terrain, length: f32) -> Pose {
     let (at, size) = (thing.at, thing.size);
     let height = |p: DVec2| terrain.height_at(p.x, p.y);
-    let foot = |y: f32| Vec3::new(at.x as f32, y, at.y as f32);
     let yaw = -thing.turn;
     let (rotation, sunk) = match (thing.kind, thing.stage) {
         (Kind::Tree(_), Stage::FELLED) => {
@@ -324,12 +324,12 @@ fn pose(thing: &Thing, terrain: &Terrain, length: f32) -> Transform {
             (leaning(up, lean, yaw), if stage == Stage::BLASTED { 0.0 } else { ROCK_SUNK + hanging / size })
         }
     };
-    Transform { translation: foot(height(at) - sunk * size), rotation, scale: Vec3::splat(size) }
+    Pose { at: spot(at, height(at) - sunk * size), turn: rotation, scale: Vec3::splat(size) }
 }
 
 /// Piles of logs and brush beside groups of trees that have been cut, worked out from the
 /// trees so that they are the same each time.
-fn piles(things: &[Thing], terrain: &Terrain) -> Vec<(&'static str, Transform)> {
+fn piles(things: &[Thing], terrain: &Terrain) -> Vec<(&'static str, Pose)> {
     let mut groups: HashMap<(i32, i32), Vec<&Thing>> = HashMap::default();
     for thing in things.iter().filter(|t| t.is_tree() && !t.stage.is_untouched()) {
         let cell = (thing.at / PILE_CELL).floor();
@@ -353,8 +353,8 @@ fn piles(things: &[Thing], terrain: &Terrain) -> Vec<(&'static str, Transform)> 
         let up = ground_up(terrain, at, 2.0);
         found.push((
             key,
-            Transform::from_xyz(at.x as f32, terrain.height_at(at.x, at.y) - 0.05, at.y as f32)
-                .with_rotation(leaning(up, 1.0, chance(cell.0, cell.1, 23) * std::f32::consts::TAU)),
+            Pose::at(spot(at, terrain.height_at(at.x, at.y) - 0.05))
+                .turned(leaning(up, 1.0, chance(cell.0, cell.1, 23) * std::f32::consts::TAU)),
         ));
     }
     found
@@ -386,8 +386,8 @@ mod tests {
         let terrain = Terrain::new(1870);
         let tree = thing(Kind::Tree(Species::Conifer), Stage::FELLED);
         let pose = pose(&tree, &terrain, 13.0);
-        let tip = pose.transform_point(Vec3::new(0.0, 0.0, -13.0));
-        let ground = terrain.height_at(f64::from(tip.x), f64::from(tip.z));
+        let tip = pose.point(Vec3::new(0.0, 0.0, -13.0));
+        let ground = f64::from(terrain.height_at(tip.x, tip.z));
         assert!(tip.y > ground - 0.6 && tip.y < ground + 3.0, "the top is {} over the ground", tip.y - ground);
         // Turned from east toward south, the front (north before turning) goes toward east.
         assert!(tip.x > 400.0 && tip.z < 900.0);

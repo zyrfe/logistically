@@ -10,13 +10,14 @@ press:Balance sheet, wait:15
 press:Cash flow, wait:15
 press:By train, wait:15
 press:By route, wait:15
+press:Charters and land, wait:15
 
 # The lists. Pressing a heading sorts, and pressing it again turns the order round.
 key:x, wait:15, press:Net, wait:10, press:Net, wait:10
 key:h, wait:15, press:Calls a week, wait:10
 key:i, wait:15, press:On the line, wait:15, press:All, wait:15
 key:p, wait:15, press:People, wait:10, scroll:200, wait:5
-key:u, wait:15
+key:u, wait:15, press:Structures, wait:15, press:Hazards, wait:15, press:Projects and gangs, wait:10
 key:k, wait:15
 
 # The news, all of it and of one kind.

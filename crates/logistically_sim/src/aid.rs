@@ -82,8 +82,8 @@ pub struct AidView {
 }
 
 impl Simulation {
-    /// Every town but the home town makes its offer. Called once, when the map is laid
-    /// out.
+    /// Every town but the home town makes its offer. Called when the map is laid out, and
+    /// again when more of a country's settlements have become towns: each offers once.
     pub(crate) fn post_aid_offers(&mut self) {
         let r = self.rules.clone();
         let now = self.now();
@@ -92,7 +92,7 @@ impl Simulation {
         let towns: Vec<(TownId, String, f64, PartyId)> = self
             .towns
             .towns()
-            .filter(|t| t.id != self.home_town && t.housed_for().is_none())
+            .filter(|t| t.id != self.home_town && t.housed_for().is_none() && !self.aid.iter().any(|o| o.town == t.id))
             .map(|t| (t.id, t.name.clone(), t.households, t.townsite_company))
             .collect();
         for (town, name, households, proprietors) in towns {

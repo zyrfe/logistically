@@ -17,6 +17,7 @@ use crate::{
     country::{self, Country},
     founding::{Founding, Groundworks},
     map::portrait::{self, Portrait},
+    origin::Pose,
     palette, saves,
     saves::{Listed, View},
     sim::{self, Sim, Speed},
@@ -449,7 +450,7 @@ fn state_of(game: &Simulation) -> u64 {
 }
 
 fn view_of(rig: &Rig) -> View {
-    View { focus: rig.focus.to_array(), distance: rig.distance, yaw: rig.yaw, pitch: rig.pitch }
+    View { focus: rig.focus.as_vec3().to_array(), distance: rig.distance, yaw: rig.yaw, pitch: rig.pitch }
 }
 
 pub struct LauncherPlugin;
@@ -588,13 +589,12 @@ fn settle(world: &mut World, view: Option<View>) {
         yaw: yaw.to_radians(),
         pitch: pitch.to_radians(),
     });
-    let focus = Vec3::from_array(view.focus);
+    let focus = Vec3::from_array(view.focus).as_dvec3();
     let mut rig = world.resource_mut::<Rig>();
     (rig.focus, rig.distance, rig.yaw, rig.pitch) = (focus, view.distance, view.yaw, view.pitch);
     // The ground is built for where the camera is before the camera is next moved.
-    let back = Quat::from_euler(EulerRot::YXZ, view.yaw, -view.pitch, 0.0) * Vec3::Z;
-    let pose = Transform::from_translation(focus + back * view.distance).looking_at(focus, Vec3::Y);
-    let mut cameras = world.query_filtered::<&mut Transform, With<MainCamera>>();
+    let pose = rig.pose();
+    let mut cameras = world.query_filtered::<&mut Pose, With<MainCamera>>();
     for mut camera in cameras.iter_mut(world) {
         *camera = pose;
     }
@@ -1534,8 +1534,8 @@ fn drift(time: Res<Time>, launcher: Res<Launcher>, sim: Res<Sim>, mut rig: ResMu
     // The company's yard stays to the right of the menu, nearer and farther by turns.
     let left = Quat::from_rotation_y(rig.yaw) * Vec3::NEG_X;
     let aside = ASIDE + (now * WANDER_RATE).sin() * WANDER;
-    rig.focus.x = home.x as f32 + left.x * aside;
-    rig.focus.z = home.y as f32 + left.z * aside;
+    rig.focus.x = home.x + f64::from(left.x * aside);
+    rig.focus.z = home.y + f64::from(left.z * aside);
     rig.distance = BACKDROP_VIEW.0;
     rig.pitch = BACKDROP_VIEW.1.to_radians();
 }

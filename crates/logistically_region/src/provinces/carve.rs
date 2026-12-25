@@ -21,7 +21,7 @@ pub(super) type Cut = Vec<(DVec2, BorderKind)>;
 /// The map at the grain at which borders are chosen.
 pub(super) struct Chart<'a> {
     rules: &'a Rules,
-    ground: &'a dyn Ground,
+    ground: &'a (dyn Ground + Sync),
     courses: &'a Courses,
     half: f64,
     side: usize,
@@ -136,7 +136,7 @@ fn divides(heights: &[f32], dry: &[bool], side: usize, basin: f64) -> Vec<bool> 
 }
 
 impl<'a> Chart<'a> {
-    pub fn new(ground: &'a dyn Ground, waters: &dyn Waters, courses: &'a Courses, towns: &'a [Town], half: f64, rules: &'a Rules) -> Chart<'a> {
+    pub fn new(ground: &'a (dyn Ground + Sync), waters: &dyn Waters, courses: &'a Courses, towns: &'a [Town], half: f64, rules: &'a Rules) -> Chart<'a> {
         let side = rules.chart;
         let cell = 2.0 * half / side as f64;
         let at = |i: usize| DVec2::new((i % side) as f64 + 0.5, (i / side) as f64 + 0.5) * cell - half;
@@ -580,13 +580,18 @@ impl<'a> Chart<'a> {
             .collect();
         let doors = self.doors(ring);
         let whole = shape::area(ring);
-        let spreads: Vec<_> = doors.iter().map(|door| self.spread(door, &open, ring)).collect();
-        let mut tries: Vec<(f64, usize, usize, usize)> = Vec::new();
-        for i in 0..doors.len() {
+        // Each door by itself, so on every thread there is: a country of many rivers has
+        // hundreds of doors.
+        let spreads = each(doors.len(), |i| self.spread(&doors[i], &open, ring));
+        // Where the ways from each door begin: the only places to look for its meeting with
+        // another's.
+        let begins: Vec<Vec<usize>> = spreads.iter().map(|(cost, before)| (0..nodes).filter(|n| before[*n] == NOWHERE && cost[*n].is_finite()).collect()).collect();
+        let meetings = each(doors.len(), |i| {
+            let mut tries: Vec<(f64, usize, usize, usize)> = Vec::new();
             for j in i + 1..doors.len() {
                 // Where the way from one door meets the first step of the way from the other.
                 let (from, to) = (&spreads[i], &spreads[j]);
-                let Some(end) = (0..nodes).filter(|n| to.1[*n] == NOWHERE && to.0[*n].is_finite() && from.0[*n].is_finite()).min_by(|a, b| (from.0[*a] + to.0[*a]).total_cmp(&(from.0[*b] + to.0[*b]))) else {
+                let Some(end) = begins[j].iter().copied().filter(|n| from.0[*n].is_finite()).min_by(|a, b| (from.0[*a] + to.0[*a]).total_cmp(&(from.0[*b] + to.0[*b]))) else {
                     continue;
                 };
                 let mut line = vec![doors[i].at];
@@ -599,7 +604,9 @@ impl<'a> Chart<'a> {
                     tries.push(((from.0[end] + to.0[end]) / whole.sqrt() / (even * even), i, j, end));
                 }
             }
-        }
+            tries
+        });
+        let mut tries: Vec<_> = meetings.into_iter().flatten().collect();
         tries.sort_by(|a, b| a.0.total_cmp(&b.0));
         tries.into_iter().take(60).find_map(|(_, i, j, end)| {
             let cut = self.draw(&doors[i], &self.trail(&spreads[i].1, end), &doors[j]);
@@ -644,4 +651,26 @@ impl<'a> Chart<'a> {
         tries.sort_by(|a, b| a.0.total_cmp(&b.0));
         tries.into_iter().find_map(|(_, cut)| self.fair(ring, &cut, least).map(|sides| (cut, sides)))
     }
+}
+
+/// Works something out for each of so many, on every thread there is, in their order.
+fn each<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(count.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let take = || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= count {
+                    return mine;
+                }
+                mine.push((i, work(i)));
+            }
+        };
+        let hands: Vec<_> = (0..threads).map(|_| scope.spawn(take)).collect();
+        hands.into_iter().flat_map(|hand| hand.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, made)| made).collect()
 }

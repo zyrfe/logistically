@@ -161,7 +161,7 @@ pub struct LotLandView {
     pub came_by: String,
 }
 
-fn right_view(offer: &Offer) -> RightView {
+pub(super) fn right_view(offer: &Offer) -> RightView {
     RightView {
         right: offer.right,
         words: words::right(offer.right),

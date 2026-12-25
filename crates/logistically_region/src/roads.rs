@@ -562,6 +562,7 @@ impl Roads {
         let mut joined = Groups::new(roads.seats.len());
         let mut links: Vec<Vec<(u32, f64)>> = vec![Vec::new(); roads.seats.len()];
         wear_ways(&mut land, &mut desk, &roads.seats, &ranked);
+        land.survey.price_all(rules);
         let mut before = 0;
         for (round, part) in rules.ranks.into_iter().chain([1.0]).enumerate() {
             let count = if part >= 1.0 { ranked.len() } else { (ranked.len() as f64 * part).ceil() as usize };
@@ -943,6 +944,7 @@ fn wear_ways(land: &mut Land, desk: &mut Desk, seats: &[Seat], ranked: &[usize])
     land.survey.worn = vec![0.0; land.survey.size()];
     let mut other = Desk::default();
     for _ in 0..rules.wear_rounds {
+        land.survey.price_all(rules);
         let sight = land.sight();
         // The chief towns among themselves, and everybody.
         let by = |desk: &mut Desk, part: f64| {

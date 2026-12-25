@@ -74,3 +74,12 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   `scroll:N` turns the wheel over the panel under the pointer.
 - Keys: O Money, X Trains, H Stations, I Industry, P Towns, U Building, K Contracts,
   N News, M Map, V Diagram, C Company, ? Keys, Esc Menu.
+- `country` founds the country and waits for it, `country:preview` a coarse one in
+  seconds, `country:begin` starts it and goes on; scripted runs found none unless asked.
+  `deal` asks every owner along the open project, `charter` or `charter:PROVINCE` asks
+  for a charter, and `finish` says who is waited for when land holds work up.
+  `press:WORDS` also presses a table's line by its first column. `plays/ways.txt` weighs
+  ways to build; `plays/country.txt` (with `--seed 1880`) deals for land and builds on
+  it; `plays/founding.txt` founds the full country and shows the map layers;
+  `plays/hazards.txt`, played after the opening, shows a flood, a guard ordered and a
+  renewal.

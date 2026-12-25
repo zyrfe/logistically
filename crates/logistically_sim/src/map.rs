@@ -76,7 +76,7 @@ impl Simulation {
     }
 
     /// A place name not used yet.
-    fn place_name(&mut self) -> String {
+    pub(crate) fn place_name(&mut self) -> String {
         for _ in 0..200 {
             let a = NAME_STARTS[self.rng.below(NAME_STARTS.len())];
             let b = NAME_ENDS[self.rng.below(NAME_ENDS.len())];
@@ -89,17 +89,18 @@ impl Simulation {
     }
 
     /// Whether a point is dry and level enough to build on.
-    fn buildable(&self, at: DVec2) -> bool {
+    pub(crate) fn buildable(&self, at: DVec2) -> bool {
         let ground = &self.land.terrain;
         let edge = logistically_land::WORLD_HALF * 0.95;
         at.x.abs() < edge
             && at.y.abs() < edge
             && !ground.is_water(at.x, at.y)
             && ground.slope(at.x, at.y, 20.0) <= MAX_SLOPE
+            && !self.country_keeps(at)
     }
 
     /// The first buildable point found near `aim`, searching outward.
-    fn ground_near(&mut self, aim: DVec2, spread: f64) -> Option<DVec2> {
+    pub(crate) fn ground_near(&mut self, aim: DVec2, spread: f64) -> Option<DVec2> {
         if self.buildable(aim) {
             return Some(aim);
         }
@@ -116,7 +117,7 @@ impl Simulation {
 
     /// A buildable point at a distance in a range from `from`, in any direction, that
     /// passes `ok`.
-    fn ground_around(&mut self, from: DVec2, range: (f64, f64), ok: impl Fn(&Self, DVec2) -> bool) -> Option<DVec2> {
+    pub(crate) fn ground_around(&mut self, from: DVec2, range: (f64, f64), ok: impl Fn(&Self, DVec2) -> bool) -> Option<DVec2> {
         for _ in 0..TRIES * 4 {
             let a = self.rng.range(0.0, TAU);
             let r = self.rng.range(range.0, range.1);
@@ -128,7 +129,7 @@ impl Simulation {
         None
     }
 
-    fn town_centres(&self) -> Vec<DVec2> {
+    pub(crate) fn town_centres(&self) -> Vec<DVec2> {
         self.towns.towns().map(|t| DVec2::new(t.centre().x, t.centre().z)).collect()
     }
 
@@ -249,6 +250,11 @@ impl Simulation {
 
     /// Plats a town round a station point and settles its first households.
     fn found_town(&mut self, name: &str, at: DVec2, heading: f64, households: f64) -> Option<TownId> {
+        self.found_town_as(None, name, at, heading, households)
+    }
+
+    /// The same for one of the country's settlements, which keeps its number.
+    pub(crate) fn found_town_as(&mut self, id: Option<TownId>, name: &str, at: DVec2, heading: f64, households: f64) -> Option<TownId> {
         let townsite_company = self.new_party();
         let residents = self.new_party();
         let plan = [PlatPlan::TTown, PlatPlan::Orthogonal, PlatPlan::Symmetric][self.rng.below(3)];
@@ -262,7 +268,13 @@ impl Simulation {
             residents,
             tenure: Tenure::PublicDomain,
         };
-        let town = self.towns.found_town(&site, &self.land.terrain, self.now()).ok()?;
+        let now = self.now();
+        let ground = &self.land.terrain;
+        let town = match id {
+            Some(id) => self.towns.found_town_as(id, &site, ground, now),
+            None => self.towns.found_town(&site, ground, now),
+        };
+        let town = town.ok()?;
         let people = (households * logistically_towns::tuning::HOUSEHOLD_SIZE).round() as u32;
         let _ = self.towns.arrive(town, Origin::OffMap, people);
         let market = self.add_site(name.to_string(), at, DVec2::new(40.0, 25.0), heading, SiteKind::Market(town));
@@ -300,7 +312,7 @@ impl Simulation {
     /// Puts a prospect on the map: its site, its deposit, and the business that would
     /// run it, with what it would ship to `market` and (for a works that uses
     /// something) take in from `source`. Returns its venture index.
-    fn add_prospect(&mut self, kind: ProspectKind, at: DVec2, heading: f64, market: SiteId, source: Option<SiteId>) -> usize {
+    pub(crate) fn add_prospect(&mut self, kind: ProspectKind, at: DVec2, heading: f64, market: SiteId, source: Option<SiteId>) -> usize {
         let data = &self.industry;
         let works_kind = data.works_by_key(kind.works).expect("the prospect's works kind is in the data");
         let recipe = data.recipe_by_key(kind.recipe).expect("the prospect's recipe is in the data").clone();
@@ -314,7 +326,7 @@ impl Simulation {
             .cloned()
             .map(|d| Deposit::generate(&d, &mut self.rng));
 
-        let place = self.place_name();
+        let place = self.country_name_for(at, kind.suffix).unwrap_or_else(|| self.place_name());
         let name = format!("{place} {}", kind.suffix);
         let index = self.ventures.len();
         let (along, across) = self.rules.works_size;

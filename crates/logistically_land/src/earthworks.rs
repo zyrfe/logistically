@@ -23,7 +23,6 @@ use crate::{
     track::End,
 };
 use glam::DVec2;
-use logistically_core::SEA_LEVEL;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -398,7 +397,14 @@ fn sweep(
 
 /// The height a sample must end up at, given what it is now. Under the end of a trestle
 /// it may only be filled; and water is never filled.
-fn fitted(current: f32, level: f32, distance: f32, formation: &Formation, fill_only: bool) -> f32 {
+fn fitted(
+    current: f32,
+    level: f32,
+    distance: f32,
+    formation: &Formation,
+    fill_only: bool,
+    under_water: impl Fn(f32) -> bool,
+) -> f32 {
     let target = if distance <= formation.half_width {
         level
     } else {
@@ -406,7 +412,7 @@ fn fitted(current: f32, level: f32, distance: f32, formation: &Formation, fill_o
         current.clamp(level - out / formation.fill_run, level + out / formation.cut_run)
     };
     let target = if fill_only { target.max(current) } else { target };
-    if target > current && current < SEA_LEVEL { current } else { target }
+    if target > current && under_water(current) { current } else { target }
 }
 
 /// Cuts and fills the ground for the part of `segment` in `window`, where `built` is the
@@ -477,7 +483,7 @@ pub(crate) fn grade_parted(
         sweep(terrain, segment, formation, built, window, caps, 1, keep, structures, works, |spot| {
             let Spot { ix, iz, level, distance, fill_only, shape, .. } = spot;
             let current = reader.height(ix, iz);
-            let target = fitted(current, level, distance, &shape, fill_only);
+            let target = fitted(current, level, distance, &shape, fill_only, |h| reader.is_under_water(ix, iz, h));
             let change = target - current;
             if change.abs() > 1e-4 {
                 if change < 0.0 {
@@ -538,7 +544,7 @@ pub(crate) fn works(
     }
     let current = ground.height(ix, iz);
     let shape = section(formation, works, s);
-    let target = fitted(current, segment.height_at(at), distance, &shape, fill_only);
+    let target = fitted(current, segment.height_at(at), distance, &shape, fill_only, |h| ground.is_under_water(ix, iz, h));
     (target - current).abs() > 1e-4 || (distance <= formation.half_width && !fill_only)
 }
 
@@ -628,7 +634,7 @@ pub(crate) fn survey_parted(
             |spot| {
                 let Spot { ix, iz, level, distance, fill_only, shape, .. } = spot;
                 let current = reader.height(ix, iz);
-                let target = fitted(current, level, distance, &shape, fill_only);
+                let target = fitted(current, level, distance, &shape, fill_only, |h| reader.is_under_water(ix, iz, h));
                 let change = target - current;
                 let (strip, counted) = match spot.beyond {
                     Beyond::Start => (&mut ends[0], caps.start),

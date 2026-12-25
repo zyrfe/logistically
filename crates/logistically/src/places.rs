@@ -7,12 +7,17 @@
 //! is described along the bottom of the screen.
 use crate::{
     camera::Rig,
+    origin::{Pencil, Pose, flat, spot},
     palette,
     sim::Sim,
     tool::Cursor,
     ui::{Act, Pick, pinned},
 };
-use bevy::{math::DVec2, platform::collections::HashMap, prelude::*};
+use bevy::{
+    math::{DVec2, DVec3},
+    platform::collections::HashMap,
+    prelude::*,
+};
 use logistically_assets::ModelLibrary;
 use logistically_core::SiteId;
 use logistically_land::World;
@@ -26,7 +31,7 @@ const WORKS_FAR: f32 = 30_000.0;
 const TERMINAL_FAR: f32 = 12_000.0;
 const DEPOT_FAR: f32 = 2_500.0;
 /// Plots are outlined within this distance of where the camera looks, in metres.
-const PLOTS_WITHIN: f32 = 5_000.0;
+const PLOTS_WITHIN: f64 = 5_000.0;
 /// Metres from the centreline to the near edge of a platform or dock, and from there on
 /// to the middle of the shed behind it.
 const PLATFORM_OFFSET: f64 = 3.7;
@@ -36,7 +41,7 @@ const TILE: f64 = 20.0;
 
 /// A plot as the overlay draws it: its corners on the ground, and what to say of it.
 pub struct Outline {
-    corners: [Vec3; 4],
+    corners: [DVec3; 4],
     centre: DVec2,
     half: DVec2,
     facing: DVec2,
@@ -68,7 +73,7 @@ pub struct Places {
     /// Buildings on town plots, by plot, with what each is.
     buildings: HashMap<u32, (Entity, String)>,
     /// The footprints of prospects, to be outlined on the ground.
-    prospects: Vec<[Vec3; 4]>,
+    prospects: Vec<[DVec3; 4]>,
     plots: Vec<Outline>,
     /// Whether the plots of towns are outlined.
     pub show_plots: bool,
@@ -114,18 +119,17 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut acts: MessageReader<crate::ui::Act>
 }
 
 /// A point on the ground.
-fn on_ground(world: &World, at: DVec2, lift: f32) -> Vec3 {
-    Vec3::new(at.x as f32, world.terrain.height_at(at.x, at.y) + lift, at.y as f32)
+fn on_ground(world: &World, at: DVec2, lift: f32) -> DVec3 {
+    spot(at, world.terrain.height_at(at.x, at.y) + lift)
 }
 
 /// Where a model stands on the ground with its front toward `facing`.
-fn standing(world: &World, at: DVec2, facing: DVec2) -> Transform {
-    Transform::from_translation(on_ground(world, at, 0.0))
-        .looking_to(Vec3::new(facing.x as f32, 0.0, facing.y as f32), Vec3::Y)
+fn standing(world: &World, at: DVec2, facing: DVec2) -> Pose {
+    Pose::at(on_ground(world, at, 0.0)).facing(flat(facing))
 }
 
 /// The corners of a rectangle on the ground, a little above it.
-fn corners(world: &World, centre: DVec2, along: DVec2, half_along: f64, half_across: f64) -> [Vec3; 4] {
+fn corners(world: &World, centre: DVec2, along: DVec2, half_along: f64, half_across: f64) -> [DVec3; 4] {
     let across = DVec2::new(-along.y, along.x);
     [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)]
         .map(|(a, b)| on_ground(world, centre + along * half_along * a + across * half_across * b, 0.6))
@@ -264,7 +268,7 @@ fn sync(
                     // with the track on that hand.
                     let facing = DVec2::new(-out.y, out.x);
                     let mut pose = standing(world, centre + out * PLATFORM_OFFSET, facing);
-                    pose.translation.y = level;
+                    pose.at.y = f64::from(level);
                     drawn.push(models.spawn(&mut commands, tile, pose));
                 }
                 let shed_at = site.at + side * (PLATFORM_OFFSET + SHED_BEHIND);
@@ -364,8 +368,7 @@ fn spaced(name: &str) -> String {
 fn point(cursor: Res<Cursor>, mut places: ResMut<Places>) {
     let over = match (places.show_plots, cursor.ground) {
         (true, Some(ground)) => {
-            let at = DVec2::new(f64::from(ground.x), f64::from(ground.z));
-            places.plots.iter().position(|plot| plot.holds(at))
+            places.plots.iter().position(|plot| plot.holds(ground.xz()))
         }
         _ => None,
     };
@@ -374,12 +377,12 @@ fn point(cursor: Res<Cursor>, mut places: ResMut<Places>) {
     }
 }
 
-fn outline(mut gizmos: Gizmos, places: Res<Places>, rig: Res<Rig>) {
-    let square = |gizmos: &mut Gizmos, c: &[Vec3; 4], colour: Color| {
-        gizmos.linestrip([c[0], c[1], c[2], c[3], c[0]], colour);
+fn outline(mut pencil: Pencil, places: Res<Places>, rig: Res<Rig>) {
+    let square = |pencil: &mut Pencil, c: &[DVec3; 4], colour: Color| {
+        pencil.strip([c[0], c[1], c[2], c[3], c[0]], colour);
     };
     for prospect in &places.prospects {
-        square(&mut gizmos, prospect, palette::PROSPECT);
+        square(&mut pencil, prospect, palette::PROSPECT);
     }
     if !places.show_plots {
         return;
@@ -389,6 +392,6 @@ fn outline(mut gizmos: Gizmos, places: Res<Places>, rig: Res<Rig>) {
             continue;
         }
         let colour = if places.over_plot == Some(i) { palette::SELECTED } else { plot.colour };
-        square(&mut gizmos, &plot.corners, colour);
+        square(&mut pencil, &plot.corners, colour);
     }
 }

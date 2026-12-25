@@ -119,7 +119,7 @@ impl Towns {
             tw.goods = t::DEFAULT_GOODS;
         }
         for c in conditions {
-            if let Some(tw) = self.towns.get_mut(c.town.index()) {
+            if let Ok(tw) = self.town_mut(c.town) {
                 tw.service = c.service.clamp(0.0, 1.0);
                 tw.goods = c.goods.clamp(0.0, 1.0);
             }

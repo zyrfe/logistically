@@ -67,7 +67,17 @@ impl Towns {
     // ----------------------------------------------------------------- queries
 
     pub fn town(&self, id: TownId) -> Option<&Town> {
-        self.towns.get(id.index())
+        self.place_of(id).map(|i| &self.towns[i])
+    }
+
+    /// Where a town is in the list. One founded here is where its number says; one that came
+    /// with a number of its own ([`Towns::found_town_as`]) must be looked for.
+    fn place_of(&self, id: TownId) -> Option<usize> {
+        let i = id.index();
+        if self.towns.get(i).is_some_and(|t| t.id == id) {
+            return Some(i);
+        }
+        self.towns.iter().position(|t| t.id == id)
     }
 
     pub fn towns(&self) -> impl Iterator<Item = &Town> {
@@ -110,7 +120,7 @@ impl Towns {
     }
 
     pub(crate) fn town_mut(&mut self, id: TownId) -> Result<&mut Town, TownError> {
-        self.towns.get_mut(id.index()).ok_or(TownError::UnknownTown(id))
+        self.place_of(id).map(|i| &mut self.towns[i]).ok_or(TownError::UnknownTown(id))
     }
 
     pub(crate) fn plot_mut(&mut self, id: PlotId) -> Result<&mut Plot, TownError> {
@@ -157,6 +167,15 @@ impl Towns {
     /// company buys the land under the plat on the terms of its tenure (reported as an
     /// event); the right-of-way, station grounds and trackside lots stay the railway's.
     pub fn found_town(&mut self, site: &TownSite, ground: &dyn Ground, now: GameTime) -> Result<TownId, TownError> {
+        self.found_town_as(TownId(self.towns.len() as u32), site, ground, now)
+    }
+
+    /// The same for a town that has a number already, which must be no other town's and
+    /// larger than the count of towns there will ever be.
+    pub fn found_town_as(&mut self, id: TownId, site: &TownSite, ground: &dyn Ground, now: GameTime) -> Result<TownId, TownError> {
+        if self.town(id).is_some() {
+            return Err(TownError::BadInput("the number is another town's"));
+        }
         if !site.station.is_finite() || !site.track_heading.is_finite() {
             return Err(TownError::BadInput("station position or heading not finite"));
         }
@@ -174,7 +193,6 @@ impl Towns {
         if outcome.lots.is_empty() {
             return Err(TownError::NothingBuildable);
         }
-        let id = TownId(self.towns.len() as u32);
         self.towns.push(Town {
             id,
             name: site.name.clone(),
@@ -318,7 +336,7 @@ impl Towns {
             assessed: Money::ZERO,
             location_premium: 0.0,
         }));
-        if let Some(tw) = self.towns.get_mut(town.index()) {
+        if let Ok(tw) = self.town_mut(town) {
             tw.plots.push(id);
         }
         id
@@ -326,7 +344,7 @@ impl Towns {
 
     /// Recomputes the cached location premiums of a town's plots.
     pub(crate) fn refresh_premiums(&mut self, town: TownId) {
-        let Some(tw) = self.towns.get(town.index()) else { return };
+        let Some(tw) = self.place_of(town).map(|i| &self.towns[i]) else { return };
         let track = tw.on_line.then_some(tw.frame);
         for id in &tw.plots {
             if let Some(Some(p)) = self.plots.get_mut(id.index()) {
@@ -337,7 +355,7 @@ impl Towns {
 
     /// Reassesses a town's plots at its current market.
     pub(crate) fn reassess(&mut self, town: TownId) {
-        let Some(tw) = self.towns.get(town.index()) else { return };
+        let Some(tw) = self.place_of(town).map(|i| &self.towns[i]) else { return };
         for id in &tw.plots {
             if let Some(Some(p)) = self.plots.get_mut(id.index()) {
                 p.assessed = value::assess(p, tw.market);

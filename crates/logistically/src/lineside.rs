@@ -7,12 +7,18 @@
 //! looks, and worked out again when any of those change. Everything is placed by a rule
 //! that depends only on the state of the line, so an edge left and come back to looks
 //! the same, and an edge split by a new switch keeps nearly everything where it was.
-use crate::{Launch, camera::Rig, sim::Sim, terrain_view::woods};
+use crate::{
+    Launch,
+    camera::Rig,
+    origin::{Pattern, Pose, flat, spot},
+    sim::Sim,
+    terrain_view::woods,
+};
 use bevy::{
     asset::RenderAssetUsages,
     camera::{primitives::Aabb, visibility::VisibilityRange},
     light::NotShadowCaster,
-    math::DVec2,
+    math::{DVec2, DVec3},
     mesh::PrimitiveTopology,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -200,7 +206,7 @@ fn setup(
         timber,
         next: 0.0,
     });
-    let pattern = models.spawn(&mut commands, POLE, Transform::default());
+    let pattern = models.spawn(&mut commands, POLE, Pattern);
     commands.entity(pattern).insert((PolePattern, Visibility::Hidden, Name::new(format!("pattern {POLE}"))));
 }
 
@@ -287,7 +293,7 @@ fn stamp_of(sim: &Simulation) -> u64 {
         (town.plots.len(), built).hash(&mut hash);
     }
     for signal in sim.line.signals(&sim.land) {
-        signal.position.to_array().map(f32::to_bits).hash(&mut hash);
+        signal.position.to_array().map(f64::to_bits).hash(&mut hash);
     }
     hash.finish().max(1)
 }
@@ -590,7 +596,7 @@ impl Survey {
             }
         }
         for signal in sim.line.signals(world) {
-            let at = DVec2::new(f64::from(signal.position.x), f64::from(signal.position.z));
+            let at = signal.position.xz();
             let along = DVec2::new(f64::from(signal.facing.x), f64::from(signal.facing.z));
             let right = DVec2::new(-along.y, along.x);
             take(at + right * 2.4, along, DVec2::new(0.8, 1.1));
@@ -723,7 +729,7 @@ impl Survey {
 struct Pole {
     /// Metres along its edge.
     s: f64,
-    pose: Transform,
+    pose: Pose,
     /// Held out from a trestle's deck, rather than standing on the ground.
     held: bool,
 }
@@ -732,7 +738,7 @@ struct Pole {
 #[derive(Clone, PartialEq, Debug)]
 struct Thing {
     model: &'static str,
-    pose: Transform,
+    pose: Pose,
 }
 
 /// Everything beside one edge.
@@ -740,18 +746,14 @@ struct Thing {
 struct Outfit {
     things: Vec<Thing>,
     /// Pairs of poles with wires between them.
-    spans: Vec<(Transform, Transform)>,
+    spans: Vec<(Pose, Pose)>,
     /// Poles held out from a trestle, with the way from each to the middle of the track.
-    held: Vec<(Transform, Vec3)>,
-}
-
-fn flat(way: DVec2) -> Vec3 {
-    Vec3::new(way.x as f32, 0.0, way.y as f32)
+    held: Vec<(Pose, Vec3)>,
 }
 
 /// Something upright at a plan point, its front facing a plan direction.
-fn upright(at: DVec2, height: f32, facing: DVec2) -> Transform {
-    Transform::from_xyz(at.x as f32, height, at.y as f32).looking_to(flat(facing), Vec3::Y)
+fn upright(at: DVec2, height: f32, facing: DVec2) -> Pose {
+    Pose::at(spot(at, height)).facing(flat(facing))
 }
 
 /// Where the telegraph's poles stand along an edge, in order from its A end.
@@ -915,7 +917,7 @@ fn culverts(world: &World, untouched: &Terrain, stretch: &Stretch, things: &mut 
                 .find(|away| *away <= 5.5 || ground(*away).0 - bed >= bedded)
                 .unwrap_or(foot);
             let at = spot.middle + out * face;
-            let pose = upright(at, bed + bedded * 0.6, out).with_scale(Vec3::splat(scale));
+            let pose = upright(at, bed + bedded * 0.6, out).scaled(Vec3::splat(scale));
             things.push(Thing { model: "culvert", pose });
         }
     }
@@ -955,7 +957,7 @@ fn fences(survey: &Survey, world: &World, stretch: &Stretch, things: &mut Vec<Th
                 {
                     return None;
                 }
-                let mut ends = [Vec3::ZERO; 2];
+                let mut ends = [DVec3::ZERO; 2];
                 for (end, s) in ends.iter_mut().zip([from, to]) {
                     let spot = stretch.spot(s);
                     let at = spot.middle + spot.side * side * FENCE_ASIDE;
@@ -963,12 +965,12 @@ fn fences(survey: &Survey, world: &World, stretch: &Stretch, things: &mut Vec<Th
                     if (ground - spot.formation).abs() > FENCE_STEP || !survey.is_clear(at, FENCE_CLEAR, 0.3) {
                         return None;
                     }
-                    *end = Vec3::new(at.x as f32, ground, at.y as f32);
+                    *end = crate::origin::spot(at, ground);
                 }
                 let [a, b] = ends;
-                let pose = Transform::from_translation((a + b) / 2.0)
-                    .looking_to(b - a, Vec3::Y)
-                    .with_scale(Vec3::new(1.0, 1.0, a.distance(b) / FENCE_TILE as f32));
+                let pose = Pose::at((a + b) / 2.0)
+                    .facing((b - a).as_vec3())
+                    .scaled(Vec3::new(1.0, 1.0, (a.distance(b) / FENCE_TILE) as f32));
                 Some(Thing { model: "fence_segment", pose })
             });
             match panel.flatten() {
@@ -1101,7 +1103,7 @@ fn dress(
         return;
     }
     let world = &sim.land;
-    let focus = DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z));
+    let focus = rig.plan();
     let reach = if rig.distance > OUT_OF_SIGHT { -1.0 } else { (f64::from(rig.distance) * 2.0).clamp(NEAR, FAR) };
 
     // Undress edges that have gone, or are well behind the camera.
@@ -1168,7 +1170,7 @@ fn dress(
                         .spawn((
                             Mesh3d(part.mesh.clone()),
                             MeshMaterial3d(part.material.clone()),
-                            thing.pose.mul_transform(part.offset),
+                            thing.pose.part(part.offset),
                         ))
                         .id(),
                 );
@@ -1176,14 +1178,14 @@ fn dress(
         }
         let insulators = lineside.insulators.as_deref().unwrap_or_default();
         for spans in outfit.spans.chunks(SPANS_TO_A_MESH).filter(|_| !insulators.is_empty()) {
-            let origin = spans[0].0.translation;
+            let origin = spans[0].0.at;
             let (mesh, bounds) = wires(spans, insulators, origin);
             entities.push(
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(lineside.wire.clone()),
-                        Transform::from_translation(origin),
+                        Pose::at(origin),
                         bounds,
                         NotShadowCaster,
                         VisibilityRange { use_aabb: true, ..VisibilityRange::abrupt(0.0, WIRES_TO) },
@@ -1192,14 +1194,14 @@ fn dress(
             );
         }
         if let Some((first, _)) = outfit.held.first() {
-            let origin = first.translation;
+            let origin = first.at;
             let (mesh, bounds) = brackets(&outfit.held, origin);
             entities.push(
                 commands
                     .spawn((
                         Mesh3d(meshes.add(mesh)),
                         MeshMaterial3d(lineside.timber.clone()),
-                        Transform::from_translation(origin),
+                        Pose::at(origin),
                         bounds,
                     ))
                     .id(),
@@ -1226,7 +1228,7 @@ fn telegraph(
         // Always strung the way the line runs, so each wire keeps to its own insulator.
         outfit.spans.push((a.pose, b.pose));
     };
-    let near_enough = |a: &Pole, b: &Pole| f64::from(a.pose.translation.distance(b.pose.translation)) < LONGEST_SPAN;
+    let near_enough = |a: &Pole, b: &Pole| a.pose.at.distance(b.pose.at) < LONGEST_SPAN;
     for pair in poles.windows(2) {
         if near_enough(&pair[0], &pair[1]) && !stretch.tunnel_between(pair[0].s, pair[1].s) {
             span(&pair[0], &pair[1]);
@@ -1286,11 +1288,11 @@ fn bounds_of(points: &[[f32; 3]]) -> Aabb {
 }
 
 /// Wires hanging between pairs of poles, as one mesh of lines.
-fn wires(spans: &[(Transform, Transform)], insulators: &[Vec3], origin: Vec3) -> (Mesh, Aabb) {
+fn wires(spans: &[(Pose, Pose)], insulators: &[Vec3], origin: DVec3) -> (Mesh, Aabb) {
     let mut points: Vec<[f32; 3]> = Vec::with_capacity(spans.len() * insulators.len() * WIRE_PIECES * 2);
     for (from, to) in spans {
         for rest in insulators {
-            let (a, b) = (from.transform_point(*rest) - origin, to.transform_point(*rest) - origin);
+            let (a, b) = ((from.point(*rest) - origin).as_vec3(), (to.point(*rest) - origin).as_vec3());
             let sag = (SAG * (a.distance(b) / POLE_SPACING as f32).powi(2)).min(MOST_SAG);
             let at = |i: usize| {
                 let t = i as f32 / WIRE_PIECES as f32;
@@ -1310,12 +1312,12 @@ fn wires(spans: &[(Transform, Transform)], insulators: &[Vec3], origin: Vec3) ->
 }
 
 /// Two timbers from under the deck out to each pole held beside a trestle.
-fn brackets(held: &[(Transform, Vec3)], origin: Vec3) -> (Mesh, Aabb) {
+fn brackets(held: &[(Pose, Vec3)], origin: DVec3) -> (Mesh, Aabb) {
     const HALF: f32 = 0.09;
     let (mut points, mut normals) = (Vec::new(), Vec::new());
     for (pose, inward) in held {
         let along = Vec3::new(-inward.z, 0.0, inward.x);
-        let foot = pose.translation - origin;
+        let foot = (pose.at - origin).as_vec3();
         for up in [TRESTLE_DROP + 0.02, 0.15] {
             let middle = foot + Vec3::Y * up + *inward * 0.6;
             let axes = [*inward * 0.8, Vec3::Y * HALF, along * HALF];
@@ -1450,10 +1452,10 @@ mod tests {
 
     #[test]
     fn wires_meet_the_insulators_and_hang_between() {
-        let a = Transform::from_xyz(0.0, 10.0, 0.0);
-        let b = Transform::from_xyz(0.0, 12.0, -50.0);
+        let a = Pose::at(DVec3::new(0.0, 10.0, 0.0));
+        let b = Pose::at(DVec3::new(0.0, 12.0, -50.0));
         let rest = Vec3::new(0.3, 6.18, -0.16);
-        let (_, bounds) = wires(&[(a, b)], &[rest], Vec3::ZERO);
+        let (_, bounds) = wires(&[(a, b)], &[rest], DVec3::ZERO);
         let (low, high) = (bounds.min(), bounds.max());
         assert!((high.y - 18.18).abs() < 1e-3);
         assert!(low.y < 16.18 && low.y > 15.3);
@@ -1498,9 +1500,8 @@ mod tests {
                 telegraph(&survey, &world, &mut known, stretch, &mut outfit);
                 spans += outfit.spans.len();
                 for (a, b) in &outfit.spans {
-                    let middle = (a.translation + b.translation) / 2.0;
-                    let at = DVec2::new(f64::from(middle.x), f64::from(middle.z));
-                    let under = world.terrain.height_at(at.x, at.y) - middle.y;
+                    let middle = (a.at + b.at) / 2.0;
+                    let under = f64::from(world.terrain.height_at(middle.x, middle.z)) - middle.y;
                     assert!(under < 1.5, "a wire runs {under} m below ground");
                 }
             }

@@ -68,6 +68,11 @@ const MISSED: [f32; 3] = [0.863, 0.235, 0.239];
 /// How much of a train's colour is left in the lines it is only booked to follow.
 const BOOKED_SHARE: f32 = 0.8;
 /// Track two trains have booked at once. No train is this colour.
+/// Track shut, and track that trains are held to a walk over.
+const SHUT: [f32; 3] = [0.78, 0.16, 0.20];
+const SLOWED: [f32; 3] = [0.80, 0.50, 0.12];
+const SHUT_SHADE: f32 = 0.62;
+const SHUT_LEAST: Vec2 = Vec2::new(4.0, 8.0);
 const CONFLICT: [f32; 3] = [0.98, 0.83, 0.18];
 /// How strongly booked track is shaded in its train's colour: single track; a road of a
 /// loop, fainter as the other roads lie on the same place in the picture; and a platform,
@@ -409,8 +414,10 @@ fn draw(
         paint(&mut canvas, &axes, view, &blocks, train);
         name_axes(&mut commands, *labels, &axes, view, &calendar);
         key_to(&mut commands, *key, view, train);
-        for words in conflict_words(view) {
-            let [r, g, b] = CONFLICT;
+        let shut = view.closures.iter().take(CONFLICTS_TOLD).map(|c| (if c.slowed { SLOWED } else { SHUT }, format!("{}.", c.words)));
+        // A shade that is right for a block is too dark for words.
+        let shut = shut.map(|(colour, words)| (colour.map(|c| c + (1.0 - c) * 0.35), words));
+        for ([r, g, b], words) in shut.chain(conflict_words(view).into_iter().map(|words| (CONFLICT, words))) {
             commands.spawn((
                 ChildOf(*conflicts),
                 Text::new(plain(&words)),
@@ -610,6 +617,11 @@ fn key_to(commands: &mut Commands, key: Entity, view: &TrainGraphView, chosen: T
     if !view.conflicts.is_empty() {
         entry(shaded(CONFLICT, CONFLICT_SHADE), Mark::Shade, "booked by two at once".into());
     }
+    for (slowed, words) in [(false, "line shut"), (true, "line slowed")] {
+        if view.closures.iter().any(|c| c.slowed == slowed) {
+            entry(shaded(if slowed { SLOWED } else { SHUT }, SHUT_SHADE), Mark::Shade, words.into());
+        }
+    }
     if trains.is_empty() {
         commands.spawn((ChildOf(key), small("No train ran or is booked in this time.".into(), palette::PAPER)));
     }
@@ -711,7 +723,15 @@ fn held(view: &TrainGraphView, chosen: TrainId) -> Vec<Block> {
         strength: CONFLICT_SHADE,
         least: CONFLICT_LEAST,
     });
-    bookings.chain(conflicts).collect()
+    let closures = view.closures.iter().map(|c| Block {
+        from: c.from,
+        to: c.to,
+        along: Some((c.near, c.far)),
+        colour: if c.slowed { SLOWED } else { SHUT },
+        strength: SHUT_SHADE,
+        least: SHUT_LEAST,
+    });
+    closures.chain(bookings).chain(conflicts).collect()
 }
 
 /// The hours outside those trains usually run.
@@ -942,6 +962,7 @@ mod tests {
             calls: Vec::new(),
             bookings: Vec::new(),
             conflicts: Vec::new(),
+            closures: Vec::new(),
             margin: Span(120),
         };
         let block = Block { from: hour(6), to: hour(12), along: Some((250.0, 500.0)), colour: WHITE, strength: 1.0, least: Vec2::ZERO };
@@ -974,6 +995,7 @@ mod tests {
             calls: Vec::new(),
             bookings: Vec::new(),
             conflicts: Vec::new(),
+            closures: Vec::new(),
             margin: Span(120),
         };
         let axes = Axes::of(&view, Vec2::new(480.0, 200.0), 1.0);
@@ -1014,6 +1036,7 @@ mod tests {
         };
         let station = |distance| logistically_sim::GraphStation { terminal: logistically_sim::TerminalId(0), name: String::new(), distance };
         let view = TrainGraphView {
+            closures: Vec::new(),
             from: hour(0),
             to: hour(48),
             length: 1000.0,

@@ -12,8 +12,9 @@
 //! and takes no account of spoil that would be at hand. The appraisal works the whole
 //! project through each way, and says so where that comes out otherwise.
 //!
-//! Streams and rivers are not known to the land. Whoever knows them says with
-//! [`World::set_country`]; until then a hollow that would gather water is given a culvert.
+//! Rivers and lakes cut into the ground are found where they are, and a hollow that would
+//! gather water is given a culvert. Whoever knows of other streams, or of wet ground, says
+//! so with [`World::set_country`].
 //! A site that runs across a joint between pieces is carried the same way on both sides.
 //!
 //! Works against snow, rock and water are the player's to add: see [`World::protect`].
@@ -57,8 +58,9 @@ pub struct Crossing {
 /// What is known of the ground along a piece of track that the land itself does not know.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Country {
-    /// Every stream and river across it. If a country is given at all, no other streams are
-    /// looked for.
+    /// The streams and rivers across it that are known of. They are added to the rivers cut
+    /// into the ground, which the land finds by itself ([`crate::Terrain::waters_across`]),
+    /// and to the hollows that would gather a stream.
     pub crossings: Vec<Crossing>,
     /// Stretches of wet ground, in metres from the A end.
     pub wet: Vec<(f64, f64)>,
@@ -279,7 +281,7 @@ impl World {
         } else {
             Look { bank: p.weigh_bank, cutting: p.weigh_cutting, shortest: p.weigh_length }
         };
-        let crossings = edge.country.as_ref().map_or(&[][..], |c| &c.crossings);
+        let crossings = self.crossings(edge);
         let rivers: Vec<(f64, f64)> = crossings
             .iter()
             .filter(|c| c.width > p.culvert_widest)
@@ -381,10 +383,9 @@ impl World {
         let high = (site.height > rules.max_fill).then_some(WhyNot::TooHigh(rules.max_fill));
         offer(Build::Ground, (site.kind == SiteKind::River).then_some(WhyNot::Water).or(high));
         // Water too deep for piers has to be crossed at one leap.
-        let widest = edge
-            .country
+        let widest = self
+            .crossings(edge)
             .iter()
-            .flat_map(|c| &c.crossings)
             .filter(|c| c.depth > p.pier_depth && c.at >= site.from && c.at <= site.to)
             .fold(0.0, |most: f64, c| most.max(c.width));
         for design in Design::ALL {
@@ -619,8 +620,23 @@ impl World {
         }
     }
 
-    /// The small streams that a piece crosses on a bank: those it was told of, or else the
-    /// hollows that would gather water.
+    /// All the water known to lie across a piece: what it was told of, and the rivers and
+    /// lakes in the ground that it was not told of.
+    pub(crate) fn crossings(&self, edge: &Edge) -> Vec<Crossing> {
+        let mut all = edge.country.as_ref().map_or_else(Vec::new, |c| c.crossings.clone());
+        let told = all.len();
+        for water in self.terrain.waters_across(&edge.segment) {
+            let same = |c: &Crossing| (c.at - water.at).abs() < 0.5 * (c.width + water.width) + LOOK_EVERY;
+            if !all[..told].iter().any(same) {
+                all.push(water);
+            }
+        }
+        all.sort_by(|a, b| a.at.total_cmp(&b.at));
+        all
+    }
+
+    /// The small streams that a piece crosses on a bank: those that are known of, and the
+    /// hollows that would gather water where no stream or river is known to run.
     fn streams(&self, edge: &Edge, structures: &[Structure]) -> Vec<Site> {
         let p = &self.rules.practice;
         let (segment, length) = (&edge.segment, edge.segment.length);
@@ -628,29 +644,27 @@ impl World {
             let at = segment.point(s);
             self.terrain.height_at(at.x, at.y)
         };
-        let found: Vec<(f64, f64)> = match &edge.country {
-            Some(country) => country
-                .crossings
-                .iter()
-                .filter(|c| c.width <= p.culvert_widest && c.at >= 0.0 && c.at < length)
-                .map(|c| (c.at, c.width))
-                .collect(),
-            None => {
-                let reach = (p.gully_reach / LOOK_EVERY) as usize;
-                let count = (length / LOOK_EVERY) as usize;
-                let heights: Vec<f32> = (0..=count).map(|i| ground(i as f64 * LOOK_EVERY)).collect();
-                let lowest = |i: usize| {
-                    let (a, b) = (i.saturating_sub(reach), (i + reach).min(count));
-                    let highest = |range: &[f32]| range.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let here = heights[i];
-                    heights[a..i].iter().all(|h| *h > here)
-                        && heights[i + 1..=b].iter().all(|h| *h >= here)
-                        && highest(&heights[a..=i]) - here >= p.gully_depth
-                        && highest(&heights[i..=b]) - here >= p.gully_depth
-                };
-                (1..count).filter(|i| lowest(*i)).map(|i| (i as f64 * LOOK_EVERY, p.gully_width)).collect()
-            }
+        let known = self.crossings(edge);
+        let gullies: Vec<f64> = {
+            let reach = (p.gully_reach / LOOK_EVERY) as usize;
+            let count = (length / LOOK_EVERY) as usize;
+            let heights: Vec<f32> = (0..=count).map(|i| ground(i as f64 * LOOK_EVERY)).collect();
+            let lowest = |i: usize| {
+                let (a, b) = (i.saturating_sub(reach), (i + reach).min(count));
+                let highest = |range: &[f32]| range.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let here = heights[i];
+                heights[a..i].iter().all(|h| *h > here)
+                    && heights[i + 1..=b].iter().all(|h| *h >= here)
+                    && highest(&heights[a..=i]) - here >= p.gully_depth
+                    && highest(&heights[i..=b]) - here >= p.gully_depth
+            };
+            (1..count).filter(|i| lowest(*i)).map(|i| i as f64 * LOOK_EVERY).collect()
         };
+        let far = |s: f64| known.iter().all(|c| (c.at - s).abs() > 0.5 * c.width + 0.5 * p.gully_reach);
+        let gullies = gullies.into_iter().filter(|s| far(*s)).map(|s| (s, p.gully_width));
+        let small = known.iter().filter(|c| c.width <= p.culvert_widest && c.at >= 0.0 && c.at < length);
+        let mut found: Vec<(f64, f64)> = small.map(|c| (c.at, c.width)).chain(gullies).collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found
             .into_iter()
             .filter(|(s, _)| !structures.iter().any(|st| st.covers(*s, length)))

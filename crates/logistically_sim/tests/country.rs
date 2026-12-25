@@ -15,13 +15,13 @@ use std::sync::OnceLock;
 /// The country the tests share.
 fn country() -> &'static Country {
     static FOUNDED: OnceLock<Country> = OnceLock::new();
-    FOUNDED.get_or_init(|| found_country(SEED, 1870, Grain::Preview, &mut |_| {}))
+    FOUNDED.get_or_init(|| new_game().commission_overlay(Grain::Preview).found(&mut |_| {}))
 }
 
 /// A new game with its country surveyed.
 fn surveyed() -> Simulation {
     let mut sim = new_game();
-    sim.survey_country(Grain::Preview, &mut |_| {}).expect("nobody has surveyed it yet");
+    sim.lay_country_over(Grain::Preview, &mut |_| {}).expect("nobody has surveyed it yet");
     sim
 }
 
@@ -62,7 +62,7 @@ fn the_same_seed_founds_the_same_country_and_a_game_goes_on_beside_it_as_before(
     let mut told = Vec::new();
     let mut sim = new_game();
     // On another thread, as the game would.
-    let commission = sim.commission_country(Grain::Preview);
+    let commission = sim.commission_overlay(Grain::Preview);
     let (send, receive) = std::sync::mpsc::channel();
     let founded = std::thread::spawn(move || commission.found(&mut |stage| send.send(stage).unwrap())).join().unwrap();
     told.extend(receive);
@@ -70,7 +70,7 @@ fn the_same_seed_founds_the_same_country_and_a_game_goes_on_beside_it_as_before(
     assert_eq!(founded.timings().len(), told.len());
     sim.adopt_country(founded).unwrap();
     assert_eq!(digest(&sim.country_view().unwrap()), digest(&country().view()));
-    assert!(sim.survey_country(Grain::Preview, &mut |_| {}).is_err());
+    assert!(sim.lay_country_over(Grain::Preview, &mut |_| {}).is_err());
 
     // Questions change nothing, and the country leaves the rest of the game alone.
     let view = sim.country_view().unwrap();
@@ -266,7 +266,7 @@ fn a_loaded_game_founds_its_country_again_as_it_was() {
     assert_eq!(again.digest(), sim.digest());
 
     // The years turn while the loaded game's country is still being founded.
-    let commission = again.commission_country(Grain::Full);
+    let commission = again.commission_overlay(Grain::Full);
     assert_eq!(commission.grain(), Grain::Preview, "the country it was played in");
     for game in [&mut sim, &mut again] {
         game.run_for(Span::days(366));
@@ -284,7 +284,7 @@ fn a_loaded_game_founds_its_country_again_as_it_was() {
     assert!(taken(&sim) > first);
 
     // Another game's country is not to be had.
-    let other = Simulation::new(7, 1870).commission_country(Grain::Preview);
+    let other = Simulation::new(7, 1870).commission_overlay(Grain::Preview);
     assert_ne!(other.grain(), Grain::Full);
     assert!(new_game().adopt_country(other.found(&mut |_| {})).is_err());
 }
@@ -303,7 +303,7 @@ fn a_country_can_be_founded_in_two_halves() {
     fn sent<T: Send>() {}
     sent::<Groundwork>();
     let mut told = Vec::new();
-    let half = Simulation::new(SEED, 1870).commission_country(Grain::Preview).groundwork(&mut |stage| told.push(stage));
+    let half = Simulation::new(SEED, 1870).commission_overlay(Grain::Preview).groundwork(&mut |stage| told.push(stage));
     assert_eq!(told, FoundingStage::ALL[..4]);
     let view = half.view();
     // The game begins, some time goes by, and the rest is founded beside it.

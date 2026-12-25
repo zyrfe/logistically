@@ -2,13 +2,18 @@
 //!
 //! WASD or the arrow keys move the point, Q and E turn about it, the wheel zooms, and
 //! dragging with the middle button turns and tilts.
-use crate::{Launch, LookAt, palette, sim::Sim};
+use crate::{
+    Launch, LookAt,
+    origin::{Pose, spot},
+    palette,
+    sim::Sim,
+};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
     prelude::*,
 };
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use logistically_land::{EdgeState, End, WORLD_HALF};
 
 const NEAREST: f32 = 12.0;
@@ -23,12 +28,26 @@ pub struct MainCamera;
 /// Where the camera looks and from where.
 #[derive(Resource)]
 pub struct Rig {
-    pub focus: Vec3,
+    /// A place on the map.
+    pub focus: DVec3,
     /// Radians about the vertical.
     pub yaw: f32,
     /// Radians above the horizon.
     pub pitch: f32,
     pub distance: f32,
+}
+
+impl Rig {
+    /// Where it looks, seen from above.
+    pub fn plan(&self) -> DVec2 {
+        self.focus.xz()
+    }
+
+    /// Where the camera itself is, and how it is turned.
+    pub fn pose(&self) -> Pose {
+        let turn = Quat::from_euler(EulerRot::YXZ, self.yaw, -self.pitch, 0.0);
+        Pose::at(self.focus + (turn * Vec3::Z * self.distance).as_dvec3()).turned(turn)
+    }
 }
 
 pub struct CameraPlugin;
@@ -81,7 +100,7 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images:
     let ground = sim.land.terrain.height_at(home.x, home.y);
     let (distance, yaw, pitch) = launch.view.unwrap_or((1400.0, 35.0, 32.0));
     let rig = Rig {
-        focus: Vec3::new(home.x as f32, ground, home.y as f32),
+        focus: spot(home, ground),
         yaw: yaw.to_radians(),
         pitch: pitch.to_radians(),
         distance,
@@ -91,7 +110,7 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images:
             Name::new("Camera"),
             MainCamera,
             Camera3d::default(),
-            pose(&rig),
+            rig.pose(),
             DistanceFog {
                 color: palette::HAZE,
                 falloff: FogFalloff::Linear {
@@ -155,11 +174,6 @@ fn fit_shadows(rig: Res<Rig>, mut sun: Single<&mut CascadeShadowConfig, With<Dir
     }
 }
 
-fn pose(rig: &Rig) -> Transform {
-    let back = Quat::from_euler(EulerRot::YXZ, rig.yaw, -rig.pitch, 0.0) * Vec3::Z;
-    Transform::from_translation(rig.focus + back * rig.distance).looking_at(rig.focus, Vec3::Y)
-}
-
 fn steer(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -168,7 +182,7 @@ fn steer(
     scroll: Res<AccumulatedMouseScroll>,
     sim: Res<Sim>,
     mut rig: ResMut<Rig>,
-    camera: Single<(&mut Transform, &mut DistanceFog), With<MainCamera>>,
+    camera: Single<(&mut Pose, &mut DistanceFog), With<MainCamera>>,
 ) {
     let (mut camera, mut fog) = camera.into_inner();
     let dt = time.delta_secs();
@@ -194,7 +208,7 @@ fn steer(
     let turn = Quat::from_rotation_y(rig.yaw);
     let pace = rig.distance * 0.9 * fast * dt;
     let step = turn * Vec3::new(push.x, 0.0, -push.y) * pace;
-    rig.focus += step;
+    rig.focus += step.as_dvec3();
 
     if keys.pressed(KeyCode::KeyQ) {
         rig.yaw += 1.2 * dt;
@@ -215,23 +229,21 @@ fn steer(
     }
     rig.pitch = rig.pitch.clamp(0.12, 1.5);
     rig.distance = rig.distance.clamp(NEAREST, FARTHEST);
-    let edge = WORLD_HALF as f32 - 200.0;
+    let edge = WORLD_HALF - 200.0;
     rig.focus.x = rig.focus.x.clamp(-edge, edge);
     rig.focus.z = rig.focus.z.clamp(-edge, edge);
 
     let terrain = &sim.land.terrain;
-    let ground = terrain
-        .height_at(f64::from(rig.focus.x), f64::from(rig.focus.z))
-        .max(0.0);
-    rig.focus.y += (ground - rig.focus.y) * (dt * 8.0).min(1.0);
+    let ground = f64::from(terrain.height_at(rig.focus.x, rig.focus.z).max(0.0));
+    let rise = (ground - rig.focus.y) * f64::from((dt * 8.0).min(1.0));
+    rig.focus.y += rise;
 
-    let mut pose = pose(&rig);
+    let mut pose = rig.pose();
     // Never let the eye sink into a hillside behind the point being looked at.
-    let eye = pose.translation;
-    let floor = terrain.height_at(f64::from(eye.x), f64::from(eye.z)).max(0.0) + 3.0;
-    if eye.y < floor {
-        pose.translation.y = floor;
-        pose.look_at(rig.focus, Vec3::Y);
+    let floor = f64::from(terrain.height_at(pose.at.x, pose.at.z).max(0.0)) + 3.0;
+    if pose.at.y < floor {
+        pose.at.y = floor;
+        pose = pose.facing((rig.focus - pose.at).as_vec3());
     }
     *camera = pose;
     // Haze thickens with distance from the eye, but looking down from a great height

@@ -34,7 +34,7 @@ use bevy::{
 };
 use logistically_land::{EdgeState, WORLD_HALF, noise::Generator};
 use country::Label;
-use logistically_sim::{SiteRole, SiteView, TownView};
+use logistically_sim::{ClosureView, SiteRole, SiteView, TownView};
 use std::sync::{Arc, Mutex, mpsc};
 
 mod country;
@@ -71,6 +71,8 @@ const UNKNOWN: [f32; 3] = palette::CHART;
 const TRACK: [f32; 3] = [0.10, 0.08, 0.08];
 const TRACK_EDGE: [f32; 3] = [0.98, 0.95, 0.88];
 const BUILDING: [f32; 3] = [1.0, 0.42, 0.05];
+const SHUT: [f32; 3] = [0.88, 0.10, 0.12];
+const SLOWED: [f32; 3] = [1.0, 0.62, 0.10];
 const PLANNED: [f32; 3] = [0.15, 0.35, 0.85];
 const TOWN: [f32; 3] = [0.80, 0.12, 0.10];
 const WORKS: [f32; 3] = [0.32, 0.14, 0.45];
@@ -454,6 +456,7 @@ fn paint_line(scene: &Scene, canvas: &mut Canvas) {
     for points in &open {
         canvas.path(points, wide, TRACK, None);
     }
+    paint_closures(scene, canvas, wide);
     if scene.small {
         return;
     }
@@ -463,9 +466,34 @@ fn paint_line(scene: &Scene, canvas: &mut Canvas) {
         sim.trains().iter().filter_map(|train| railway.train_vehicles(train.id)?.first().copied()).collect();
     for (vehicle, at, _) in sim.line.vehicles(&sim.land) {
         if heads.contains(&vehicle) {
-            let at = scene.place(DVec2::new(f64::from(at.x), f64::from(at.z)));
+            let at = scene.place(at.xz());
             scene.dot(canvas, at, 11.0, INK);
             scene.dot(canvas, at, 8.0, TRAIN);
+        }
+    }
+}
+
+/// Track that is shut in red, and track that is only slowed in amber.
+fn paint_closures(scene: &Scene, canvas: &mut Canvas, wide: f32) {
+    let Some(sim) = scene.sim else { return };
+    for closure in sim.closures() {
+        let colour = if closure.limit.is_some() { SLOWED } else { SHUT };
+        for (edge, from, to) in &closure.reaches {
+            let Some(edge) = sim.land.track.edge(*edge) else { continue };
+            let points: Vec<Vec2> =
+                (0..=12).map(|i| scene.place(edge.segment.point(from + (to - from) * f64::from(i) / 12.0))).collect();
+            canvas.path(&points, wide + 2.0 * scene.scale, colour, None);
+        }
+        // From far off the stretch itself is too short to see.
+        // A cross, since the towns are red dots.
+        let at = scene.place(closure.at);
+        if scene.in_sight(at) {
+            let arm = if scene.small { 4.0 } else { 7.0 } * scene.scale;
+            for (wide, colour) in [(6.0, INK), (3.0, colour)] {
+                for way in [Vec2::ONE, Vec2::new(1.0, -1.0)] {
+                    canvas.path(&[at - way * arm, at + way * arm], wide * scene.scale, colour, None);
+                }
+            }
         }
     }
 }
@@ -526,7 +554,7 @@ struct Controls;
 #[derive(Component)]
 struct Told;
 
-const LEGEND: &str = "Click to go there, drag to move, wheel to come nearer. Track is black where it is open, orange being built, blue planned. Red dots are the district's towns, purple squares works, white dots stations, yellow trains.";
+const LEGEND: &str = "Click to go there, drag to move, wheel to come nearer. Track is black where it is open, red or amber at a cross where it is shut or slowed, orange being built, blue planned. Red dots are the district's towns, purple squares works, white dots stations, yellow trains.";
 
 /// Holds the names written over the large map.
 #[derive(Component)]
@@ -656,7 +684,7 @@ fn asked(
                 Frame { across: if *nearer { frame.across / STEP } else { frame.across * STEP }, ..frame }.fitted()
             }
             Ask::Company => company_frame(&sim, size),
-            Ask::Here => Frame { middle: DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z)), ..frame }.fitted(),
+            Ask::Here => Frame { middle: rig.plan(), ..frame }.fitted(),
             Ask::Whole => {
                 let shape = f64::from((size.x / size.y.max(1.0)).max(1.0));
                 Frame { middle: DVec2::ZERO, across: 2.0 * WORLD_HALF * shape }
@@ -756,7 +784,7 @@ fn click(
 
 fn small_frame(rig: &Rig) -> Frame {
     Frame {
-        middle: DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z)),
+        middle: rig.plan(),
         across: (f64::from(rig.distance) * SMALL_SHARE).max(SMALL_LEAST),
     }
     .fitted()
@@ -837,7 +865,7 @@ fn show(
         for (_, _, paint) in LAYERS.iter().filter(|(layer, ..)| pane.small || !atlas.hidden.contains(layer)) {
             paint(&scene, &mut canvas);
         }
-        paint_eye(&scene, &mut canvas, DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z)));
+        paint_eye(&scene, &mut canvas, rig.plan());
         if !pane.small {
             commands.entity(*names).despawn_children();
             if !atlas.hidden.contains(&Layer::Names) {
@@ -888,6 +916,9 @@ fn name_places(commands: &mut Commands, names: Entity, scene: &Scene, hidden: &[
     const TOWNS_ONLY: f64 = 90_000.0;
     /// The company's own towns come before the country's.
     const OURS: f64 = 1e9;
+    /// Trouble on the line comes before any town.
+    const SLOW: f64 = 1e12;
+    const STOPPED: f64 = 1e13;
     let mut wanted = country::labels(scene, hidden);
     if !hidden.contains(&Layer::Places) {
         wanted.extend(scene.sites.iter().filter_map(|site| {
@@ -900,8 +931,17 @@ fn name_places(commands: &mut Commands, names: Entity, scene: &Scene, hidden: &[
             Some(Label { weight, at: site.at, beside: Some(town_size(people) / 2.0 + 4.0), words: site.name.clone() })
         }));
     }
+    if let Some(sim) = scene.sim.filter(|_| !hidden.contains(&Layer::Line)) {
+        wanted.extend(sim.closures().iter().map(|closure| Label {
+            weight: if closure.limit.is_some() { SLOW } else { STOPPED },
+            at: closure.at,
+            beside: Some(11.0),
+            words: if closure.limit.is_some() { "Line slowed" } else { "Line shut" }.into(),
+        }));
+    }
     for (spot, label) in placed(scene, wanted) {
         let colour = match label.beside {
+            Some(_) if label.weight >= SLOW => palette::WARN,
             None => palette::DRAFT,
             Some(_) if label.weight > 0.0 => palette::PAPER,
             Some(_) => palette::QUIET,
@@ -975,6 +1015,15 @@ fn read_out(
         let scale = 1.0 / node.inverse_scale_factor.max(0.01);
         let lots = atlas.lots.as_ref().map_or(&[][..], |l| &l.lots);
         words = country::under(chart, lots, frame, node.size, scale, (at + 0.5) * node.size);
+    }
+    if let Some(frame) = atlas.frame
+        && let Some((_, node, cursor)) = panes.iter().find(|(pane, ..)| !pane.small)
+        && let Some(at) = cursor.normalized.filter(|_| cursor.cursor_over())
+    {
+        let reach = REACH / node.inverse_scale_factor.max(0.01);
+        let away = |closure: &ClosureView| frame.to_picture(closure.at, node.size).distance((at + 0.5) * node.size);
+        let near = sim.closures().into_iter().filter(|c| away(c) < reach).min_by(|a, b| away(a).total_cmp(&away(b)));
+        words = near.map(|c| format!("{}.", c.words)).or(words);
     }
     let words = words.unwrap_or_else(|| {
         let more = match (founding.words(), sim.country().is_some()) {

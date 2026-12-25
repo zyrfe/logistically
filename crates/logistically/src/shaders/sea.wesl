@@ -7,7 +7,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::globals,
 };
-import package::shaders::noise::layer;
+import package::shaders::noise::{Layer, layer};
 
 // ---- Numbers to tune -------------------------------------------------------------
 // How far waves tip the surface, as a slope, and how fast they move, in metres a second.
@@ -21,6 +21,8 @@ const COVER: f32 = 0.22;
 struct Sea {
     sky: vec4<f32>,
     haze: vec4<f32>,
+    // Waves from the longest to the shortest: `SEA_LAYERS` in `ground.rs`.
+    layers: array<Layer, 5>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sea: Sea;
@@ -36,11 +38,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Waves of several lengths, each running its own way.
     let t = globals.time * DRIFT;
     let at = world.xz;
-    let gusts = layer(at + vec2(t * 2.0, t), 260.0, 0.7, pixel).x;
-    var tip = layer(at + vec2(t, 0.3 * t), 23.0, 0.3, pixel).yz * 0.35;
-    tip += layer(at + vec2(-0.4 * t, t), 8.5, 1.1, pixel).yz * 0.5;
-    tip += layer(at + vec2(0.9 * t, -0.5 * t), 3.1, 2.0, pixel).yz * 0.6;
-    tip += layer(at + vec2(-0.7 * t, -0.6 * t), 1.1, 2.7, pixel).yz * 0.5;
+    let gusts = layer(at + vec2(t * 2.0, t), sea.layers[0u], pixel).x;
+    var tip = layer(at + vec2(t, 0.3 * t), sea.layers[1u], pixel).yz * 0.35;
+    tip += layer(at + vec2(-0.4 * t, t), sea.layers[2u], pixel).yz * 0.5;
+    tip += layer(at + vec2(0.9 * t, -0.5 * t), sea.layers[3u], pixel).yz * 0.6;
+    tip += layer(at + vec2(-0.7 * t, -0.6 * t), sea.layers[4u], pixel).yz * 0.5;
     tip *= RIPPLE * (1.0 + 0.5 * gusts);
     pbr.N = normalize(vec3(-tip.x, 1.0, -tip.y));
 

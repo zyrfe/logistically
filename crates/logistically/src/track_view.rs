@@ -1,9 +1,19 @@
 //! Drawing the line: ballast, sleepers and rails for track that exists, and marks for
 //! what is only planned.
-use crate::{camera::Rig, inspect::Selection, palette, projects::Desk, sim::Sim, tool::Tool, ui::Pick};
+use crate::{
+    camera::Rig,
+    inspect::Selection,
+    origin::{Pencil, Pose, spot},
+    palette,
+    projects::Desk,
+    sim::Sim,
+    tool::Tool,
+    ui::Pick,
+};
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
+    math::{DVec2, DVec3},
     mesh::{Indices, PrimitiveTopology},
     platform::collections::HashMap,
     prelude::*,
@@ -113,12 +123,11 @@ fn redraw(
                 drawn.built = built;
             }
             None => {
-                let start = edge.segment.start;
                 let entity = commands
                     .spawn((
                         mesh,
                         MeshMaterial3d(view.material.clone()),
-                        Transform::from_xyz(start.x as f32, 0.0, start.y as f32),
+                        Pose::at(spot(edge.segment.start, 0.0)),
                         bounds,
                     ))
                     .id();
@@ -128,28 +137,16 @@ fn redraw(
     }
 }
 
-/// A ring on the ground, drawn as a line.
-pub fn ring(gizmos: &mut Gizmos, centre: Vec3, radius: f32, colour: Color) {
-    let points = (0..=24).map(|i| {
-        let angle = std::f32::consts::TAU * i as f32 / 24.0;
-        centre + Vec3::new(angle.cos() * radius, 0.0, angle.sin() * radius)
-    });
-    gizmos.linestrip(points, colour);
-}
-
 /// Points along the centreline of a stretch of a segment, a little above formation.
-pub fn centreline(segment: &Segment, from: f64, to: f64) -> impl Iterator<Item = Vec3> + '_ {
-    segment.stations(from, to, 20.0).into_iter().map(|s| {
-        let p = segment.point(s);
-        Vec3::new(p.x as f32, segment.height_at(s) + 0.8, p.y as f32)
-    })
+pub fn centreline(segment: &Segment, from: f64, to: f64) -> impl Iterator<Item = DVec3> + '_ {
+    segment.stations(from, to, 20.0).into_iter().map(|s| spot(segment.point(s), segment.height_at(s) + 0.8))
 }
 
 /// A surveyed line, coloured by whether it cuts, fills, runs on the level or is carried
 /// on a trestle or through a tunnel, with a post from the ground to the formation every so
 /// often. `brought` is the share of its fill that has to be brought in: that share of
 /// each bank is striped in a colour of its own.
-pub fn profile_line(gizmos: &mut Gizmos, world: &World, segment: &Segment, structures: &[Structure], brought: f32) {
+pub fn profile_line(pencil: &mut Pencil, world: &World, segment: &Segment, structures: &[Structure], brought: f32) {
     let striped = if brought > 0.0 { ((brought * STRIPE as f32).round() as usize).max(1) } else { 0 };
     let mut on_bank = 0;
     let mut coloured = Vec::new();
@@ -171,19 +168,19 @@ pub fn profile_line(gizmos: &mut Gizmos, world: &World, segment: &Segment, struc
         } else {
             palette::LEVEL
         };
-        let at = Vec3::new(p.x as f32, level + 0.8, p.y as f32);
+        let at = spot(p, level + 0.8);
         coloured.push((at, colour));
         if i % 4 == 0 && over.abs() > 0.75 && on != Some(StructureKind::Tunnel) {
-            gizmos.line(at, at.with_y(ground), colour.with_alpha(0.6));
+            pencil.line(at, spot(p, ground), colour.with_alpha(0.6));
         }
     }
-    gizmos.linestrip_gradient(coloured);
+    pencil.shaded(coloured);
 }
 
 /// Marks track that is only planned: its profile, a dashed line down each side that track
 /// on order does not have, and the joints of the plan whose panel is open.
 fn mark_drafts(
-    mut gizmos: Gizmos,
+    mut pencil: Pencil,
     sim: Res<Sim>,
     desk: Res<Desk>,
     selection: Res<Selection>,
@@ -196,22 +193,19 @@ fn mark_drafts(
     for job in world.jobs.iter().filter(|job| !job.is_ordered()) {
         let Some(edge) = world.track.edge(job.edge) else { continue };
         let segment = &edge.segment;
-        profile_line(&mut gizmos, world, segment, &edge.structures, desk.brought(job.edge));
+        profile_line(&mut pencil, world, segment, &edge.structures, desk.brought(job.edge));
         let open = selection.pick.is_some_and(|pick| job.project().is_some_and(|id| pick == Pick::Project(id)));
         let colour = palette::DRAFT.with_alpha(if open { 1.0 } else { 0.5 });
         let beside = |s: f64, side: f64| {
             let (p, heading) = (segment.point(s), segment.heading_at(s));
-            Vec3::new(
-                (p.x - heading.sin() * aside * side) as f32,
-                segment.height_at(s) + 0.8,
-                (p.y + heading.cos() * aside * side) as f32,
-            )
+            let out = DVec2::new(-heading.sin(), heading.cos()) * aside * side;
+            spot(p + out, segment.height_at(s) + 0.8)
         };
         let mut s = 0.0;
         while s < segment.length {
             let to = (s + dash).min(segment.length);
             for side in [-1.0, 1.0] {
-                gizmos.line(beside(s, side), beside(to, side), colour);
+                pencil.line(beside(s, side), beside(to, side), colour);
             }
             s += dash * 2.0;
         }
@@ -220,19 +214,19 @@ fn mark_drafts(
     let size = (rig.distance * 0.01).clamp(5.0, 400.0);
     for (node, _) in crate::projects::joints(world, id) {
         let Some(at) = world.track.node(node) else { continue };
-        let centre = Vec3::new(at.position.x as f32, at.height + 1.0, at.position.y as f32);
+        let centre = spot(at.position, at.height + 1.0);
         if tool.joint == Some(node) {
-            ring(&mut gizmos, centre, size * 1.2, palette::SELECTED);
-            ring(&mut gizmos, centre, size * 1.6, palette::SELECTED);
-            gizmos.line(centre, centre + Vec3::Y * size * 5.0, palette::SELECTED);
+            pencil.ring(centre, size * 1.2, palette::SELECTED);
+            pencil.ring(centre, size * 1.6, palette::SELECTED);
+            pencil.line(centre, spot(at.position, at.height + 1.0 + size * 5.0), palette::SELECTED);
         } else {
-            ring(&mut gizmos, centre, size, palette::DRAFT);
+            pencil.ring(centre, size, palette::DRAFT);
         }
     }
 }
 
 /// Marks the parts of the line that are ordered but not built, and each railhead.
-fn mark_plans(mut gizmos: Gizmos, sim: Res<Sim>) {
+fn mark_plans(mut pencil: Pencil, sim: Res<Sim>) {
     let planned: Vec<EdgeId> = sim.land.jobs.iter().filter(|job| !job.is_ordered()).map(|job| job.edge).collect();
     for (id, edge) in sim.land.track.edges() {
         if planned.contains(&id) {
@@ -245,13 +239,12 @@ fn mark_plans(mut gizmos: Gizmos, sim: Res<Sim>) {
             EdgeState::Building { from: End::A, progress } => (progress, length),
             EdgeState::Building { from: End::B, progress } => (0.0, length - progress),
         };
-        gizmos.linestrip(centreline(&edge.segment, unbuilt.0, unbuilt.1), palette::PLAN);
+        pencil.strip(centreline(&edge.segment, unbuilt.0, unbuilt.1), palette::PLAN);
         if let EdgeState::Building { from, .. } = edge.state {
             let face = if from == End::A { unbuilt.0 } else { unbuilt.1 };
-            let p = edge.segment.point(face);
-            let at = Vec3::new(p.x as f32, edge.segment.height_at(face) + 1.0, p.y as f32);
-            ring(&mut gizmos, at, 9.0, palette::RAILHEAD);
-            ring(&mut gizmos, at, 5.0, palette::RAILHEAD);
+            let at = spot(edge.segment.point(face), edge.segment.height_at(face) + 1.0);
+            pencil.ring(at, 9.0, palette::RAILHEAD);
+            pencil.ring(at, 5.0, palette::RAILHEAD);
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::{
     Launch,
     camera::MainCamera,
     ground::{self, GroundMaterial, SeaMaterial, Weights},
+    origin::{Pose, spot},
     sim::Sim,
     palette,
 };
@@ -15,6 +16,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
     light::NotShadowCaster,
+    math::{DVec2, DVec3},
     mesh::{Indices, PrimitiveTopology},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -103,9 +105,10 @@ impl Key {
         (ORIGIN + self.x * self.span(), ORIGIN + self.z * self.span())
     }
 
-    fn origin(self) -> Vec3 {
+    /// Its north-west corner, on the map.
+    fn origin(self) -> DVec2 {
         let (ix, iz) = self.first();
-        Vec3::new(ix as f32 * CELL, 0.0, iz as f32 * CELL)
+        DVec2::new(f64::from(ix), f64::from(iz)) * f64::from(CELL)
     }
 
     fn size(self) -> f32 {
@@ -135,6 +138,8 @@ impl Key {
 
 struct Patch {
     entity: Entity,
+    /// About how high its ground lies, never under the sea.
+    ground: f32,
     /// The frame it was last shown in.
     seen: u32,
     /// When the ground under it changed, if it has not been rebuilt since.
@@ -169,7 +174,7 @@ struct SurveyNote;
 
 /// The sea, and the point its cells are laid round.
 #[derive(Component)]
-struct SeaPlane(Vec2);
+struct SeaPlane(DVec2);
 
 pub struct TerrainViewPlugin;
 
@@ -230,29 +235,29 @@ fn setup(
             BackgroundColor(palette::SOLID),
         ))
         .with_child(Text::new("Surveying..."));
-    let half = WORLD_HALF as f32;
+    let (mesh, bounds) = sea(DVec2::ZERO);
     commands.spawn((
         Name::new("Sea"),
-        SeaPlane(Vec2::ZERO),
-        Mesh3d(meshes.add(sea(Vec2::ZERO))),
-        Aabb::from_min_max(Vec3::new(-half, 0.0, -half), Vec3::new(half, 0.0, half)),
+        SeaPlane(DVec2::ZERO),
+        Mesh3d(meshes.add(mesh)),
+        bounds,
         MeshMaterial3d(seas.add(ground::sea_material())),
-        Transform::from_xyz(0.0, logistically_core::SEA_LEVEL, 0.0),
+        Pose::at(spot(DVec2::ZERO, logistically_core::SEA_LEVEL)),
         NotShadowCaster,
     ));
 }
 
-/// Where the sea is cut along one axis, for a camera at `middle`.
-fn sea_lines(middle: f32) -> Vec<f32> {
-    let half = WORLD_HALF as f32;
+/// Where the sea is cut along one axis, for a camera at `middle`, measured from there.
+fn sea_lines(middle: f64) -> Vec<f32> {
+    let (first, last) = ((-WORLD_HALF - middle) as f32, (WORLD_HALF - middle) as f32);
     let away = |k: i32| SEA_CELL * (SEA_GROWTH.powi(k) - 1.0) / (SEA_GROWTH - 1.0);
     (-SEA_CELLS..=SEA_CELLS)
-        .map(|k| (middle + away(k.abs()) * k.signum() as f32).clamp(-half, half))
+        .map(|k| (away(k.abs()) * k.signum() as f32).clamp(first, last))
         .collect()
 }
 
-/// The sea's plane, cut finest round `middle`.
-fn sea(middle: Vec2) -> Mesh {
+/// The sea's plane, cut finest round `middle` and measured from it.
+fn sea(middle: DVec2) -> (Mesh, Aabb) {
     let (across, down) = (sea_lines(middle.x), sea_lines(middle.y));
     let n = across.len();
     let positions: Vec<[f32; 3]> = down.iter().flat_map(|z| across.iter().map(|x| [*x, 0.0, *z])).collect();
@@ -264,24 +269,29 @@ fn sea(middle: Vec2) -> Mesh {
             indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
     }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+    let bounds = Aabb::from_min_max(Vec3::new(across[0], 0.0, down[0]), Vec3::new(across[n - 1], 0.0, down[n - 1]));
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; positions.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; positions.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_indices(Indices::U16(indices))
+        .with_inserted_indices(Indices::U16(indices));
+    (mesh, bounds)
 }
 
 /// Keeps the finely cut part of the sea round the camera.
 fn move_sea(
     mut meshes: ResMut<Assets<Mesh>>,
-    camera: Single<&Transform, With<MainCamera>>,
-    plane: Single<(&mut SeaPlane, &mut Mesh3d)>,
+    camera: Single<&Pose, (With<MainCamera>, Without<SeaPlane>)>,
+    plane: Single<(&mut SeaPlane, &mut Mesh3d, &mut Aabb, &mut Pose)>,
 ) {
-    let (mut laid, mut mesh) = plane.into_inner();
-    let middle = (camera.translation.xz() / SEA_CELL).round() * SEA_CELL;
+    let (mut laid, mut mesh, mut bounds, mut pose) = plane.into_inner();
+    let cell = f64::from(SEA_CELL);
+    let middle = (camera.at.xz() / cell).round() * cell;
     if laid.0 != middle {
         laid.0 = middle;
-        mesh.0 = meshes.add(sea(middle));
+        let (cut, reach) = sea(middle);
+        (mesh.0, *bounds) = (meshes.add(cut), reach);
+        pose.at = spot(middle, logistically_core::SEA_LEVEL);
     }
 }
 
@@ -315,25 +325,23 @@ impl Detail {
 
 /// Walks the quadtree from `key` down, deciding what to show and what is missing. What is
 /// missing comes with how badly it is wanted, least first: how far off it is, in its own
-/// sizes, so that the coarsest and the nearest come first.
+/// sizes, so that the coarsest and the nearest come first. `above` is how high the ground
+/// lies in the patch this is part of, for want of a better figure while it is missing.
+/// This runs for hundreds of patches every frame: it must not read the land itself.
 fn select(
     key: Key,
-    eye: Vec3,
+    above: f32,
+    eye: DVec3,
     detail: Detail,
-    terrain: &Terrain,
     patches: &HashMap<Key, Patch>,
     show: &mut Vec<Key>,
     used: &mut Vec<Key>,
     want: &mut Vec<(f32, Key)>,
 ) {
     let (origin, size) = (key.origin(), key.size());
-    let near = Vec3::new(
-        eye.x.clamp(origin.x, origin.x + size),
-        0.0,
-        eye.z.clamp(origin.z, origin.z + size),
-    );
-    let ground = terrain.height_at(f64::from(near.x), f64::from(near.z)).max(0.0);
-    let distance = (near.with_y(ground) - eye).length();
+    let ground = patches.get(&key).map_or(above, |patch| patch.ground);
+    let near = eye.xz().clamp(origin, origin + f64::from(size));
+    let distance = (spot(near, ground) - eye).length() as f32;
     if !patches.contains_key(&key) {
         want.push((distance / size, key));
         return;
@@ -344,7 +352,7 @@ fn select(
         used.push(key);
         let (shown, wanted) = (show.len(), want.len());
         for kid in key.children() {
-            select(kid, eye, detail, terrain, patches, show, used, want);
+            select(kid, ground, eye, detail, patches, show, used, want);
         }
         // Until all four are there, it stands in for them and all that is under them.
         if want[wanted..].iter().any(|(_, k)| k.level + 1 == key.level) {
@@ -362,7 +370,7 @@ fn update(
     mut view: ResMut<TerrainView>,
     mut sim: ResMut<Sim>,
     time: Res<Time>,
-    camera: Single<(&Transform, &DistanceFog), With<MainCamera>>,
+    camera: Single<(&Pose, &DistanceFog), With<MainCamera>>,
     mut note: Single<&mut Visibility, With<SurveyNote>>,
 ) {
     let view = &mut *view;
@@ -392,8 +400,8 @@ fn update(
     }
     let terrain = &sim.land.terrain;
     let (camera, fog) = *camera;
-    let eye = camera.translation;
-    let detail = Detail::new(eye.y, &fog.falloff);
+    let eye = camera.at;
+    let detail = Detail::new(eye.y as f32, &fog.falloff);
 
     // How long this frame may go on building, and how much at a time.
     let (budget, batch) = match &mut view.laying {
@@ -411,19 +419,19 @@ fn update(
         show.clear();
         used.clear();
         let mut want = Vec::new();
-        select(Key::ROOT, eye, detail, terrain, &view.patches, &mut show, &mut used, &mut want);
+        select(Key::ROOT, 0.0, eye, detail, &view.patches, &mut show, &mut used, &mut want);
         if want.is_empty() {
             all_there = true;
             break;
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let keys: Vec<Key> = want.into_iter().map(|(_, key)| key).take(batch).collect();
-        for (key, (mesh, bounds)) in keys.iter().zip(build_many(terrain, &keys)) {
+        for (key, (mesh, bounds, ground)) in keys.iter().zip(build_many(terrain, &keys)) {
             let entity = commands
                 .spawn((
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(view.material.clone()),
-                    Transform::from_translation(key.origin()),
+                    Pose::at(spot(key.origin(), 0.0)),
                     bounds,
                     Visibility::Hidden,
                     // The ground takes shadows but casts none: its skirts and coarse
@@ -435,6 +443,7 @@ fn update(
                 *key,
                 Patch {
                     entity,
+                    ground,
                     seen: view.frame,
                     stale: None,
                 },
@@ -500,12 +509,13 @@ fn update(
         if spent() > BUDGET_MS {
             break;
         }
-        let (mesh, bounds) = build(terrain, key);
+        let (mesh, bounds, ground) = build(terrain, key);
         commands
             .entity(patch.entity)
             .insert((Mesh3d(meshes.add(mesh)), bounds));
         if let Some(patch) = view.patches.get_mut(&key) {
             patch.stale = None;
+            patch.ground = ground;
         }
     }
 
@@ -527,11 +537,14 @@ fn update(
     }
 }
 
+/// A patch's mesh, its bounds, and about how high its ground lies.
+type Built = (Mesh, Aabb, f32);
+
 /// Builds several patches at the same time, on as many threads as the machine has.
-fn build_many(terrain: &Terrain, keys: &[Key]) -> Vec<(Mesh, Aabb)> {
+fn build_many(terrain: &Terrain, keys: &[Key]) -> Vec<Built> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let share = keys.len().div_ceil(threads).max(1);
-    let mut built: Vec<Option<(Mesh, Aabb)>> = keys.iter().map(|_| None).collect();
+    let mut built: Vec<Option<Built>> = keys.iter().map(|_| None).collect();
     std::thread::scope(|scope| {
         for (keys, built) in keys.chunks(share).zip(built.chunks_mut(share)) {
             scope.spawn(move || {
@@ -560,8 +573,7 @@ pub fn woods(x: f64, z: f64, height: f32, steepness: f32) -> f32 {
 
 /// What kind of ground lies at a point, for the shader to draw. Where vertices are too
 /// far apart to follow the woods, each stands for the whole of the ground round it.
-fn weights(x: f32, z: f32, spacing: f32, height: f32, steepness: f32, worked: Worked) -> [f32; 4] {
-    let (x, z) = (f64::from(x), f64::from(z));
+fn weights(x: f64, z: f64, spacing: f32, height: f32, steepness: f32, worked: Worked) -> [f32; 4] {
     let across = if spacing > BLUR_FROM { BLUR } else { 1 };
     let (mut wooded, mut dry) = (0.0, 0.0);
     for j in 0..across {
@@ -599,7 +611,7 @@ enum Worked {
 
 /// Builds one patch: a grid of vertices with a skirt hanging from its edge to hide the
 /// cracks where it meets a neighbour of a different level.
-fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
+fn build(terrain: &Terrain, key: Key) -> Built {
     let (first_x, first_z) = key.first();
     let stride = key.stride();
     let spacing = stride as f32 * CELL;
@@ -694,9 +706,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
             let worked = worked[(j + 1) * ring + i + 1];
             positions.push([x, height, z]);
             normals.push(normal.to_array());
-            // A depth of snow for each vertex, if the climate ever gives one, would be
-            // looked up here and carried in an attribute of its own (see `SnowLine`).
-            kinds.push(weights(origin.x + x, origin.z + z, spacing, height, 1.0 - normal.y, worked));
+            kinds.push(weights(origin.x + f64::from(x), origin.y + f64::from(z), spacing, height, 1.0 - normal.y, worked));
             low = low.min(height);
             high = high.max(height);
         }
@@ -745,7 +755,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
     .with_inserted_indices(Indices::U16(indices));
-    (mesh, bounds)
+    (mesh, bounds, ((low + high) / 2.0).max(0.0))
 }
 
 #[cfg(test)]
@@ -755,7 +765,7 @@ mod tests {
     #[test]
     fn the_root_patch_covers_the_world() {
         let root = Key::ROOT;
-        assert_eq!(root.origin().x, -(WORLD_HALF as f32));
+        assert_eq!(root.origin().x, -WORLD_HALF);
         assert_eq!(root.size(), 2.0 * WORLD_HALF as f32);
     }
 
@@ -769,8 +779,8 @@ mod tests {
         let kids = parent.children();
         assert_eq!(kids[0].origin(), parent.origin());
         assert_eq!(kids[0].size() * 2.0, parent.size());
-        let far = kids[3].origin() + Vec3::new(kids[3].size(), 0.0, kids[3].size());
-        assert_eq!(far, parent.origin() + Vec3::new(parent.size(), 0.0, parent.size()));
+        let far = kids[3].origin() + f64::from(kids[3].size());
+        assert_eq!(far, parent.origin() + f64::from(parent.size()));
     }
 
     #[test]
@@ -784,10 +794,10 @@ mod tests {
 
     #[test]
     fn the_sea_reaches_every_edge_from_anywhere() {
-        let half = WORLD_HALF as f32;
-        for middle in [-half, -300_000.0, 0.0, half] {
+        for middle in [-WORLD_HALF, -300_032.0, 0.0, WORLD_HALF] {
             let lines = sea_lines(middle);
-            assert_eq!((lines[0], lines[lines.len() - 1]), (-half, half));
+            let ends = [lines[0], lines[lines.len() - 1]].map(|line| middle + f64::from(line));
+            assert_eq!(ends, [-WORLD_HALF, WORLD_HALF]);
             assert!(lines.is_sorted());
         }
     }

@@ -1,5 +1,5 @@
 //! Trains on screen: a model for every vehicle, where the simulation says it is.
-use crate::sim::Sim;
+use crate::{origin::Pose, sim::Sim};
 use bevy::{platform::collections::HashMap, prelude::*};
 use logistically_assets::ModelLibrary;
 use logistically_core::VehicleId;
@@ -32,7 +32,7 @@ fn draw(
     mut drawn: ResMut<Drawn>,
     sim: Res<Sim>,
     models: Res<ModelLibrary>,
-    mut transforms: Query<&mut Transform>,
+    mut poses: Query<&mut Pose>,
 ) {
     let vehicles = sim.line.vehicles(&sim.land);
     let present: HashMap<VehicleId, ()> = vehicles.iter().map(|(v, ..)| (*v, ())).collect();
@@ -44,11 +44,11 @@ fn draw(
         keep
     });
     for (vehicle, position, front) in vehicles {
-        let pose = Transform::from_translation(position).looking_to(front, Vec3::Y);
+        let pose = Pose::at(position).facing(front);
         match drawn.models.get(&vehicle) {
             Some(model) => {
-                if let Ok(mut transform) = transforms.get_mut(*model) {
-                    *transform = pose;
+                if let Ok(mut was) = poses.get_mut(*model) {
+                    was.set_if_neq(pose);
                 }
             }
             None => {

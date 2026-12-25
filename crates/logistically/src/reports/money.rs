@@ -143,7 +143,10 @@ pub fn income(view: &View) -> Vec<Part> {
     lines.push(total("All earnings", &columns, |s| added(&s.earnings)));
     lines.push(group("Spent running it", n));
     lines.extend(section(&columns, |s| &s.costs));
-    lines.push(total("All running costs", &columns, |s| added(&s.costs)));
+    let mut costs = total("All running costs", &columns, |s| added(&s.costs));
+    // They are always below nothing, which is no cause for alarm.
+    costs.cells.iter_mut().for_each(|cell| cell.tone = Tone::Plain);
+    lines.push(costs);
     lines.push(total("Trading profit", &columns, |s| s.trading_profit));
     vec![
         buttons,
@@ -205,7 +208,7 @@ pub fn by_train(view: &View) -> Made {
             Column::rest("Train", 16),
             Column::figure("Earned", FIGURE).tip("In the last twelve months"),
             Column::figure("Cost to run", FIGURE).tip("In the last twelve months"),
-            Column::figure("Net, year", FIGURE).tip("In the last twelve months"),
+            Column::figure("Net, 12 mo", FIGURE).tip("In the last twelve months"),
             Column::figure("Net, ever", FIGURE).tip("Since it was bought"),
             Column::figure("Cost new", FIGURE).tip("What the locomotives and wagons in it now cost to buy"),
             Column::figure("Return", 7).tip("Its net in the last twelve months as a share of what it cost new"),

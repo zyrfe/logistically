@@ -215,7 +215,9 @@ pub(crate) fn plan_for(
             let p = segment.point(s);
             let ground = terrain.height_at(p.x, p.y);
             let over = ground - segment.height_at(s);
-            (over, ground < SEA_LEVEL || (over <= 0.0 && waters.iter().any(|w| s >= w.0 && s <= w.1)))
+            // A river may run over a tunnel; the sea is never tunnelled under.
+            let river = || over <= look.cutting && terrain.water_over(p.x, p.y, ground).is_some();
+            (over, ground < SEA_LEVEL || river() || (over <= 0.0 && waters.iter().any(|w| s >= w.0 && s <= w.1)))
         })
         .collect();
     let kind_at = |i: usize| -> Option<StructureKind> {

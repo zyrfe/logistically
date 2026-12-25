@@ -33,7 +33,12 @@
 //!   and each construction project and gang.
 //! - `select-train` (the works train; `select-train:N` for train N), `follow` and `close`
 //!   are the inspector's acts; `select:PLACE` picks a place, and `look:PLACE` moves the
-//!   camera to one (`look:end` to the newest free end of track).
+//!   camera to one (`look:end` to the newest free end of track, `look:at:E:S` to E metres
+//!   east and S metres south of where the company starts, and `look:at:E:S:NAME` takes the
+//!   picture NAME.png in the very frame the camera is put there).
+//! - `view:D:YAW:PITCH` puts the camera D metres off at these angles, as `--view` does.
+//! - `jitter:N` moves the camera by a hair's breadth a frame for N frames and logs how far
+//!   a fixed point on the ground jumps about on the screen meanwhile.
 //! - `clock:HH:MM` runs the simulation to the next time a clock shows that, so that a
 //!   picture is taken at a known time of day.
 //! - `diagram` opens the line diagram for the selected train, or puts it away, as V does;
@@ -41,7 +46,8 @@
 //!   `press:Timetable`, `press:2 a day`, `press:Set this`, `press:Show a week`.
 //! - `press:WORDS` presses the button whose label begins with those words, wherever it
 //!   is on screen. Where several do, it takes the first; `press-last:WORDS` takes the
-//!   last, as for the newest of several offers: "Accept its terms (2)".
+//!   last, as for the newest of several offers: "Accept its terms (2)". Where no button
+//!   does, it presses the first line of a table whose first words are those.
 //! - `country` has the country round the company's district founded, which a scripted run
 //!   otherwise never does, and waits until it is there: a minute or so. `country:preview`
 //!   founds one at a coarse grain in some ten seconds, which is another country than the
@@ -59,7 +65,12 @@
 //!   every piece is open, tipping spoil out of the way as it goes. It takes a steepest
 //!   grade as `survey` does: `line-to:PLACE:2.5%`. `finish` does the
 //!   second half alone, for track planned with the track tool: it starts any project that
-//!   has not been started first, with every gang if none was assigned.
+//!   has not been started first, with every gang if none was assigned. Where there is a
+//!   country it says what land the line is waiting for, and gives up at once if nobody is
+//!   dealing for it.
+//! - `deal` asks every owner along the project whose panel is open, or else the last begun,
+//!   for the land, as "Deal for the whole line" does. `charter` asks every province on its
+//!   way that has not been asked for its charter, and `charter:PROVINCE` only that one.
 //! - `gangs` is another: it sets construction to be worked by gangs, by the clock, as
 //!   `World::work_by_gangs` does, with one gang for each of the company's crews.
 //! - `joint:N` picks the Nth joint of the plan whose panel is open, as its button does,
@@ -80,6 +91,7 @@ use crate::{
     Launch,
     camera::Rig,
     launcher::{Launcher, Order},
+    origin::spot,
     sim::Sim,
     ui::{Act, Pick, Press},
 };
@@ -203,12 +215,16 @@ fn play(
     mut tool: ResMut<crate::tool::Tool>,
     selection: Res<crate::inspect::Selection>,
     pressable: Query<(Entity, &Press, &Children)>,
-    labels: Query<&Text>,
+    (labels, within): (Query<&Text>, Query<&Children, Without<Text>>),
     mut launcher: ResMut<Launcher>,
     mut typing: MessageWriter<KeyboardInput>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut panels: (ResMut<crate::shell::ScriptedHover>, MessageWriter<crate::shell::Wheel>),
-    (mut pictures, mut founding): (ResMut<crate::shot::Asked>, ResMut<crate::founding::Founding>),
+    (mut pictures, mut founding, mut watch): (
+        ResMut<crate::shot::Asked>,
+        ResMut<crate::founding::Founding>,
+        ResMut<crate::steady::Watch>,
+    ),
 ) {
     // Let go of whatever the last step pressed.
     if let Some(key) = script.held_key.take() {
@@ -399,13 +415,34 @@ fn play(
         "lift" => tool.lift = number(1).unwrap_or(0.0) as f32,
         "look" if parts.get(1) == Some(&"end") => {
             if let Some(end) = sim.land.anchors().last() {
-                rig.focus = Vec3::new(end.position.x as f32, end.height, end.position.y as f32);
+                rig.focus = spot(end.position, end.height);
             }
+        }
+        "look" if parts.get(1) == Some(&"at") => match (number(2), number(3)) {
+            (Some(east), Some(south)) => {
+                let at = sim.land.home + DVec2::new(east, south);
+                rig.focus = spot(at, sim.land.terrain.height_at(at.x, at.y).max(0.0));
+                pictures.0.extend(parts.get(4).map(|name| (*name).to_owned()));
+            }
+            _ => warn!("--do: {step:?} should be look:at:E:S"),
+        },
+        "view" => match (number(1), number(2), number(3)) {
+            (Some(distance), Some(yaw), Some(pitch)) => {
+                (rig.distance, rig.yaw, rig.pitch) =
+                    (distance as f32, (yaw as f32).to_radians(), (pitch as f32).to_radians());
+            }
+            _ => warn!("--do: {step:?} should be view:DISTANCE:YAW:PITCH"),
+        },
+        "jitter" => {
+            let frames = number(1).unwrap_or(120.0) as u32;
+            let focus = rig.plan();
+            watch.begin(frames, focus, &sim);
+            script.wait += frames + 60;
         }
         "look" => match find_site(&sim, &parts[1..]) {
             Some(site) => {
                 let height = sim.land.terrain.height_at(site.at.x, site.at.y);
-                rig.focus = Vec3::new(site.at.x as f32, height, site.at.y as f32);
+                rig.focus = spot(site.at, height);
             }
             None => warn!("--do: no place for {step:?}"),
         },
@@ -434,6 +471,11 @@ fn play(
             let mut begins =
                 pressable.iter().filter(|(.., children)| label(children).is_some_and(|text| text.starts_with(&wanted)));
             let found = if parts[0] == "press" { begins.next() } else { begins.last() };
+            // A line of a table is pressed by the words in its first column.
+            let first_cell = |children: &Children| children.iter().filter_map(|child| within.get(child).ok()).find_map(&label);
+            let found = found.or_else(|| {
+                pressable.iter().find(|(.., children)| first_cell(children).is_some_and(|text| text.starts_with(&wanted)))
+            });
             match found {
                 Some((_, press, _)) => {
                     acts.write(press.0);
@@ -497,6 +539,36 @@ fn play(
                 None => warn!("--do: {step:?}: the open plan has {} joints", joints.len()),
             },
         },
+        "deal" | "charter" => {
+            let open = match selection.pick {
+                Some(Pick::Project(id)) => Some(id),
+                _ => sim.land.projects.last().map(|p| p.id()),
+            };
+            let Some(id) = open else {
+                warn!("--do: {step:?}: there is no project");
+                return;
+            };
+            let said = if parts[0] == "deal" {
+                vec![sim.deal_for_project(id).map(|dealt| crate::ways::dealt_words(&dealt))]
+            } else {
+                let named = parts.get(1).map(|name| name.to_lowercase());
+                let wanted = sim.project_land(id).map_or(Vec::new(), |land| land.charters);
+                let wanted = wanted.into_iter().filter(|c| match &named {
+                    Some(name) => c.title.to_lowercase().contains(name),
+                    None => !c.asked,
+                });
+                wanted.map(|c| sim.ask_for_charter(c.province).map(|()| format!("The {} is asked for its charter.", c.title))).collect()
+            };
+            if said.is_empty() {
+                info!("--do: {step:?}: no charter is wanted");
+            }
+            for said in said {
+                match said {
+                    Ok(words) => info!("--do: {step:?}: {words}"),
+                    Err(why) => warn!("--do: {step:?}: {}", why.0),
+                }
+            }
+        }
         "finish" => {
             crate::projects::start_all(&mut sim);
             if let Err(why) = finish(&mut sim) {
@@ -515,7 +587,7 @@ fn play(
             };
             match number(2) {
                 Some(radius) if !stages.is_empty() => {
-                    let focus = DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z));
+                    let focus = rig.plan();
                     let middle = pointer.0.unwrap_or(focus);
                     let patch = Patch { middle, heading: 0.0, half: DVec2::splat(radius) };
                     let land = &mut sim.land;
@@ -719,12 +791,27 @@ fn plan_loop(land: &mut World, about: DVec2) -> Result<ProjectId, String> {
 /// Runs the clock until every piece of track on order is open. What is only planned is
 /// not waited for.
 fn finish(sim: &mut Sim) -> Result<(), String> {
+    let mut waited_for = String::new();
     for _ in 0..600 {
         if !sim.land.jobs.iter().any(|job| job.is_ordered()) {
             return Ok(());
         }
         if matches!(sim.standing(), Standing::Receivership { .. }) {
             return Err("the company went into receivership before the line was finished".into());
+        }
+        let ordered: Vec<_> = sim.land.jobs.iter().filter(|job| job.is_ordered()).map(|job| job.edge).collect();
+        if let Some(land) = sim.pieces_land(&ordered).filter(|land| land.stops_at.is_some()) {
+            let why = crate::ways::stop_words(&land).unwrap_or_default();
+            if land.unasked + land.refused > 0 || land.charters.iter().any(|c| !c.asked) {
+                let what = "the line is waiting for land that is not being dealt for (see `deal`, `charter` and Take by law)";
+                return Err(format!("{what}. {why}"));
+            }
+            // Told once for each owner, and not each day.
+            let who = why.split(": ").nth(1).unwrap_or_default().split(',').next().unwrap_or_default().to_string();
+            if who != waited_for {
+                info!("--do: {}: waiting for land. {why}", sim.date());
+                waited_for = who;
+            }
         }
         let until = sim.seconds() + 86_400.0;
         sim.advance(until);
@@ -736,5 +823,8 @@ fn finish(sim: &mut Sim) -> Result<(), String> {
             heap += 1;
         }
     }
-    Err("the line was not finished in 600 days".into())
+    Err(match waited_for.as_str() {
+        "" => "the line was not finished in 600 days".into(),
+        who => format!("the line was not finished in 600 days: last {}", who.to_lowercase()),
+    })
 }

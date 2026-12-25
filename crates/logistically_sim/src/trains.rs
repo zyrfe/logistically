@@ -582,7 +582,7 @@ impl Simulation {
                 }
                 // A call takes its time even with nothing to load.
                 _ if now - service.since < dwell || early => return,
-                _ if !self.may_set_out(train, now) => return,
+                _ if self.keeps_sunday(train, now) || !self.may_set_out(train, now) => return,
                 _ => {
                     self.note_departure(train, now);
                     self.note_call(train, &stop, &vehicles, now);
@@ -653,7 +653,8 @@ impl Simulation {
                 let gone = self.stocks.take(stock, quantity);
                 crate::Tally::add(&mut self.tally.went, c, gone);
             }
-            self.passengers_arrived(job.terminal, quantity);
+            let fares = self.fares_of(job.terminal, &origins, quantity);
+            self.passengers_arrived(job.terminal, quantity, fares);
             return;
         }
         let consignee = if c == self.mail { Some(site) } else { self.consignee_at(job.terminal, c) };

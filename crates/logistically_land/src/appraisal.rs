@@ -947,7 +947,7 @@ impl World {
         let mut start = 0.0;
         for edge in pieces.iter().filter_map(|e| self.track.edge(*e)) {
             let length = edge.segment.length;
-            for c in edge.country.iter().flat_map(|c| &c.crossings).filter(|c| c.at >= 0.0 && c.at <= length) {
+            for c in self.crossings(edge).iter().filter(|c| c.at >= 0.0 && c.at <= length) {
                 let level = edge.segment.height_at(c.at);
                 let (at, clear) = (start + c.at, f64::from(level - c.surface - c.flood_rise));
                 if level <= c.surface {

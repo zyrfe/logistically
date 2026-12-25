@@ -9,8 +9,10 @@
 //! falls toward the sea. [`crate::noise::Generator`] reads the grid between its points and
 //! adds the hills, crags and hummocks too small for it.
 //!
-//! Home is given, not made: the grid takes the old generator's heights there and the
-//! country grows outward from them.
+//! There are two countries to each seed. In the first ([`Relief::new`]) home is given, not
+//! made: the grid takes the old generator's heights there and the country grows outward
+//! from them. The second ([`Relief::open`]) has no such home: its middle is ordinary
+//! country, shaped and drained like the rest.
 //!
 //! Only arithmetic and square roots are used, never sines or powers, so a seed makes the
 //! same country to the last bit on every machine.
@@ -179,6 +181,8 @@ struct Belt {
 /// Where things are to be, before water has shaped them. Kilometres.
 struct Plan {
     seed: u32,
+    /// Whether the middle is ordinary country rather than the old home.
+    open: bool,
     /// Each coast's direction out to sea and distance from home.
     coasts: Vec<((f32, f32), f32)>,
     belts: Vec<Belt>,
@@ -205,7 +209,7 @@ struct Site {
 }
 
 impl Plan {
-    fn new(seed: u32) -> Plan {
+    fn new(seed: u32, open: bool) -> Plan {
         let at = |what: i32| chance(seed, what);
         // The first coast faces one of the four sides, turned a little; the second, if
         // there is one, a side next to it or across from it.
@@ -250,7 +254,7 @@ impl Plan {
                 }
             })
             .collect();
-        Plan { seed, coasts, belts, summit: within(SUMMIT, at(9)) }
+        Plan { seed, open, coasts, belts, summit: within(SUMMIT, at(9)) }
     }
 
     fn site(&self, u: f64, v: f64) -> Site {
@@ -295,7 +299,7 @@ impl Plan {
         range *= clear * (0.9 + 0.6 * noise(80.0, 2, 0x232)).clamp(0.3, 1.2);
 
         let wander = HOME_WANDER.0 * (0.5 + noise(HOME_WANDER.1, 2, 0x260)).clamp(0.0, 1.0);
-        let near = 1.0 - smoothstep(MASSIFS.0, MASSIFS.1 + wander, from_home);
+        let near = if self.open { 0.0 } else { 1.0 - smoothstep(MASSIFS.0, MASSIFS.1 + wander, from_home) };
         let hilly = smoothstep(-0.22, 0.38, noise(HILL_PROVINCE, 3, 0x240));
         let hilly = hilly.max(0.75 * foothills * clear).max(0.45 * near);
         let massif = smoothstep(0.02, 0.45, noise(18.0, 3, 0x02)) * near.max(hilly * hilly);
@@ -304,7 +308,7 @@ impl Plan {
 
         let varied = (1.0 + STEEP_VARIES * noise(STEEP_VARIES_OVER, 2, 0x250)).max(0.3);
         // How far the country has its own shape rather than home's.
-        let own = smoothstep(HOME_SHAPE.0, HOME_SHAPE.1 + wander, from_home);
+        let own = if self.open { 1.0 } else { smoothstep(HOME_SHAPE.0, HOME_SHAPE.1 + wander, from_home) };
         Site {
             sea,
             range: varied * STEEP_RANGE * range,
@@ -317,7 +321,7 @@ impl Plan {
                 0.0
             },
             own,
-            filled: smoothstep(HOLLOWS_FILLED.0, HOLLOWS_FILLED.1, from_home),
+            filled: if self.open { 1.0 } else { smoothstep(HOLLOWS_FILLED.0, HOLLOWS_FILLED.1, from_home) },
             table,
             hills: HILLS_PLAIN + HILLS_HILLS * hilly + HILLS_RANGE * range,
             crags: CRAGS_RANGE * (range * range).min(1.0) + CRAGS_HILLS * hilly * hilly + CRAGS_SCARP * scarp + CRAGS_MASSIF * massif,
@@ -510,8 +514,18 @@ pub struct Point {
 }
 
 impl Relief {
+    /// The country round the old home.
     pub fn new(seed: u32) -> Relief {
-        let plan = Plan::new(seed);
+        Self::from_plan(&Plan::new(seed, false))
+    }
+
+    /// The country with no old home in it.
+    pub fn open(seed: u32) -> Relief {
+        Self::from_plan(&Plan::new(seed, true))
+    }
+
+    fn from_plan(plan: &Plan) -> Relief {
+        let seed = plan.seed;
         let sites = plan.sites();
         let fine: Vec<&Site> = sites.iter().collect();
         let coarse_side = CELLS / 2 + 1;
@@ -655,20 +669,23 @@ impl Relief {
 }
 
 type Shared = Arc<OnceLock<Relief>>;
-static MADE: Mutex<Vec<(u32, Shared)>> = Mutex::new(Vec::new());
+/// A seed, and whether it is the open country.
+type Which = (u32, bool);
+static MADE: Mutex<Vec<(Which, Shared)>> = Mutex::new(Vec::new());
 thread_local! {
-    static LAST: RefCell<Option<(u32, Shared)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Option<(Which, Shared)>> = const { RefCell::new(None) };
 }
 
-/// Reads a seed's country, making it the first time anyone asks (about a second of work)
+/// Reads a seed's country, `open` or round the old home, making it the first time anyone asks (about a second of work)
 /// and remembering it after. A country is wholly given by its seed, so this is only a
 /// saving of time.
-pub fn with<R>(seed: u32, read: impl FnOnce(&Relief) -> R) -> R {
+pub fn with<R>(seed: u32, open: bool, read: impl FnOnce(&Relief) -> R) -> R {
+    let which = (seed, open);
     LAST.with_borrow_mut(|last| {
-        if last.as_ref().is_none_or(|(kept, _)| *kept != seed) {
+        if last.as_ref().is_none_or(|(kept, _)| *kept != which) {
             let mut made = MADE.lock().unwrap_or_else(|broken| broken.into_inner());
-            let at = made.iter().position(|(kept, _)| *kept == seed);
-            let entry = at.map_or_else(|| (seed, Shared::default()), |at| made.remove(at));
+            let at = made.iter().position(|(kept, _)| *kept == which);
+            let entry = at.map_or_else(|| (which, Shared::default()), |at| made.remove(at));
             made.push(entry.clone());
             if made.len() > KEPT {
                 made.remove(0);
@@ -676,7 +693,7 @@ pub fn with<R>(seed: u32, read: impl FnOnce(&Relief) -> R) -> R {
             *last = Some(entry);
         }
         let (_, shared) = last.as_ref().expect("just put there");
-        read(shared.get_or_init(|| Relief::new(seed)))
+        read(shared.get_or_init(|| if open { Relief::open(seed) } else { Relief::new(seed) }))
     })
 }
 
@@ -724,25 +741,57 @@ mod tests {
     }
 
     /// Clear of home the grid itself has no hollow at all: from any point there is a way
-    /// to the sea or to home that never climbs.
+    /// to the sea or to home that never climbs. The open country has none anywhere.
     #[test]
     fn the_large_shape_drains() {
-        for seed in SEEDS {
-            let sites = Plan::new(seed).sites();
-            let relief = Relief::new(seed);
+        for (seed, open) in SEEDS.iter().flat_map(|seed| [(*seed, false), (*seed, true)]) {
+            let plan = Plan::new(seed, open);
+            let sites = plan.sites();
+            let relief = Relief::from_plan(&plan);
             let heights: Vec<f32> = relief.points.iter().map(|p| p.height).collect();
             let flow = drain(&sites.iter().collect::<Vec<_>>(), &heights, SIDE, 2.048);
             let mut level = heights.clone();
-            let mut deep = 0;
+            let (mut looked, mut deep) = (0, 0);
             for &i in &flow.order {
                 let (i, to) = (i as usize, flow.to[i as usize] as usize);
                 // What reaches home is home's to deal with.
                 if sites[i].filled >= 1.0 {
                     level[i] = level[i].max(level[to]);
+                    looked += 1;
                     deep += usize::from(level[i] > heights[i] + 0.01);
                 }
             }
-            assert_eq!(deep, 0, "seed {seed}: {deep} points of the grid lie in hollows");
+            assert_eq!(deep, 0, "seed {seed}, open {open}: {deep} points of the grid lie in hollows");
+            assert!(!open || looked == flow.order.len());
+        }
+    }
+
+    /// The two countries of a seed are one plan: the same coast, the same high country, and
+    /// ground much alike far out. But no water runs through the old home, and it does run
+    /// through the open middle, so the rivers below it stand at other levels; the open
+    /// ground is not the other's to the bit even there.
+    #[test]
+    fn the_open_country_is_the_same_country_without_the_old_home() {
+        for seed in SEEDS {
+            let land = Generator { seed };
+            let (mut far, mut coast, mut alike) = (0, 0, 0);
+            for k in 0..64 * 64 {
+                let at = |i: i32| (f64::from(i) - 31.5) * 16_000.0;
+                let (x, z) = (at(k % 64), at(k / 64));
+                let (old, open) = (land.height(x, z), land.open_height(x, z));
+                let out = x.hypot(z);
+                if out < HOME {
+                    assert_ne!(old.to_bits(), open.to_bits(), "seed {seed} at {x} {z}");
+                    assert!(open > 0.0, "seed {seed}: sea in the middle at {x} {z}");
+                }
+                if out > 200_000.0 {
+                    far += 1;
+                    coast += usize::from((old < 0.0) != (open < 0.0));
+                    alike += usize::from((old - open).abs() < 100.0);
+                }
+            }
+            assert!(coast * 500 < far, "seed {seed}: {coast} of {far} are sea in only one");
+            assert!(alike * 100 > far * 75, "seed {seed}: only {alike} of {far} are alike");
         }
     }
 

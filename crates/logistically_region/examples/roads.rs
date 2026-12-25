@@ -1,6 +1,6 @@
 //! Lays roads over a country made up for the purpose, with rivers of its own, and draws a
 //! picture of it: `cargo run -p logistically_region --example roads --release -- [seed]
-//! [places] [file.ppm] [half-width in metres] [real]`. With `real` the water is the game's
+//! [places] [file.png] [half-width in metres] [real]`. With `real` the water is the game's
 //! own hydrology under a plain made-up climate. Seed 0 is a level plain with no water.
 //! With `HELD=1` in the environment the east of the map is surveyed and taken up: squares
 //! in the north, long lots in the south and a closed reserve among the squares.
@@ -10,6 +10,8 @@ use logistically_region::waters::{ByMonth, Crossing, Dry, Source, WaterKind, Wat
 use logistically_region::{CrossingKind, Lines, Place, RoadClass, RoadRules, Roads, Survey, Tenure, Unsurveyed};
 use std::collections::BinaryHeap;
 use std::time::Instant;
+
+mod png;
 
 /// Metres between the points the rivers are found over.
 const GRAIN: f64 = 2048.0;
@@ -277,26 +279,52 @@ impl Picture {
     }
 }
 
+fn dry(ground: &dyn Ground, waters: &dyn Waters, at: DVec2) -> bool {
+    ground.height(at.x, at.y) > 0.0 && !waters.is_water(at)
+}
+
+/// Square kilometres that can be walked to from a place, up to 20,000.
+fn flood(from: DVec2, open: impl Fn(DVec2, DVec2) -> bool) -> usize {
+    let point = |(x, z): (i32, i32)| from + DVec2::new(x as f64, z as f64) * 1000.0;
+    let mut seen = std::collections::BTreeSet::from([(0, 0)]);
+    let mut next = vec![(0, 0)];
+    while let Some((x, z)) = next.pop() {
+        for to in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            if seen.len() < 20_000 && !seen.contains(&to) && open(point((x, z)), point(to)) {
+                seen.insert(to);
+                next.push(to);
+            }
+        }
+    }
+    seen.len()
+}
+
+fn island(at: DVec2, dry: &dyn Fn(DVec2) -> bool) -> usize {
+    flood(at, |_, to| dry(to))
+}
+
+fn place_alone(at: DVec2, ground: &dyn Ground, waters: &dyn Waters) -> usize {
+    flood(at, |from, to| dry(ground, waters, to) && waters.crossings(from, to).is_empty())
+}
+
 fn main() {
     let mut words = std::env::args().skip(1);
     let seed: u64 = words.next().map_or(3, |w| w.parse().expect("a seed"));
     let count: usize = words.next().map_or(400, |w| w.parse().expect("a number of places"));
-    let file = words.next().unwrap_or_else(|| {
-        "/private/tmp/claude-501/s/954274310725/scratchpad/roads.ppm".to_string()
-    });
+    let file = words.next().unwrap_or_else(|| "roads.png".to_string());
     let half: f64 = words.next().map_or(524_288.0, |w| w.parse().expect("metres"));
     let ground = Hills(seed);
     let start = Instant::now();
     let own = Rivers::find(&ground, half);
     let real = words.next().map(|_| logistically_region::Hydrology::survey(&ground, &Weather, half, &Default::default()));
-    let rivers: &dyn Waters = if seed == 0 {
+    let rivers: &(dyn Waters + Sync) = if seed == 0 {
         &Dry
     } else if let Some(real) = &real { real } else { &own };
     println!("rivers found in {:.1} s", start.elapsed().as_secs_f64());
 
     let east = East(half);
     let held = std::env::var_os("HELD").is_some();
-    let tenure: &dyn Tenure = if held { &east } else { &Unsurveyed };
+    let tenure: &(dyn Tenure + Sync) = if held { &east } else { &Unsurveyed };
 
     let mut rng = Rng::new(seed ^ 12);
     let mut places: Vec<Place> = Vec::new();
@@ -343,6 +371,13 @@ fn main() {
     }
     let groups = roads.groups();
     println!("groups: {:?}", groups.iter().map(Vec::len).collect::<Vec<_>>());
+    // Those the rest cannot reach: how much dry ground there is round each, up to a limit,
+    // and what stands at the first shut step out of the ground its road could cover.
+    for group in groups.iter().skip(1).take(8) {
+        let at = places.iter().find(|p| p.id == group[0]).expect("a place").at;
+        let (land, reached) = (island(at, &|at| dry(&ground, rivers, at)), place_alone(at, &ground, rivers));
+        println!("  {} apart at {at:.0}: {land} km2 of dry ground round it, {reached} of them without crossing water", group.len());
+    }
     let proposed = roads.proposed_places();
     println!("crossing places proposed: {}", proposed.len());
     for p in proposed.iter().take(5) {
@@ -452,8 +487,5 @@ fn main() {
         picture.spot(p.at, 5.0, [230, 0, 200]);
         picture.spot(p.at, 2.5, [255, 255, 255]);
     }
-    let mut bytes = format!("P6\n{PIXELS} {PIXELS}\n255\n").into_bytes();
-    bytes.extend(picture.pixels.iter().flatten());
-    std::fs::write(&file, bytes).expect("the picture is written");
-    println!("{file}");
+    png::write(&file, PIXELS, &picture.pixels);
 }

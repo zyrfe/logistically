@@ -1,7 +1,7 @@
 //! Lists of what the company runs, serves and builds.
 use super::{Ask, Key, List, Made, View, number, word};
 use crate::{
-    format::{change, count, day, load, quantity, share},
+    format::{change, count, day, load, quantity, share, worth_telling},
     projects,
     sheet::{Tone, Words},
     shell::Filling,
@@ -50,7 +50,7 @@ pub fn trains(view: &View) -> Made {
             Column::rest("Doing", 24),
             Column::rest("Carrying", 24),
             Column::figure("On time", 8).tip("Of its last booked turns, those that left on time. Only a train with a timetable has any"),
-            Column::figure("Net, year", 10).tip("Earned less spent in the last twelve months"),
+            Column::figure("Net, 12 mo", 12).tip("Earned less spent in the last twelve months"),
             Column::figure("Can load", 9).tip("What its locomotives can take besides the wagons over the hardest part of its route"),
         ],
         (0, false),
@@ -76,7 +76,7 @@ pub fn trains(view: &View) -> Made {
             }
         }
         let carrying: Vec<String> =
-            loads.iter().map(|(name, unit, n)| load(*n, unit, name)).collect();
+            loads.iter().filter(|(_, unit, n)| worth_telling(*n, unit)).map(|(name, unit, n)| load(*n, unit, name)).collect();
         let kept = sim.service_view(train.id).and_then(|s| s.punctuality).filter(|p| p.booked > 0);
         let can_load = train.rating.as_ref().and_then(|r| r.legs.iter().map(|leg| leg.payload).reduce(f64::min));
         let net = sim.train_account(train.id).map(|a| a.net_last_year);
@@ -376,7 +376,7 @@ pub fn building(view: &View) -> Vec<Part> {
                     Line::new(vec![
                         cell(gang.name()),
                         cell(projects::gang_words(labour, gang)),
-                        toned(projects::gang_doing(land, gang), tone),
+                        toned(projects::gang_doing(sim, gang), tone),
                     ])
                 })
                 .collect();
@@ -496,7 +496,8 @@ pub fn contracts(view: &View) -> Vec<Part> {
 /// What is being built, for the corner of the screen: nothing when nothing is.
 pub fn at_work(sim: &crate::sim::Sim) -> Vec<Part> {
     let act = Act::Open(Filling::Report(super::Report::Building));
-    let mut lines: Vec<Line> = projects::order_lines(sim).into_iter().map(|line| Line::new(vec![cell(line)]).act(act)).collect();
+    let mut lines: Vec<Line> = super::line::shut_now(sim);
+    lines.extend(projects::order_lines(sim).into_iter().map(|line| Line::new(vec![cell(line)]).act(act)));
     if let Some(words) = sim.line.summary() {
         let line = Line::new(vec![cell(words)]);
         lines.push(match sim.line.works_train {

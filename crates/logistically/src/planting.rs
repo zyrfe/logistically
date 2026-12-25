@@ -315,7 +315,7 @@ fn keep_clear(time: Res<Time>, sim: Res<Sim>, rig: Res<Rig>, mut clear: ResMut<C
     }
     clear.next_look = now + LOOK_EVERY;
     let world = &sim.land;
-    let focus = DVec2::new(f64::from(rig.focus.x), f64::from(rig.focus.z));
+    let focus = rig.plan();
     let edges = world.track.edges().count();
     let plots = sim.towns.towns().map(|town| sim.towns.plots_of(town.id).count()).sum();
     let sites = sim.sites();

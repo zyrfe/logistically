@@ -6,7 +6,7 @@ use crate::Simulation;
 use glam::DVec2;
 use logistically_core::{Money, SEA_LEVEL};
 use logistically_land::{
-    self as land, Appraisal, EdgeId, ProjectId, Section, Segment, StructureKind, Terms, WorkKind, World,
+    self as land, Appraisal, EdgeId, Planned, ProjectId, Proposal, Section, Segment, StructureKind, Terms, WorkKind, World,
 };
 use logistically_region::hazards::{self, Carried, Kind, Line, Protected, Protection};
 use logistically_region::hydrology::{Body, Hydrology};
@@ -155,8 +155,8 @@ impl Run {
     }
 }
 
-/// The water across a piece of track, in metres from its A end, as chords of the piece meet
-/// it.
+/// The surveyed water across a piece of track on ground that has no rivers cut into it, in
+/// metres from its A end, as chords of the piece meet it.
 fn water_across(waters: &Hydrology, world: &World, piece: &Segment) -> Vec<land::Crossing> {
     let legs = (piece.length / SECTION).ceil().max(1.0) as usize;
     let step = piece.length / legs as f64;
@@ -168,8 +168,8 @@ fn water_across(waters: &Hydrology, world: &World, piece: &Segment) -> Vec<land:
             let depth = water.depth.mean();
             // The usual level, and the level with the banks full.
             let (level, full) = level(waters, water.kind, water.at, depth).unwrap_or((ground, ground));
-            // Rivers are not cut into the fine ground yet, and their levels are those of the
-            // coarse survey: water is never put above the ground it is met on.
+            // The levels are those of the coarse survey: water is never put above the ground
+            // it is met on.
             let surface = level.min(ground);
             out.push(land::Crossing {
                 at: step * i as f64 + water.along * step / from.distance(to).max(1e-9),
@@ -205,13 +205,16 @@ impl Country {
     fn along_piece(&self, world: &World, id: EdgeId) -> Option<land::Country> {
         let edge = world.track.edge(id)?;
         let length = edge.segment.length;
-        let mut crossings = water_across(&self.waters, world, &edge.segment);
+        // Rivers cut into the ground are found there by the land itself.
+        let cut = world.terrain.watercourses().is_some();
+        let across = |piece: &Segment| if cut { Vec::new() } else { water_across(&self.waters, world, piece) };
+        let mut crossings = across(&edge.segment);
         // Water beyond a joint that reaches over it is told to this piece too.
         for (joint, node) in [(0.0, edge.a), (length, edge.b)] {
             let Some(node) = world.track.node(node).map(|n| (n, node)) else { continue };
             for other in node.0.forward.iter().chain(&node.0.back).filter(|other| **other != id) {
                 let Some(next) = world.track.edge(*other) else { continue };
-                for water in water_across(&self.waters, world, &next.segment) {
+                for water in across(&next.segment) {
                     let beyond = if next.a == node.1 { water.at } else { next.segment.length - water.at };
                     if beyond < 0.5 * water.width {
                         let at = if joint == 0.0 { -beyond } else { length + beyond };
@@ -232,13 +235,33 @@ impl Country {
 }
 
 impl Simulation {
-    /// The streams, rivers and wet ground along a piece of track, to be given to
-    /// [`World::set_country`] when it is planned. None without a country.
+    /// What the country knows of the ground along a piece of track that the land does not, to
+    /// be given to [`World::set_country`] when it is planned: [`Simulation::plan_proposal`]
+    /// does both. None without a country.
     ///
-    /// Only the rivers of the coarse survey are in it, and the land crate looks for no others
-    /// once it is told: the gullies it would have guessed get no culverts.
+    /// In a game in a country that is the wet ground, for the rivers are cut into the land,
+    /// which finds them. With a country laid over a bare game, it is the surveyed rivers too.
+    /// Either way the land goes on guessing small streams from the hollows.
     pub fn country_for(&self, edge: EdgeId) -> Option<land::Country> {
         self.country()?.along_piece(&self.land, edge)
+    }
+
+    /// Plans track: [`World::plan_proposal`], with the new pieces told what the country knows
+    /// of the ground under them. None for the same reasons as there, or while the game
+    /// [waits for its country](Simulation::waits_for_country).
+    pub fn plan_proposal(&mut self, project: Option<ProjectId>, proposal: &Proposal) -> Option<Planned> {
+        if self.waits_for_country() {
+            return None;
+        }
+        let planned = self.land.plan_proposal(project, proposal)?;
+        for edge in &planned.built.edges {
+            if let Some(country) = self.country_for(*edge) {
+                // Refused if it would leave the piece in the way of something: it then
+                // stands as it was planned.
+                let _ = self.land.set_country(*edge, Some(country));
+            }
+        }
+        Some(planned)
     }
 
     /// The one thing to ask of a planned project: what it takes to build and keep, whose
@@ -298,11 +321,11 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Grain, found_country};
+    use crate::Grain;
 
     #[test]
     fn a_piece_across_a_river_is_told_of_it() {
-        let country = found_country(1870, 1870, Grain::Preview, &mut |_| {});
+        let country = crate::Simulation::new(1870, 1870).commission_overlay(Grain::Preview).found(&mut |_| {});
         let world = World::new(1870, 1870);
         let (mut met, mut off) = (0, Vec::new());
         for river in country.waters.rivers().iter().filter(|r| r.length() > 40_000.0).take(200) {

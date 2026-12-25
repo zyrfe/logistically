@@ -17,7 +17,7 @@ fn head_of(sim: &Simulation, train: TrainId) -> VehiclePlace {
     places.into_iter().find(|p| p.vehicle == first).unwrap()
 }
 
-fn where_everything_is(sim: &Simulation) -> HashMap<VehicleId, glam::Vec3> {
+fn where_everything_is(sim: &Simulation) -> HashMap<VehicleId, glam::DVec3> {
     sim.line.vehicles(&sim.land).into_iter().map(|(v, at, _)| (v, at)).collect()
 }
 

@@ -15,13 +15,14 @@ use crate::{
     palette,
     sim::Sim,
     inspect::Selection,
-    track_view::{centreline, profile_line, ring},
+    origin::{Origin, Pencil},
+    track_view::{centreline, profile_line},
     ui::{Act, Pick},
 };
 use bevy::{prelude::*, window::PrimaryWindow};
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use logistically_core::TrainId;
-use logistically_land::{Attach, EdgeId, NodeId, Problem, Project, ProjectId, Proposal, TrackPoint, World, world::AnchorPoint};
+use logistically_land::{Attach, EdgeId, NodeId, Problem, Project, ProjectId, Proposal, Terrain, TrackPoint, World, world::AnchorPoint};
 use logistically_sim::{TerminalId, TerminalView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -167,10 +168,10 @@ fn take_back(tool: &mut Tool, world: &mut World) -> String {
 /// in metres.
 const JOIN_CLEAR: f64 = 40.0;
 
-/// Where the cursor meets the ground.
+/// Where the cursor meets the ground, on the map.
 #[derive(Resource, Default)]
 pub struct Cursor {
-    pub ground: Option<Vec3>,
+    pub ground: Option<DVec3>,
 }
 
 pub struct ToolPlugin;
@@ -192,23 +193,67 @@ fn find_ground(
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
     sim: Res<Sim>,
     scripted: Res<crate::script::ScriptedPointer>,
+    origin: Res<Origin>,
     mut cursor: ResMut<Cursor>,
 ) {
     // A scripted pointer, for checking the tool without a mouse.
     if let Some(at) = scripted.0 {
         let height = sim.land.terrain.height_at(at.x, at.y);
-        cursor.ground = Some(Vec3::new(at.x as f32, height, at.y as f32));
+        cursor.ground = Some(crate::origin::spot(at, height));
         return;
     }
     let (camera, pose) = *camera;
     cursor.ground = window
         .cursor_position()
         .and_then(|at| camera.viewport_to_world(pose, at).ok())
-        .and_then(|ray| {
-            sim.land
-                .terrain
-                .raycast(ray.origin, *ray.direction, 80_000.0)
-        });
+        .and_then(|ray| ground_under(&sim.land.terrain, origin.place(ray.origin), ray.direction.as_dvec3()));
+}
+
+/// Higher than any ground, in metres: a ray from above is followed only from here down.
+const OVER_ALL: f64 = 5_000.0;
+/// The farthest along a ray the ground is looked for: across the whole map, from as high
+/// as the camera goes.
+const RAY_REACH: f64 = 4.0e6;
+/// No stride along a ray is shorter than this, in metres, nor than this share of how far
+/// off it is, which is less than a pixel.
+const LEAST_STRIDE: (f64, f64) = (1.0, 0.000_3);
+
+/// Where a ray from `eye` first meets the ground.
+fn ground_under(terrain: &Terrain, eye: DVec3, way: DVec3) -> Option<DVec3> {
+    let way = way.normalize_or_zero();
+    // Nothing is met before the ray is down among the hills.
+    let first = if eye.y <= OVER_ALL {
+        0.0
+    } else if way.y < 0.0 {
+        (eye.y - OVER_ALL) / -way.y
+    } else {
+        return None;
+    };
+    let above = |along: f64| {
+        let at = eye + way * along;
+        at.y - f64::from(terrain.height_at(at.x, at.z))
+    };
+    let mut before = first;
+    let mut clearance = above(before);
+    if clearance < 0.0 {
+        return None;
+    }
+    while before < RAY_REACH {
+        // Stride by the clearance, but never so far that a ridge is stepped over.
+        let least = LEAST_STRIDE.0.max(before * LEAST_STRIDE.1);
+        let after = before + (clearance * 0.4).clamp(least, 4.0 + before * 0.02);
+        clearance = above(after);
+        if clearance < 0.0 {
+            let (mut low, mut high) = (before, after);
+            for _ in 0..20 {
+                let middle = 0.5 * (low + high);
+                if above(middle) < 0.0 { high = middle } else { low = middle }
+            }
+            return Some(eye + way * (0.5 * (low + high)));
+        }
+        before = after;
+    }
+    None
 }
 
 fn use_tool(
@@ -286,7 +331,7 @@ fn use_tool(
     let Some(ground) = cursor.ground else {
         return;
     };
-    let target = DVec2::new(f64::from(ground.x), f64::from(ground.z));
+    let target = ground.xz();
     let click = buttons.just_pressed(MouseButton::Left) && !on_ui.0;
 
     match tool.mode {
@@ -425,23 +470,24 @@ fn use_tool(
     }
 }
 
-fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>, rig: Res<Rig>) {
+fn draw(mut pencil: Pencil, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>, rig: Res<Rig>) {
     let world = &sim.land;
     let mark = (rig.distance * 0.012).clamp(4.0, 400.0);
+    let at = |position: DVec2, height: f32| crate::origin::spot(position, height + 1.0);
     match tool.mode {
         Mode::Look => {}
         Mode::Tip => {
             if let Some(ground) = cursor.ground {
-                ring(&mut gizmos, ground + Vec3::Y, mark * 2.0, palette::RAILHEAD);
+                pencil.ring(ground + DVec3::Y, mark * 2.0, palette::RAILHEAD);
             }
         }
         Mode::Terminal => {
             // Where it would go, and how far its carts reach.
             if let Some(spot) = tool.hover {
-                let centre = Vec3::new(spot.position().x as f32, spot.height() + 1.0, spot.position().y as f32);
-                ring(&mut gizmos, centre, mark, palette::LEVEL);
-                ring(&mut gizmos, centre, sim.rules.terminal_length as f32 / 2.0, palette::LEVEL);
-                ring(&mut gizmos, centre, sim.rules.serve_reach as f32, palette::REACH);
+                let centre = at(spot.position(), spot.height());
+                pencil.ring(centre, mark, palette::LEVEL);
+                pencil.ring(centre, sim.rules.terminal_length as f32 / 2.0, palette::LEVEL);
+                pencil.ring(centre, sim.rules.serve_reach as f32, palette::REACH);
             }
         }
         Mode::Route => {
@@ -450,34 +496,32 @@ fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>,
             };
             let place = |id: TerminalId| {
                 sim.terminal_view(id).map(|t| {
-                    let ground = world.terrain.height_at(t.at.x, t.at.y);
-                    Vec3::new(t.at.x as f32, ground + 3.0, t.at.y as f32)
+                    crate::origin::spot(t.at, world.terrain.height_at(t.at.x, t.at.y) + 3.0)
                 })
             };
-            let calls: Vec<Vec3> = route.calls.iter().filter_map(|id| place(*id)).collect();
+            let calls: Vec<DVec3> = route.calls.iter().filter_map(|id| place(*id)).collect();
             for at in &calls {
-                ring(&mut gizmos, *at, mark * 1.5, palette::PLAN);
+                pencil.ring(*at, mark * 1.5, palette::PLAN);
             }
-            gizmos.linestrip(calls.iter().map(|at| *at + Vec3::Y * mark), palette::PLAN);
+            pencil.strip(calls.iter().map(|at| *at + DVec3::Y * f64::from(mark)), palette::PLAN);
             if let Some(at) = tool.over.and_then(place) {
-                ring(&mut gizmos, at, mark * 2.0, palette::LEVEL);
+                pencil.ring(at, mark * 2.0, palette::LEVEL);
             }
         }
         Mode::Track => {
-            let at = |position: DVec2, height: f32| Vec3::new(position.x as f32, height + 1.0, position.y as f32);
             if tool.start.is_none() {
                 for point in world.anchors() {
-                    ring(&mut gizmos, at(point.position, point.height), mark, palette::FREE_END);
+                    pencil.ring(at(point.position, point.height), mark, palette::FREE_END);
                 }
             }
             // What a click would take: a start, or a place to join.
             if let Some(spot) = tool.hover {
                 let centre = at(spot.position(), spot.height());
-                ring(&mut gizmos, centre, mark, palette::LEVEL);
-                ring(&mut gizmos, centre, mark * 1.5, palette::LEVEL);
+                pencil.ring(centre, mark, palette::LEVEL);
+                pencil.ring(centre, mark * 1.5, palette::LEVEL);
             }
             if let Some(start) = tool.start {
-                ring(&mut gizmos, at(start.position(), start.height()), mark, palette::PLAN);
+                pencil.ring(at(start.position(), start.height()), mark, palette::PLAN);
             }
             let Some(proposal) = &tool.proposal else {
                 return;
@@ -485,10 +529,10 @@ fn draw(mut gizmos: Gizmos, sim: Res<Sim>, tool: Res<Tool>, cursor: Res<Cursor>,
             for piece in &proposal.pieces {
                 let segment = &piece.segment;
                 if !proposal.problems.is_empty() {
-                    gizmos.linestrip(centreline(segment, 0.0, segment.length), palette::WRONG);
+                    pencil.strip(centreline(segment, 0.0, segment.length), palette::WRONG);
                     continue;
                 }
-                profile_line(&mut gizmos, world, segment, &piece.structures, 0.0);
+                profile_line(&mut pencil, world, segment, &piece.structures, 0.0);
             }
         }
     }
@@ -558,6 +602,23 @@ pub fn describe(problem: &Problem, rules: &logistically_land::Rules) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_finds_the_ground_from_any_height_and_anywhere() {
+        let terrain = Terrain::new(1870);
+        let way = DVec3::new(0.3, -0.8, 0.5).normalize();
+        for at in [DVec2::ZERO, DVec2::new(300_000.0, -200_000.0), DVec2::new(-500_000.0, 500_000.0)] {
+            let foot = crate::origin::spot(at, terrain.height_at(at.x, at.y));
+            for off in [40.0, 5_000.0, 90_000.0, 1_600_000.0] {
+                let met = ground_under(&terrain, foot - way * off, way).expect("there is ground there");
+                // A hill in the way may hide it, but only if it is close by.
+                assert!(met.distance(foot) < 40.0 + (off * 0.05).min(4_000.0), "{off} m off: {} m out", met.distance(foot));
+                let over = met.y - f64::from(terrain.height_at(met.x, met.z));
+                assert!(over.abs() < 0.5, "{off} m off: {over} m over the ground");
+            }
+        }
+        assert_eq!(ground_under(&terrain, DVec3::new(0.0, 9_000.0, 0.0), DVec3::Y), None);
+    }
 
     #[test]
     fn numbers_get_separators() {

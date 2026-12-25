@@ -1,0 +1,28 @@
+# The country round the company's district, founded in the background and then looked at: on
+# the map from far, from middling and from near, and along a planned line, whose land it
+# takes and what threatens it. It stands by itself on a new game, for the default map
+# (--seed 1870), and takes a minute or two, most of it the founding.
+#
+#   cargo run -- --speed paused --play plays/founding.txt --shot shots/founding.png
+#
+# It leaves pictures beside that one, all named founding-something. Steps are explained in
+# crates/logistically/src/script.rs.
+
+gangs
+survey:Hollinstead Quarry, wait:20
+press:Crews, wait:10, press:Assign No. 1, wait:10
+press:Ways to build, wait:200, press:Land, wait:20, shot:founding-unsurveyed
+
+# As a game with somebody at it does by itself: what it is at is told along the foot.
+country:begin, wait:300, shot:founding-founding
+country, wait:500
+
+press:Land, wait:20, shot:founding-land
+press:Owner 1, wait:40, shot:founding-owner, press:Shut 1, wait:10
+press:Hazards, wait:20, press:Hazard 1, wait:40, shot:founding-hazards
+
+# The whole of it; as far as the next provinces; and near enough for the lots.
+key:m, wait:20, press:Whole country, wait:200, shot:founding-far
+press:Our line, wait:20, press:Farther, press:Farther, press:Farther, wait:200, shot:founding-middle
+press:Our line, wait:20, press:Nearer, press:Nearer, wait:200, shot:founding-near
+key:m, wait:20

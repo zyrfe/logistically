@@ -194,6 +194,7 @@ impl Simulation {
         for event in self.towns.take_events() {
             self.town_event(event);
         }
+        self.take_in_settlements();
         self.keep_plots_clear();
     }
 
@@ -323,10 +324,22 @@ impl Simulation {
         }
     }
 
+    /// What travellers who came from these places owe at a terminal.
+    pub(crate) fn fares_of(&self, terminal: TerminalId, origins: &[(SiteId, f64)], people: f64) -> Money {
+        if self.country_record.is_none() {
+            return Money::dollars(people * self.rules.fare);
+        }
+        let from = |site: SiteId| self.stations.iter().position(|s| s.site == site).map(|i| TerminalId(i as u32));
+        let fare = |site: SiteId| match from(site).filter(|f| *f != terminal) {
+            Some(from) => self.fare_between(from, terminal),
+            None => self.rules.fare,
+        };
+        Money::dollars(origins.iter().map(|(site, n)| n * fare(*site)).sum())
+    }
+
     /// Travellers got off at a terminal: they pay their fares, and any coming to settle
     /// in its town do so.
-    pub(crate) fn passengers_arrived(&mut self, terminal: TerminalId, people: f64) {
-        let fares = Money::dollars(people * self.rules.fare);
+    pub(crate) fn passengers_arrived(&mut self, terminal: TerminalId, people: f64, fares: Money) {
         let _ = self.economy.book(None, Some(PLAYER), fares, Category::Fares);
         let site = self.stations[terminal.index()].site;
         self.record(crate::finance::About::Site(site), Category::Fares, fares);

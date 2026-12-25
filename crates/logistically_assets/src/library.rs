@@ -141,11 +141,12 @@ impl ModelLibrary {
         self.entry(key).map_or(Size::UNKNOWN, |e| e.size)
     }
 
-    /// Spawns a model at a transform and returns its entity. The scene (or stand-in)
-    /// arrives as children once loaded; the entity can be moved at once.
-    pub fn spawn(&self, commands: &mut Commands, key: &str, transform: Transform) -> Entity {
+    /// Spawns a model where `place` puts it (a `Transform`, or whatever the game works one
+    /// out from) and returns its entity. The scene (or stand-in) arrives as children once
+    /// loaded; the entity can be moved at once.
+    pub fn spawn(&self, commands: &mut Commands, key: &str, place: impl Bundle) -> Entity {
         commands
-            .spawn((Name::new(format!("model {key}")), Model::new(key), transform))
+            .spawn((Name::new(format!("model {key}")), Model::new(key), place))
             .id()
     }
 

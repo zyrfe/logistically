@@ -59,19 +59,27 @@ fn time_a_long_line(grain: Grain) {
     let mut without = new_game();
     lay(&mut without, long, &[]);
     let mut with = new_game();
-    with.survey_country(grain, &mut |_| {}).expect("a new game has none");
+    with.lay_country_over(grain, &mut |_| {}).expect("a new game has none");
     let begun = Instant::now();
     lay(&mut with, long, &[]);
     println!("50 km looked over in {:.2} s, {} hazards", begun.elapsed().as_secs_f64(), hazards(&with));
     // The first year has the year before to ask the climate for besides.
     for year in 1..=3 {
         let [plain, struck] = [&mut without, &mut with].map(|sim| {
-            let begun = Instant::now();
-            sim.run_for(Span::days(365));
-            begun.elapsed().as_secs_f64()
+            let (begun, mut slowest) = (Instant::now(), 0.0f64);
+            for _ in 0..365 * 24 {
+                let hour = Instant::now();
+                sim.run_for(Span::HOUR);
+                slowest = slowest.max(hour.elapsed().as_secs_f64());
+            }
+            format!("{:.2} s (slowest hour {:.1} ms)", begun.elapsed().as_secs_f64(), slowest * 1000.0)
         });
-        println!("Year {year}: {plain:.2} s with no country, {struck:.2} s with its hazards");
+        println!("Year {year}: {plain} with no country, {struck} with its hazards");
     }
+    let begun = Instant::now();
+    with.land.events.extend(with.land.track.edges().last().map(|(id, _)| Event::Opened(id)));
+    with.take_up_track();
+    println!("Looked over again, as when a piece opens, in {:.0} ms", begun.elapsed().as_secs_f64() * 1000.0);
     let begun = Instant::now();
     with.upkeep();
     println!("The upkeep view takes {:.2} ms", begun.elapsed().as_secs_f64() * 1000.0);
@@ -91,7 +99,7 @@ fn main() {
 
     let mut sim = new_game();
     let begun = Instant::now();
-    sim.survey_country(grain, &mut |_| {}).expect("a new game has none");
+    sim.lay_country_over(grain, &mut |_| {}).expect("a new game has none");
     println!("The country was founded in {:.1} s.\n", begun.elapsed().as_secs_f64());
     for (name, ends) in LINES {
         let view = sim.hazards_along(&ends).expect("there is a country");

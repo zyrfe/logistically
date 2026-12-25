@@ -96,7 +96,8 @@ pub struct BalanceView {
     pub track_and_works: Money,
     /// Locomotives, tenders and wagons bought, at what they cost.
     pub rolling_stock: Money,
-    /// Lots the company could sell, at the towns' assessment.
+    /// Lots the company could sell, at the towns' assessment, and land it has been granted,
+    /// at the price of public land.
     pub land: Money,
     /// Put into businesses: shares bought and capital paid in.
     pub businesses: Money,
@@ -276,6 +277,23 @@ const PHRASES: &[(&str, NewsKind, Weight)] = {
     use Weight::*;
     &[
         ("receivership", Money, Trouble),
+        ("No land is to be had from", Towns, Trouble),
+        ("who will not deal.", Towns, Trouble),
+        ("and is bound no longer", Towns, Trouble),
+        ("that would settle for the land", Money, Trouble),
+        ("no gang may", Building, Trouble),
+        ("been asked for land", Towns, Quiet),
+        (" has been asked, ", Towns, Quiet),
+        ("asked for the land of", Towns, Quiet),
+        ("asks for the land of", Towns, Quiet),
+        ("for the company's right", Towns, Notable),
+        ("has its right over the land", Towns, Notable),
+        ("asked for a charter", Towns, Quiet),
+        ("granted the company", Towns, Notable),
+        ("land granted to the company", Towns, Quiet),
+        ("km of line.", Towns, Quiet),
+        ("in tax for", Money, Notable),
+        ("may run on a Sunday", Trains, Notable),
         ("overdrawn", Money, Trouble),
         ("End of ", Money, Quiet),
         ("Borrowed ", Money, Quiet),
@@ -456,7 +474,7 @@ impl Simulation {
         let property = self.property();
         let bought = self.rolling_stock_cost().min(property);
         let credit = self.credit();
-        let land = self.company_land().saleable_value;
+        let land = self.company_land().saleable_value + self.land_grants().worth;
         let sum = |money: &[Money]| money.iter().copied().sum::<Money>();
         // Capital paid to a business rather than to builders and makers, and its shares.
         let businesses =
@@ -484,6 +502,12 @@ impl Simulation {
             from_land,
             other: worth - sum(&[paid_in, aid, whole.trading_profit, from_land]),
         }
+    }
+
+    /// What track, stations and works have cost.
+    pub(crate) fn track_and_works(&self) -> Money {
+        let property = self.property();
+        property - self.rolling_stock_cost().min(property)
     }
 
     /// What the rolling stock on the railway cost to buy. The first train came with the
@@ -739,6 +763,32 @@ mod tests {
             ("The company closed the month overdrawn by $12.", NewsKind::Money, Weight::Trouble),
             ("End of Aug 1870: balance $1.", NewsKind::Money, Weight::Quiet),
             ("Something nobody thought of.", NewsKind::Business, Weight::Quiet),
+        ];
+        for (text, kind, weight) in said {
+            assert_eq!(filed(text), (kind, weight), "{text}");
+        }
+    }
+
+    /// What owners and governments say, one line of each sort there is.
+    #[test]
+    fn dealings_are_filed_with_the_land_and_taxes_with_the_money() {
+        use NewsKind::*;
+        let said = [
+            ("23 owners have been asked for land, for $3,042 in all and $575 to the lawyers: 236 days for the slowest.", Towns, Weight::Quiet),
+            ("No land is to be had from Ada Moss.", Towns, Weight::Trouble),
+            ("Ada Moss has been asked, buy the strip: $74, in about 36 days.", Towns, Weight::Quiet),
+            ("The company has asked for the land of Ada Moss to be taken: about $300 to pay, in some 210 days.", Towns, Weight::Quiet),
+            ("The land of Ada Moss is now that of Silas Stone, who will not deal.", Towns, Weight::Trouble),
+            ("Ada Moss has died before signing. The executors ask $90 for the company's right, in about 80 days.", Towns, Weight::Notable),
+            ("The company has its right over the land of Ada Moss, for $109.", Towns, Weight::Notable),
+            ("The company cannot pay Ada Moss the $99 that would settle for the land.", Money, Weight::Trouble),
+            ("The new line: no gang may work past 1.2 km. Waiting for Ada Moss, who has been asked: 9 days more.", Building, Weight::Trouble),
+            ("The Province of X has been asked for a charter, for $1,000. It should be granted in 60 days.", Towns, Weight::Quiet),
+            ("The Province of X has granted the company its charter.", Towns, Weight::Notable),
+            ("The Province of X has granted the company 900 hectares beside its line, in 14 lots.", Towns, Weight::Notable),
+            ("The Province of X has paid $623 for 0.4 km of line.", Towns, Weight::Quiet),
+            ("The Province of X has charged $798 in tax for 1870.", Money, Weight::Notable),
+            ("Train 1 stands until Monday: no train may run on a Sunday in the Province of X.", Trains, Weight::Notable),
         ];
         for (text, kind, weight) in said {
             assert_eq!(filed(text), (kind, weight), "{text}");

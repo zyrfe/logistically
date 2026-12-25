@@ -1,13 +1,19 @@
 //! The ground: heights on a regular grid of samples, generated on demand and stored only
 //! where they have been changed.
-use crate::noise::Generator;
+use crate::{
+    alignment::Segment,
+    choices::Crossing,
+    noise::Generator,
+    watercourses::{Water, WaterKind, Watercourses},
+};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
+    sync::Arc,
 };
-use logistically_core::Ground;
+use logistically_core::{Ground, SEA_LEVEL};
 
 mod saved;
 
@@ -86,6 +92,10 @@ impl SampleRect {
 
 pub struct Terrain {
     generator: Generator,
+    /// Whether the middle of the map is ordinary country rather than the old home.
+    open: bool,
+    /// The rivers and lakes cut into it. They follow from the seed and are not saved.
+    waters: Option<Arc<Watercourses>>,
     tiles: TileMap,
     /// Areas changed since [`Terrain::take_changes`] was last called.
     changes: Vec<SampleRect>,
@@ -98,14 +108,25 @@ fn split(ix: i32, iz: i32) -> ((i32, i32), usize) {
     )
 }
 
-/// The height at a point, interpolated between the four samples round it.
+/// The height at a point, interpolated between the four samples round it. A sample that
+/// would count for nothing is not asked for, since working one out is what costs: a point
+/// on a sample needs only that one, and a point between two only those two.
 pub(crate) fn between_samples(x: f64, z: f64, mut sample: impl FnMut(i32, i32) -> f32) -> f32 {
     let (fx, fz) = (x / f64::from(CELL), z / f64::from(CELL));
     let (ix, iz) = (fx.floor(), fz.floor());
     let (tx, tz) = ((fx - ix) as f32, (fz - iz) as f32);
     let (ix, iz) = (ix as i32, iz as i32);
     let a = sample(ix, iz);
+    if tx == 0.0 && tz == 0.0 {
+        return a;
+    }
+    if tx == 0.0 {
+        return a + (sample(ix, iz + 1) - a) * tz;
+    }
     let b = sample(ix + 1, iz);
+    if tz == 0.0 {
+        return a + (b - a) * tx;
+    }
     let c = sample(ix, iz + 1);
     let d = sample(ix + 1, iz + 1);
     let top = a + (b - a) * tx;
@@ -114,17 +135,156 @@ pub(crate) fn between_samples(x: f64, z: f64, mut sample: impl FnMut(i32, i32) -
 }
 
 impl Terrain {
+    /// The land of a game with no country: the old home in the middle, bit for bit as it
+    /// has always been.
     pub fn new(seed: u32) -> Self {
+        Self::of_kind(seed, false)
+    }
+
+    /// The land of a game with a country: made and drained as one everywhere, with no old
+    /// home in the middle. A country is founded on this ground.
+    pub fn open(seed: u32) -> Self {
+        Self::of_kind(seed, true)
+    }
+
+    fn of_kind(seed: u32, open: bool) -> Self {
         Self {
             generator: Generator { seed },
+            open,
+            waters: None,
             tiles: TileMap::default(),
             changes: Vec::new(),
         }
     }
 
-    /// The same land untouched, for a sketch that never reads the ground.
-    pub(crate) fn untouched(&self) -> Terrain {
-        Terrain::new(self.generator.seed)
+    /// The open land with its rivers and lakes cut into it: what a game with a country is
+    /// played on.
+    pub fn carved(waters: Arc<Watercourses>) -> Self {
+        Self { waters: Some(waters.clone()), ..Self::of_kind(waters.seed(), true) }
+    }
+
+    /// Cuts rivers and lakes into open land that has none yet, such as a saved game's. What
+    /// has been dug or filled stays as it is, and the ground round it is made afresh.
+    /// Nothing is done, and `false` comes back, if they are another seed's, or the land is
+    /// the old home's, which is never cut, or has its rivers already.
+    pub fn set_watercourses(&mut self, waters: Arc<Watercourses>) -> bool {
+        if !self.open || self.waters.is_some() || waters.seed() != self.generator.seed {
+            return false;
+        }
+        self.waters = Some(waters);
+        let mut tiles = std::mem::take(&mut self.tiles);
+        for (key, tile) in &mut tiles {
+            for at in 0..tile.heights.len() {
+                if tile.marks[at] == Mark::Untouched as u8 {
+                    let at_tile = at as i32;
+                    tile.heights[at] = self.made(key.0 * TILE + at_tile % TILE, key.1 * TILE + at_tile / TILE);
+                }
+            }
+        }
+        self.tiles = tiles;
+        let most = (WORLD_HALF / f64::from(CELL)) as i32;
+        self.note_change(SampleRect { min: (-most, -most), max: (most, most) });
+        true
+    }
+
+    /// The rivers and lakes cut into this land.
+    pub fn watercourses(&self) -> Option<&Arc<Watercourses>> {
+        self.waters.as_ref()
+    }
+
+    /// The water that usually stands or runs over a place, as the ground now is: a river, a
+    /// lake, or the sea over any other ground below its level.
+    pub fn water_at(&self, x: f64, z: f64) -> Option<Water> {
+        self.water_over(x, z, self.height_at(x, z))
+    }
+
+    /// The same as it would be if the ground there had this height.
+    pub fn water_over(&self, x: f64, z: f64, ground: f32) -> Option<Water> {
+        self.waters.as_ref().and_then(|waters| waters.water_at(x, z, ground)).or_else(|| {
+            (ground < SEA_LEVEL).then(|| Water {
+                surface: SEA_LEVEL,
+                depth: SEA_LEVEL - ground,
+                flood: SEA_LEVEL,
+                kind: WaterKind::Sea,
+                flowing: false,
+                seasonal: false,
+            })
+        })
+    }
+
+    /// Every river, lake and arm of the sea that a piece of track passes over, in metres from
+    /// its A end, from the ground as it is now. What reaches beyond an end of the piece is
+    /// as wide as the river is.
+    pub fn waters_across(&self, segment: &Segment) -> Vec<Crossing> {
+        const LOOK: f64 = 2.0;
+        let Some(waters) = &self.waters else { return Vec::new() };
+        let count = (segment.length / LOOK).ceil().max(1.0) as usize;
+        let step = segment.length / count as f64;
+        // Each stretch over water: its ends, its water where deepest, and the river's width.
+        let mut found: Vec<(f64, f64, Water)> = Vec::new();
+        let mut before: Option<WaterKind> = None;
+        for i in 0..=count {
+            let s = step * i as f64;
+            let p = segment.point(s);
+            let here = if waters.touches(p, 0.0) { self.water_at(p.x, p.y) } else { None };
+            match (here, found.last_mut()) {
+                (Some(here), Some(last)) if before == Some(here.kind) => {
+                    last.1 = s;
+                    if here.depth > last.2.depth {
+                        last.2 = here;
+                    }
+                }
+                (Some(here), _) => found.push((s, s, here)),
+                (None, _) => {}
+            }
+            before = here.map(|w| w.kind);
+        }
+        found
+            .into_iter()
+            .map(|(from, to, water)| {
+                let mut width = to - from + step;
+                if (from <= 0.0 || to >= segment.length) && let WaterKind::River(_) = water.kind {
+                    let middle = segment.point(0.5 * (from + to));
+                    let river = waters.nearest_river(middle, 2_000.0).map_or(0.0, |(_, point)| f64::from(point.width));
+                    width = width.max(river);
+                }
+                let at = if from <= 0.0 && to < segment.length {
+                    to + 0.5 * step - 0.5 * width
+                } else if to >= segment.length && from > 0.0 {
+                    from - 0.5 * step + 0.5 * width
+                } else {
+                    0.5 * (from + to)
+                };
+                Crossing { at, width, depth: water.depth, surface: water.surface, flood_rise: water.flood - water.surface }
+            })
+            .collect()
+    }
+
+    /// Whether this is the open land of [`Terrain::open`].
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// A name for the untouched ground, for whoever keeps what they have worked out about
+    /// it: two terrains with the same one are the same before anybody digs.
+    pub(crate) fn ground_key(&self) -> u64 {
+        u64::from(self.generator.seed) | u64::from(self.open) << 32 | u64::from(self.waters.is_some()) << 33
+    }
+
+    /// The untouched height at a sample, worked out afresh.
+    fn made(&self, ix: i32, iz: i32) -> f32 {
+        let (x, z) = (f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL));
+        if !self.open {
+            return self.generator.height(x, z);
+        }
+        let ground = self.generator.open_height(x, z);
+        self.waters.as_ref().map_or(ground, |waters| waters.carve(x, z, ground))
+    }
+
+    /// The same land, of the same kind and with the same rivers, as it was before any digging
+    /// or filling.
+    pub fn untouched(&self) -> Terrain {
+        Terrain { waters: self.waters.clone(), ..Terrain::of_kind(self.generator.seed, self.open) }
     }
 
     /// The same land as it is now within so many tiles of some points, and untouched
@@ -153,9 +313,7 @@ impl Terrain {
         let (key, at) = split(ix, iz);
         match self.tiles.get(&key) {
             Some(tile) => tile.heights[at],
-            None => self
-                .generator
-                .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL)),
+            None => self.made(ix, iz),
         }
     }
 
@@ -166,8 +324,7 @@ impl Terrain {
 
     /// The height a sample had before any digging or filling.
     pub fn untouched_sample(&self, ix: i32, iz: i32) -> f32 {
-        self.generator
-            .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL))
+        self.made(ix, iz)
     }
 
     pub fn is_disturbed(&self, ix: i32, iz: i32) -> bool {
@@ -220,22 +377,20 @@ impl Terrain {
     }
 
     fn tile_mut(&mut self, key: (i32, i32)) -> &mut Tile {
-        let generator = self.generator;
-        self.tiles.entry(key).or_insert_with(|| {
+        if !self.tiles.contains_key(&key) {
             let mut heights = Vec::with_capacity((TILE * TILE) as usize);
             for iz in 0..TILE {
                 for ix in 0..TILE {
-                    heights.push(generator.height(
-                        f64::from(key.0 * TILE + ix) * f64::from(CELL),
-                        f64::from(key.1 * TILE + iz) * f64::from(CELL),
-                    ));
+                    heights.push(self.made(key.0 * TILE + ix, key.1 * TILE + iz));
                 }
             }
-            Tile {
+            let tile = Tile {
                 heights: heights.into_boxed_slice(),
                 marks: vec![Mark::Untouched as u8; (TILE * TILE) as usize].into_boxed_slice(),
-            }
-        })
+            };
+            self.tiles.insert(key, tile);
+        }
+        self.tiles.get_mut(&key).expect("put there just now")
     }
 
     /// Sets a sample's height and marks it as worked ground: raised if it went up,
@@ -321,6 +476,10 @@ impl Ground for Terrain {
     fn height(&self, x: f64, z: f64) -> f32 {
         self.height_at(x, z)
     }
+
+    fn is_water(&self, x: f64, z: f64) -> bool {
+        self.water_at(x, z).is_some()
+    }
 }
 
 pub struct Sampler<'a> {
@@ -342,11 +501,13 @@ impl Sampler<'_> {
         self.seek(key);
         match self.tile {
             Some(tile) => tile.heights[at],
-            None => self
-                .terrain
-                .generator
-                .height(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL)),
+            None => self.terrain.made(ix, iz),
         }
+    }
+
+    /// Whether water stands over a sample where the ground has this height.
+    pub fn is_under_water(&self, ix: i32, iz: i32, ground: f32) -> bool {
+        self.terrain.water_over(f64::from(ix) * f64::from(CELL), f64::from(iz) * f64::from(CELL), ground).is_some()
     }
 
     pub fn is_disturbed(&mut self, ix: i32, iz: i32) -> bool {
@@ -387,6 +548,32 @@ mod tests {
             terrain.set_sample(ix, iz, h);
         }
         assert!((terrain.height_at(1.0, 1.0) - 15.0).abs() < 1e-4);
+    }
+
+    /// Leaving out the samples that count for nothing changes no height by so much as a bit.
+    #[test]
+    fn samples_left_out_change_nothing() {
+        let terrain = Terrain::new(1870);
+        let all_four = |x: f64, z: f64| {
+            let (fx, fz) = (x / f64::from(CELL), z / f64::from(CELL));
+            let (ix, iz) = (fx.floor(), fz.floor());
+            let (tx, tz) = ((fx - ix) as f32, (fz - iz) as f32);
+            let at = |i: i32, j: i32| terrain.untouched_sample(ix as i32 + i, iz as i32 + j);
+            let top = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
+            let bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
+            top + (bottom - top) * tz
+        };
+        let cell = f64::from(CELL);
+        // Round home, and far out in the country beyond it.
+        for middle in [0, 90_000] {
+            for k in 0..500 {
+                let (x, z) = (f64::from(middle + k * 37 - 9_000) * cell, f64::from(k * 53 - 13_000) * cell);
+                for (dx, dz) in [(0.0, 0.0), (0.3, 0.0), (0.0, 0.7), (0.3, 0.7)] {
+                    let (x, z) = (x + dx * cell, z + dz * cell);
+                    assert_eq!(terrain.height_at(x, z).to_bits(), all_four(x, z).to_bits(), "at {x}, {z}");
+                }
+            }
+        }
     }
 
     #[test]

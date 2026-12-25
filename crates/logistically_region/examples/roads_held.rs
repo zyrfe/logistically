@@ -1,7 +1,7 @@
 //! Lays roads over a made-up country that has provinces and holdings, once as it is held
 //! and once as if it were wild, and draws the most settled part of it as held:
 //! `cargo run -p logistically_region --example roads_held --release -- [seed]
-//! [half-width in metres] [file.ppm] [width of the picture in metres]`.
+//! [half-width in metres] [file.png] [width of the picture in metres]`.
 use glam::DVec2;
 use logistically_core::{Ground, TownId};
 use logistically_region::holdings::{self, Holdings};
@@ -11,6 +11,8 @@ use std::time::Instant;
 
 #[path = "../tests/provinces_country/mod.rs"]
 mod country;
+
+mod png;
 
 const PIXELS: usize = 1600;
 
@@ -34,7 +36,7 @@ fn main() {
         .zip(&country.towns)
         .map(|(i, town)| Place { id: TownId(i), at: town.at, people: town.people })
         .collect();
-    let lay = |tenure: &dyn Tenure| {
+    let lay = |tenure: &(dyn Tenure + Sync)| {
         let start = Instant::now();
         let roads = Roads::lay(&places, &country.land, &country.water, tenure, half, &RoadRules::default());
         println!("{} places joined in {:.2} s, {} groups", places.len(), start.elapsed().as_secs_f64(), roads.groups().len());
@@ -104,8 +106,5 @@ fn main() {
     for p in &places {
         line(&[p.at, p.at], (p.people.sqrt() / 15.0).clamp(3.0, 8.0), [20, 20, 20]);
     }
-    let mut bytes = format!("P6\n{PIXELS} {PIXELS}\n255\n").into_bytes();
-    bytes.extend(pixels.iter().flatten());
-    std::fs::write(file, bytes).expect("the picture is written");
-    println!("{file}");
+    png::write(file, PIXELS, &pixels);
 }

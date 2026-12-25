@@ -4,7 +4,10 @@
 //! The land says where each trestle and tunnel is; this stands a bent on the ground at
 //! each place the land gives, lays deck between them, and puts a portal where a tunnel
 //! meets its cutting. A trestle appears as the railhead crosses it.
-use crate::sim::Sim;
+use crate::{
+    origin::{Pose, flat, spot},
+    sim::Sim,
+};
 use bevy::{math::DVec2, platform::collections::HashMap, prelude::*};
 use logistically_assets::ModelLibrary;
 use logistically_land::{EdgeId, EdgeState, End, StructureKind};
@@ -91,18 +94,15 @@ fn raise(mut commands: Commands, time: Res<Time>, sim: Res<Sim>, models: Res<Mod
             continue;
         };
         let within = |s: f64| s >= from - 0.01 && s <= to + 0.01;
-        let along = |heading: f64| {
-            let d = DVec2::from_angle(heading);
-            Vec3::new(d.x as f32, 0.0, d.y as f32)
-        };
+        let along = |heading: f64| flat(DVec2::from_angle(heading));
         for bent in world.bents(id).into_iter().filter(|bent| within(bent.at)) {
             let tall = bent.deck + RAIL_TOP - STRINGERS - bent.ground;
             if tall < 0.5 {
                 continue;
             }
-            let pose = Transform::from_xyz(bent.position.x as f32, bent.ground, bent.position.y as f32)
-                .looking_to(along(bent.heading), Vec3::Y)
-                .with_scale(Vec3::new(1.0, tall / BENT_HEIGHT, 1.0));
+            let pose = Pose::at(spot(bent.position, bent.ground))
+                .facing(along(bent.heading))
+                .scaled(Vec3::new(1.0, tall / BENT_HEIGHT, 1.0));
             entities.push(models.spawn(&mut commands, "trestle_bent", pose));
         }
         for structure in &edge.structures {
@@ -115,14 +115,11 @@ fn raise(mut commands: Commands, time: Res<Time>, sim: Res<Sim>, models: Res<Mod
                         if !within((start + end) / 2.0) {
                             continue;
                         }
-                        let place = |s: f64| {
-                            let p = segment.point(s);
-                            Vec3::new(p.x as f32, segment.height_at(s) + RAIL_TOP, p.y as f32)
-                        };
+                        let place = |s: f64| spot(segment.point(s), segment.height_at(s) + RAIL_TOP);
                         let (a, b) = (place(start), place(end));
-                        let pose = Transform::from_translation((a + b) / 2.0)
-                            .looking_to(b - a, Vec3::Y)
-                            .with_scale(Vec3::new(1.0, 1.0, (tile / DECK_TILE) as f32));
+                        let pose = Pose::at((a + b) / 2.0)
+                            .facing((b - a).as_vec3())
+                            .scaled(Vec3::new(1.0, 1.0, (tile / DECK_TILE) as f32));
                         entities.push(models.spawn(&mut commands, "trestle_deck", pose));
                     }
                 }
@@ -132,8 +129,7 @@ fn raise(mut commands: Commands, time: Res<Time>, sim: Res<Sim>, models: Res<Mod
         // A portal stands as soon as work on the edge has begun: the bore is part of
         // the grading, which runs ahead of the rails.
         for portal in world.portals(id) {
-            let pose = Transform::from_xyz(portal.position.x as f32, portal.height + RAIL_TOP, portal.position.y as f32)
-                .looking_to(along(portal.facing), Vec3::Y);
+            let pose = Pose::at(spot(portal.position, portal.height + RAIL_TOP)).facing(along(portal.facing));
             entities.push(models.spawn(&mut commands, "tunnel_portal", pose));
         }
         built.edges.insert(id, (stamp, entities));

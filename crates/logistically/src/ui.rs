@@ -6,6 +6,7 @@
 //! line can send the same messages (`--do`), so a panel can be driven with no mouse.
 use crate::{camera::MainCamera, palette, tool::Mode};
 use bevy::{
+    math::DVec3,
     picking::{
         events::PointerClick,
         hover::{HoverMap, Hovered},
@@ -167,7 +168,7 @@ pub struct PointerOnUi(pub bool);
 /// the camera than `far` metres.
 #[derive(Component, Clone, Copy)]
 pub struct Pin {
-    pub at: Vec3,
+    pub at: DVec3,
     pub far: f32,
 }
 
@@ -226,7 +227,7 @@ pub fn button(label: &str, act: Act) -> impl Bundle {
 }
 
 /// A small caption that stays above a place in the world. Pressing it sends `act`.
-pub fn pinned(text: &str, at: Vec3, far: f32, act: Act) -> impl Bundle {
+pub fn pinned(text: &str, at: DVec3, far: f32, act: Act) -> impl Bundle {
     (
         Pin { at, far },
         // A point with no size: the caption inside centres itself on it and sits above.
@@ -319,27 +320,66 @@ fn tint(
     }
 }
 
+/// Where a caption that stands on a point goes: above those already there that it would
+/// cover, though never higher than a few of them.
+fn clear_of(taken: &[Rect], foot: Vec2, size: Vec2) -> Rect {
+    const PILE: usize = 3;
+    let at = |up: f32| Rect::new(foot.x - size.x / 2.0, up - size.y, foot.x + size.x / 2.0, up);
+    let mut spot = at(foot.y);
+    for _ in 0..PILE {
+        let Some(under) = taken.iter().find(|other| !other.intersect(spot).is_empty()) else { break };
+        spot = at((under.min.y - 1.0).round());
+    }
+    spot
+}
+
 fn place_pins(
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
+    origin: Res<crate::origin::Origin>,
     veiled: Res<Veiled>,
     scale: Res<UiScale>,
-    mut pins: Query<(&Pin, &mut Node, &mut Visibility)>,
+    mut pins: Query<(Entity, &Pin, &mut Node, &mut Visibility, &Children)>,
+    captions: Query<&ComputedNode, With<Caption>>,
+    mut taken: Local<Vec<Rect>>,
 ) {
     let (camera, eye) = *camera;
-    for (pin, mut node, mut visibility) in &mut pins {
-        let near = !veiled.0 && eye.translation().distance(pin.at) <= pin.far;
-        let place = camera.world_to_viewport(eye, pin.at).ok().filter(|_| near);
+    taken.clear();
+    // Always in the same order, so that a caption does not change places with another.
+    for (_, pin, mut node, mut visibility, children) in pins.iter_mut().sort_unstable::<Entity>() {
+        let at = origin.shown(pin.at);
+        let near = !veiled.0 && eye.translation().distance(at) <= pin.far;
+        let place = camera.world_to_viewport(eye, at).ok().filter(|_| near);
         let show = if place.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if *visibility != show {
             *visibility = show;
         }
         if let Some(place) = place {
             // Lengths of the interface are multiplied by its scale; places on the screen are not.
-            let (left, top) = (px((place.x / scale.0).round()), px((place.y / scale.0).round()));
+            let place = (place / scale.0).round();
+            let size = children.iter().find_map(|c| captions.get(c).ok()).map_or(Vec2::ZERO, |c| c.size() * c.inverse_scale_factor());
+            let spot = clear_of(&taken, place, size);
+            taken.push(spot);
+            let (left, top) = (px(place.x), px(spot.max.y));
             if node.left != left || node.top != top {
                 node.left = left;
                 node.top = top;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caption_goes_above_one_it_would_cover() {
+        let size = Vec2::new(100.0, 20.0);
+        let first = clear_of(&[], Vec2::new(200.0, 100.0), size);
+        assert_eq!(first, Rect::new(150.0, 80.0, 250.0, 100.0));
+        let second = clear_of(&[first], Vec2::new(230.0, 95.0), size);
+        assert_eq!((second.min.x, second.max.y), (180.0, 79.0));
+        let apart = clear_of(&[first, second], Vec2::new(400.0, 100.0), size);
+        assert_eq!(apart.max.y, 100.0, "one that is clear stays where it belongs");
     }
 }

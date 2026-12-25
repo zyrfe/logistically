@@ -102,8 +102,14 @@ pub fn point_at(line: &[DVec2], along: f64) -> DVec2 {
 /// Hours a straight piece of road between two stops would count for; infinite if there
 /// can be none.
 fn leg(land: &mut Land, p: Stop, q: Stop) -> f64 {
+    leg_within(land, p, q, f64::INFINITY)
+}
+
+/// The same, or infinite if it is more than `most`, which is quicker to find.
+fn leg_within(land: &mut Land, p: Stop, q: Stop, most: f64) -> f64 {
     let bridged = p.bridge.map(|_| p.at).or(q.bridge.map(|_| q.at));
-    land.straight(p.at, q.at, bridged)
+    // A little over, so that no rounding of a sum tells against a line.
+    land.straight(p.at, q.at, bridged, most + 1e-6)
 }
 
 /// Draws a road from one end to the other by way of these stops. `None` if no line can be
@@ -163,7 +169,8 @@ fn pull(land: &mut Land, stops: &[Stop], costs: &[f64], out: &mut Vec<Stop>) {
     }
     let inside = 1..stops.len() - 1;
     let bridge = inside.clone().find(|&i| stops[i].bridge.is_some());
-    if bridge.is_none() && leg(land, first, last) <= costs.iter().sum::<f64>() * EVEN {
+    let enough = costs.iter().sum::<f64>() * EVEN;
+    if bridge.is_none() && leg_within(land, first, last, enough) <= enough {
         out.push(last);
         return;
     }
@@ -194,7 +201,7 @@ fn tidy(land: &mut Land, stops: &mut Vec<Stop>, round: usize) -> bool {
             continue;
         }
         let now = leg(land, before, here) + leg(land, here, after);
-        if leg(land, before, after) <= now {
+        if leg_within(land, before, after, now) <= now {
             stops.remove(i);
             changed = true;
             continue;
@@ -207,9 +214,9 @@ fn tidy(land: &mut Land, stops: &mut Vec<Stop>, round: usize) -> bool {
         let mut best = (now * 0.999, here.at);
         for at in tries {
             let stop = Stop::at(at);
-            let cost = leg(land, before, stop);
+            let cost = leg_within(land, before, stop, best.0);
             if cost < best.0 {
-                let cost = cost + leg(land, stop, after);
+                let cost = cost + leg_within(land, stop, after, best.0 - cost);
                 if cost < best.0 {
                     best = (cost, at);
                 }
@@ -231,7 +238,8 @@ fn tidy(land: &mut Land, stops: &mut Vec<Stop>, round: usize) -> bool {
             let aside = (q.at - p.at).perp();
             for off in [0.04, -0.04, 0.09, -0.09] {
                 let stop = Stop::at((p.at + q.at) / 2.0 + aside * off);
-                let cost = leg(land, p, stop) + leg(land, stop, q);
+                let first = leg_within(land, p, stop, best.0);
+                let cost = first + if first < best.0 { leg_within(land, stop, q, best.0 - first) } else { 0.0 };
                 if cost < best.0 {
                     best = (cost, Some(stop));
                 }
@@ -271,7 +279,8 @@ fn slip(land: &mut Land, slide: &Slide, now: Stop, next: Stop) -> DVec2 {
                 continue;
             }
             let at = point_at(&slide.line, along);
-            let cost = rate * (along - slide.far).abs() + leg(land, Stop::at(at), next);
+            let old = rate * (along - slide.far).abs();
+            let cost = old + leg_within(land, Stop::at(at), next, best.0 - old);
             if cost < best.0 {
                 best = (cost, at, along);
             }

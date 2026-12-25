@@ -54,8 +54,8 @@ pub(crate) fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
 /// Squares looked at lately, and those looked at before them. When the first lot is full
 /// it becomes the second and the old second is dropped, so what is in use stays.
 struct Shelves<T> {
-    /// The seed of the land these were worked out for.
-    land: u32,
+    /// The land these were worked out for: [`crate::Terrain`]'s name for its ground.
+    land: u64,
     recent: SquareMap<Arc<T>>,
     older: SquareMap<Arc<T>>,
 }
@@ -81,9 +81,9 @@ impl<T> Kept<T> {
         self.shelves.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What is kept for a square of the land made from seed `land`, worked out by `make`
+    /// What is kept for a square of the land named `land`, worked out by `make`
     /// if it is not there.
-    pub fn get(&self, land: u32, square: Square, make: impl FnOnce() -> T) -> Arc<T> {
+    pub fn get(&self, land: u64, square: Square, make: impl FnOnce() -> T) -> Arc<T> {
         {
             let mut shelves = self.open();
             if shelves.land != land {

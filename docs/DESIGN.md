@@ -584,7 +584,12 @@ owner; each stands until confirmed or changed.
   wagon road and 0.75 at 3.2 on a cart track, and comes home empty. Measured over real
   holdings, 92% of road in well-settled sections lies on a section line when there are
   no old trunks and 51% with them; roads along the rows behind long lots seldom form.
-  Mud and snow are not modelled. Not yet joined to the simulation.
+  Mud and snow are not modelled. The grid's figures are worked out once, on every core,
+  before any road is sought; each depends only on the country, so a seed gives the same
+  roads on any number of threads. When a road is bent to the ground the height is looked
+  at every 150 m to either side and taken as even between. Ferries work rivers only, so
+  a town on an island in a lake or the sea has no road off it: for seed 1870 two such
+  towns have 16,024 and 13,223 people.
 - **Water** (`logistically_region`): rivers and lakes are worked out from the ground and
   the climate's monthly normals on cells of about 1 km (4 km for a preview), the same
   every year. Snow lies until the thaw; some rain sinks and comes out later as springs,
@@ -736,3 +741,91 @@ owner; each stands until confirmed or changed.
   ground (the ground at a river stood from 10 m below to 170 m above the river's own
   level), so rivers are not yet told to the land crate. Land, law and hazards are only
   told of: nothing is bought, granted, taxed or struck yet.
+- **Hazards strike** (`logistically_sim::country::strikes`): once a country is founded,
+  the open line suffers what the advice warned of. Each unbroken run of open track is
+  assessed whole, and again when track opens or a protection is finished or wears out.
+  Each month's real weather decides what comes, from the game's own seed, so the same
+  play has the same history and a protection holds what would have struck. A strike
+  shuts its track until section men have cleared it: one party of 40, and one more for
+  every 20 km, helped by idle gangs, and nobody if no train wants the line. It costs
+  their wages, track at half the price of new, fill and any crossing lost. A drift only
+  adds snow. Trains are delayed and never wrecked. Most protections can be built beside
+  open track; walls in cuttings and mattresses must be built with the line. With no
+  country, nothing strikes. On three 5 km lines in rough country over twenty years, 176
+  strikes shut the line 2,538 hours and cost $25,558; rock falling in the line's own
+  cuttings came 67 times, which looks too often and wants checking. The company's own
+  digging and felling beside the line are not yet seen by the assessment. Party size and
+  spacing and the cost of track are judgement.
+- **Upkeep and renewals** (`logistically_sim::upkeep`): banks, cuttings, bridges, tunnels
+  and works are paid for monthly beside the track ($217 a year on the scripted opening's
+  13 km, falling to $71 as the banks settle, against $5,450 for the track). What wears
+  out is announced six months ahead. When due, trains are held to 16 km/h over it; after
+  a further quarter of its life the line is shut there. Things beside the line slow
+  nobody, but once spent they guard nothing. Renewal is by contract, paid for when
+  ordered, and shuts the line for days by kind and length. The company may order
+  everything renewed as it falls due, while it has the money. The warning time, the
+  limit and the days shut are judgement.
+- **Land and law** (`logistically_sim::country::{dealings, possession, charters}`): once a
+  country is founded, no gang works on anybody's land until the company has a right over
+  it, nor in a province without its charter ($1,000 and 60 days; the home province's is
+  held from the start). A chartered railway may enter public land. Owners are asked one
+  by one or all at once; they sign after 60% of their days and then bind their heirs, and
+  land that changes hands sooner is asked for afresh. Those who refuse may have the strip
+  taken by law, at the law's months and award. Each dealing costs $25 in lawyers' fees. A
+  way, a strip or a lease is the company's own record of the ground dealt for; only a
+  whole holding changes hands. Gangs work up to the first ground not held. Provinces pay
+  cash as new line opens, or grant land monthly: alternate lots of untaken public land,
+  nearest first, never more than half of what lies within the law's distance on both
+  sides of the new line. Lots that are taken or have the railway on them are passed over
+  and nothing is given in their place; loops and second track earn nothing. Granted land
+  stands in the books at the public price, the bank lends nothing on it, and settlers buy
+  it at the going price, held to 4 times the public price near a station and 2 times
+  elsewhere. Tax is charged each new year; fences cost $400 a kilometre where the law
+  wants them; no train sets out on a Sunday where that is forbidden. A province's limit
+  on fares is kept in cents a kilometre, true to the period, but applied as a share of
+  the usual fare (0.35 for each cent, so 65% to 87%), which stands in for the real limit
+  until the owner settles what the railway is paid (see Open). For seed 1870 at the full
+  grain the scripted opening's two lines cross 11 private owners and 6 public lots, cost
+  $7,078 in land and fees with nobody refusing, and open 35 and 138 days later than with
+  no country, because an estate and two absentees take 128 days and the gangs wait.
+  Stations and works are not yet gated, and lots bought whole are kept, not sold on.
+  Without a country none of this applies. The fees, waits, rate of sale, price caps and
+  fare factor are all judgement.
+- **The map** (`logistically_land::relief`, `noise`): the map is 1,048.576 km square, as
+  the owner asked. Within 48 km of the origin the ground is the original formula, bit for
+  bit; from there it passes over some 30 km into a country made once from the seed: one
+  or two coasts, three or four mountain belts rising to about 3,000 m, tablelands, hills
+  and plains, on a 2 km grid graded so that all of it clear of home drains to the sea or
+  off the map. For seed 1870 27% is sea, 5% of the land is over 1,000 m and 59% is
+  flatter than 2%. Its numbers are in `relief::tuning`; changing them moves the ground
+  under existing saves. Rivers are not yet carved, and home's own ground has closed
+  hollows that river code must fill. The game draws positions as `f32` from a fixed
+  origin, so close views more than about 100 km from home will jitter in motion (3 px at
+  100 km, 18 px at the map's edge for something 12 m away) until a floating origin is
+  built. After a world is replaced, its ground is laid over several frames behind a
+  "Surveying..." sheet; scripted runs lay it at once. The sizes of belts, tablelands and
+  coasts and the heights of peaks are judgement.
+- **Two kinds of game** (being built): the frozen home and a real country cannot share
+  one ground. Founded on the old home ground, the country's water fills home's closed
+  hollows: for seed 1870 a lake of about 800 km2 lies over home and the logging camp
+  stands in it. So a game is to be one of two kinds, fixed when it is made. A bare game
+  is today's: the frozen home, the simulation's own towns, no country; every test and
+  scripted play is one. A country game is what New Game gives: its ground is the map's
+  relief everywhere with no frozen home and the rivers carved in, its towns are the
+  country's settlements, and the company begins at one of them, chosen near the middle
+  of the map by a rule (a town of some 600 to 3,000 people with neighbours, level ground
+  and a province that charters railways). Settlements become simulated towns when they
+  are near home or the company's line. Where the company begins is the owner's to decide
+  (see Open); this stands until then.
+- **Ways to build, and the country in the game** (`logistically::ways`, `founding`,
+  `map::country`, `reports::{line, charters}`): a project's Ways to build tab weighs each
+  site's rival ways over 10 and 30 years, whose land the line takes, and what threatens
+  it, as the owner asked under Charting a line; the appraisal is made off the main thread
+  on a copy of the land near the line, under usual weather. The country is founded on a
+  background thread and shared; views of it are drawn once. Land dealings are ordered
+  from the project's Land section, and what came of them is under Money, Charters and
+  land. Building has Structures (renewals) and Hazards (strikes and guards); closures
+  show on the map and the line diagram. The map has layers for land and lots, water,
+  provinces, roads and the country's towns. Until the launcher begins country games (see
+  Two kinds of game), an interactive game is a bare one with a country laid over it, so
+  its ground and its water disagree at home.

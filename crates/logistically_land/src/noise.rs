@@ -122,6 +122,14 @@ fn country_shape(country: Point, wx: f64, wz: f64, s: u32) -> f32 {
 }
 
 impl Generator {
+    /// The open country's height: the country at large everywhere, the middle of the map
+    /// included, with none of the old formula.
+    pub fn open_height(&self, x: f64, z: f64) -> f32 {
+        let s = self.seed;
+        let (wx, wz) = bend(x, z, s);
+        country_shape(relief::with(s, true, |relief| relief.at(wx, wz)), wx, wz, s)
+    }
+
     pub fn height(&self, x: f64, z: f64) -> f32 {
         let s = self.seed;
         let (wx, wz) = bend(x, z, s);
@@ -129,7 +137,7 @@ impl Generator {
         if out <= HOME * HOME {
             return home_shape(wx, wz, s);
         }
-        let country = relief::with(s, |relief| relief.at(wx, wz));
+        let country = relief::with(s, false, |relief| relief.at(wx, wz));
         let mut own = 1.0;
         if out < (HOME + HANDOVER_WANDER + HANDOVER).powi(2) {
             let wander = 0.5 + 0.5 * f64::from(perlin(x / 40_000.0, z / 40_000.0, s ^ 0x21)).clamp(-1.0, 1.0);

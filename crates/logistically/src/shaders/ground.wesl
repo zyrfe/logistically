@@ -12,7 +12,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, view},
 };
-import package::shaders::noise::{beds, layer, shown};
+import package::shaders::noise::{Layer, beds, layer, shown};
 
 // ---- Numbers to tune -------------------------------------------------------------
 
@@ -65,8 +65,30 @@ const SNOW_SOFT: f32 = 14.0;
 const SNOW_BROAD: f32 = 90.0;
 const SNOW_FINE: f32 = 30.0;
 const SNOW_SLIDES: vec2<f32> = vec2(0.24, 0.36);
+// Between these distances from the eye, in metres, the snow line comes to be the one for
+// the country there and not the one for where the camera looks.
+const SNOW_AFAR: vec2<f32> = vec2(20000.0, 90000.0);
 
 // ----------------------------------------------------------------------------------
+
+// The layers of noise, by name: their sizes and turns are `GROUND_LAYERS` in `ground.rs`,
+// in this order.
+const N900: u32 = 0u;
+const N310: u32 = 1u;
+const N120: u32 = 2u;
+const N46: u32 = 3u;
+const N17: u32 = 4u;
+const N7: u32 = 5u;
+const N2: u32 = 6u;
+const N08: u32 = 7u;
+const N03: u32 = 8u;
+const N01: u32 = 9u;
+const CRACKS: u32 = 10u;
+const RILLS: u32 = 11u;
+const LAYERS: u32 = 12u;
+
+// Snow lines are given for this many places each way across the map, four to a vector.
+const SNOW_PLACES: u32 = 16u;
 
 // Must match `GroundUniform` in `ground.rs`.
 struct Ground {
@@ -88,11 +110,39 @@ struct Ground {
     earth_dark: vec4<f32>,
     earth_pale: vec4<f32>,
     snow: vec4<f32>,
-    // Height above which snow lies.
+    layers: array<Layer, LAYERS>,
+    // Heights above which snow lies, over the whole map, row by row from its north-west.
+    snow_afar: array<vec4<f32>, SNOW_PLACES * SNOW_PLACES / 4u>,
+    // Where the drawn world's origin is on the map (xy), and the width of the map (z).
+    origin: vec4<f32>,
+    // Height above which snow lies where the camera looks.
     snow_line: f32,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ground: Ground;
+
+// The height above which snow lies at a place given for the map as a whole.
+fn snow_place(x: u32, z: u32) -> f32 {
+    let i = z * SNOW_PLACES + x;
+    return ground.snow_afar[i / 4u][i % 4u];
+}
+
+// The height above which snow lies: near by, the one for where the camera looks; far off,
+// the one for the country there.
+fn snow_line(at: vec2<f32>, away: f32) -> f32 {
+    let far = smoothstep(SNOW_AFAR.x, SNOW_AFAR.y, away);
+    if far <= 0.0 {
+        return ground.snow_line;
+    }
+    let last = f32(SNOW_PLACES - 1u);
+    let p = clamp((at + ground.origin.xy) / ground.origin.z + 0.5, vec2(0.0), vec2(1.0)) * last;
+    let cell = min(floor(p), vec2(last - 1.0));
+    let f = p - cell;
+    let i = vec2<u32>(cell);
+    let north = mix(snow_place(i.x, i.y), snow_place(i.x + 1u, i.y), f.x);
+    let south = mix(snow_place(i.x, i.y + 1u), snow_place(i.x + 1u, i.y + 1u), f.x);
+    return mix(ground.snow_line, mix(north, south, f.y), far);
+}
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -119,16 +169,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let weights = vec4(0.0, 0.5, 0.0, 0.0);
 
     // Noise from the scale of a valley down to that of a tuft, used by every ground.
-    let n900 = layer(at, 900.0, 0.4, pixel);
-    let n310 = layer(at, 310.0, 1.3, pixel);
-    let n120 = layer(at + n310.yz * 25.0, 120.0, 2.2, pixel);
-    let n46 = layer(at + n120.yz * 9.0, 46.0, 0.9, pixel);
-    let n17 = layer(at + n46.yz * 4.0, 17.0, 1.9, pixel);
-    let n7 = layer(at, 7.0, 2.9, pixel);
-    let n2 = layer(at, 2.3, 0.6, pixel);
-    let n08 = layer(at, 0.8, 1.6, pixel);
-    let n03 = layer(at, 0.32, 2.5, pixel);
-    let n01 = layer(at, 0.13, 0.1, pixel);
+    let n900 = layer(at, ground.layers[N900], pixel);
+    let n310 = layer(at, ground.layers[N310], pixel);
+    let n120 = layer(at + n310.yz * 25.0, ground.layers[N120], pixel);
+    let n46 = layer(at + n120.yz * 9.0, ground.layers[N46], pixel);
+    let n17 = layer(at + n46.yz * 4.0, ground.layers[N17], pixel);
+    let n7 = layer(at, ground.layers[N7], pixel);
+    let n2 = layer(at, ground.layers[N2], pixel);
+    let n08 = layer(at, ground.layers[N08], pixel);
+    let n03 = layer(at, ground.layers[N03], pixel);
+    let n01 = layer(at, ground.layers[N01], pixel);
     let ragged = n46.x * 0.3 + n17.x * 0.35 + n7.x * 0.25 + n2.x * 0.2 + n08.x * 0.1;
     let grain = n2.x * 0.3 + n08.x * 0.35 + n03.x * 0.4 + n01.x * 0.4;
 
@@ -193,7 +243,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         stone = mix(stone, ground.rock_pale.rgb, smoothstep(0.0, 1.0, -tone));
         // Joints: upright cracks, so they depend on where, not how high.
         let wide = 1.0 - smoothstep(0.0, 0.10, abs(n17.x + n2.x * 0.12));
-        let narrow = 1.0 - smoothstep(0.0, 0.14, abs(layer(at, 4.2, 0.2, pixel).x + n08.x * 0.1));
+        let narrow = 1.0 - smoothstep(0.0, 0.14, abs(layer(at, ground.layers[CRACKS], pixel).x + n08.x * 0.1));
         let joints = max(wide * shown(17.0 * 0.1, pixel), 0.7 * narrow * shown(4.2 * 0.14, pixel));
         stone *= (1.0 - joints * JOINT_DARK) * (1.0 + n7.x * 0.14 + grain * 0.28);
         // Each bed stands a little proud of or back from the next.
@@ -206,7 +256,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var soil = mix(ground.earth.rgb, ground.earth_dark.rgb, smoothstep(-0.1, 0.6, n7.x * 0.5 + n2.x * 0.5 + dug * 0.15));
         soil = mix(soil, ground.earth_pale.rgb, smoothstep(0.0, 0.7, n17.x * 0.6 - n2.x * 0.5 + n08.x * 0.3 + (1.0 - dug) * 0.1));
         let fall = up.xz / max(length(up.xz), 0.001);
-        let rill = layer(vec2(dot(at, vec2(-fall.y, fall.x)), height * 0.25) + n7.xx * 0.3, 0.9, 0.0, pixel).x;
+        // Rills run down the slope whichever way it faces: worked out for slopes that face
+        // each way of the map and mixed, since a place on the map cannot be turned with
+        // the ground without its pattern sliding.
+        let rills = ground.layers[RILLS];
+        let down = vec2(height * 0.25) + n7.xx * 0.3;
+        let across_x = layer(vec2(at.x + n7.x * 0.3, down.x), Layer(vec4(rills.origin.x, 0.0, rills.origin.z, 0.0), rills.shape), pixel).x;
+        let across_z = layer(vec2(at.y + n7.x * 0.3, down.y), Layer(vec4(rills.origin.y, 0.0, rills.origin.w, 0.0), rills.shape), pixel).x;
+        let rill = across_x * abs(fall.y) + across_z * abs(fall.x);
         soil *= 1.0 + grain * 0.45 + rill * 0.16 * smoothstep(0.04, 0.12, steep);
         let level = 1.0 - smoothstep(0.004, 0.03, steep);
         soil = mix(soil, ground.shingle.rgb * (0.85 + grain * 0.5), level * 0.45);
@@ -238,12 +295,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     relief = mix(relief, stone_relief, rocky);
     var tilt = stone_tilt * rocky;
 
-    // Snow. To drive it from the climate, set `SnowLine` (`ground.rs`), which arrives as
-    // `ground.snow_line`; a depth for each vertex could replace `lies` here instead.
+    // Snow. To drive it from the climate, set `SnowLine` (`ground.rs`).
     let lies = smoothstep(
         -SNOW_SOFT,
         SNOW_SOFT,
-        height - ground.snow_line + (weights.g - 0.5) * SNOW_BROAD + ragged * SNOW_FINE,
+        height - snow_line(at, away) + (weights.g - 0.5) * SNOW_BROAD + ragged * SNOW_FINE,
     );
     let snowy = lies * (1.0 - smoothstep(SNOW_SLIDES.x, SNOW_SLIDES.y, steep + ragged * 0.06 + ledges.x * 0.03));
     if snowy > 0.0 {

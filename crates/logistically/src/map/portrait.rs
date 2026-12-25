@@ -105,9 +105,73 @@ fn facts(view: &CountryView) -> Vec<String> {
     facts.push(match (organised, wild) {
         (some, 0) => format!("{}, each with a capital", plural(some, "province", "provinces")),
         (0, wild) => format!("{}, with no government yet", plural(wild, "territory", "territories")),
-        (some, wild) => {
-            format!("{} with a capital, and {wild} without", plural(some, "province or territory", "provinces and territories"))
-        }
+        (some, wild) => format!("{} with a capital, and {wild} without", plural(some, "province", "provinces")),
     });
     facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logistically_core::TownId;
+    use logistically_sim::{Grain, ProvinceStanding, ProvinceView, SettlementView};
+
+    fn town(id: u32, name: &str, at: DVec2, people: f64, rank: SettlementRank) -> SettlementView {
+        SettlementView { id: TownId(id), name: name.into(), at, people, rank, reasons: Vec::new(), own: false }
+    }
+
+    fn country() -> CountryView {
+        let far = 0.6 * WORLD_HALF;
+        let province = |id, capital| ProvinceView {
+            id,
+            name: "Ashland".into(),
+            standing: ProvinceStanding::Province,
+            title: "Province of Ashland".into(),
+            capital,
+            organised: None,
+            outline: [(-far, -far), (far, -far), (far, far), (-far, far)].map(DVec2::from).to_vec(),
+            land_system: "",
+            policies: Vec::new(),
+            land: 1.0,
+            people: 1.0,
+        };
+        CountryView {
+            grain: Grain::Full,
+            whole: false,
+            half: WORLD_HALF,
+            year: 1870,
+            rivers: Vec::new(),
+            lakes: Vec::new(),
+            coasts: Vec::new(),
+            settlements: vec![
+                town(1, "Great Dunby", DVec2::splat(far), 40_000.0, SettlementRank::City),
+                town(2, "Little Dunby", DVec2::splat(-far), 300.0, SettlementRank::Village),
+            ],
+            roads: Vec::new(),
+            crossings: Vec::new(),
+            provinces: vec![province(1, Some(("Great Dunby".into(), DVec2::splat(far)))), province(2, None)],
+            borders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn capitals_and_provinces_are_named_and_the_relief_shows_through() {
+        const SMALL: usize = 64;
+        let portrait = paint(country(), &[10, 200, 30, 255].repeat(SMALL * SMALL), DVec2::ZERO, 300.0);
+        assert_eq!(portrait.pixels.len(), portrait.side * portrait.side * 4);
+        assert_eq!(portrait.pixels[..4], [10, 200, 30, 255], "nothing is painted in the corner");
+        let named = |name: &str| portrait.names.iter().filter(|(_, words, _)| words == name).count();
+        // The two provinces have one middle, and there is room there for one name.
+        assert_eq!((named("Great Dunby"), named("Little Dunby"), named("ASHLAND")), (1, 0, 1));
+        assert!(portrait.names.iter().all(|(spot, ..)| spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(Vec2::splat(300.0)).all()));
+    }
+
+    #[test]
+    fn there_is_as_much_to_say_as_room_is_kept_for() {
+        let facts = facts(&country());
+        assert_eq!(facts.len(), FACTS);
+        assert_eq!(facts[0], "1 city, 0 market towns and 1 village");
+        assert_eq!(facts[1], "The largest is Great Dunby, of 40,000 people");
+        assert_eq!(facts[2], "1 province with a capital, and 1 without");
+    }
 }

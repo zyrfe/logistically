@@ -4,12 +4,15 @@
 //! [`Part`]s; nothing it shows is kept here.
 //!
 //! To add one, give [`Report`] another name and [`page`] the function that makes it.
+mod charters;
+mod line;
 mod lists;
 mod money;
 mod news;
 
 pub use lists::at_work;
 pub use lists::held_by;
+pub use line::{Order, order};
 pub use news::{go_to, tone};
 
 use crate::{
@@ -88,12 +91,12 @@ impl Report {
 
     pub fn tip(self) -> &'static str {
         match self {
-            Report::Money => "Income, balance sheet, cash flow, and what each train and route earns",
+            Report::Money => "Income, balance sheet, cash flow, what each train and route earns, charters and land",
             Report::Trains => "Every train: where it is, what it does and what it earns",
             Report::Stations => "Every station: what waits there and how often a train calls",
             Report::Industry => "Every business: what it makes, and what holds it back",
             Report::Towns => "Every town: its people, its growth and what it lacks",
-            Report::Building => "Construction projects and the gangs that work on them",
+            Report::Building => "Construction projects and gangs, the upkeep of structures, and what has struck the line",
             Report::Contracts => "Terms waiting for an answer, aid on offer, and contracts signed",
             Report::News => "Everything that has happened",
             Report::Keys => "What every key does",
@@ -103,7 +106,8 @@ impl Report {
     /// The pages it has, if more than one.
     fn tabs(self) -> &'static [&'static str] {
         match self {
-            Report::Money => &["Overview", "Income statement", "Balance sheet", "Cash flow", "By train", "By route"],
+            Report::Money => &["Overview", "Income statement", "Balance sheet", "Cash flow", "By train", "By route", "Charters and land"],
+            Report::Building => &["Projects and gangs", "Structures", "Hazards"],
             _ => &[],
         }
     }
@@ -121,6 +125,34 @@ pub enum Ask {
     /// Show only what the railway serves, or everything.
     Served(bool),
     More,
+    /// Show a structure of the line, and go to where it is.
+    Structure(Structure),
+    /// Show a stretch of the hazard record by its number, and go there.
+    Stretch(usize, (f32, f32)),
+    /// Ask whether an order is meant, or take the question back.
+    Weigh(Option<Order>),
+    Give(Order),
+    /// Have everything renewed as it falls due, or not.
+    RenewAsDue(bool),
+}
+
+/// Names a structure to the simulation, and says where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Structure {
+    pub edge: logistically_land::EdgeId,
+    pub what: logistically_land::Keeping,
+    pub from: f64,
+    pub at: (f32, f32),
+}
+
+/// Where the camera goes when this is asked, if anywhere.
+pub fn place_of(ask: Ask) -> Option<bevy::math::DVec2> {
+    match ask {
+        Ask::Structure(Structure { at: (east, south), .. }) | Ask::Stretch(_, (east, south)) => {
+            Some(bevy::math::DVec2::new(f64::from(east), f64::from(south)))
+        }
+        _ => None,
+    }
 }
 
 /// How the player has the reports set out.
@@ -136,6 +168,10 @@ struct Desk {
     only: Option<NewsKind>,
     served: bool,
     lines: usize,
+    structure: Option<Structure>,
+    stretch: Option<usize>,
+    /// An order the player has been asked about.
+    weighing: Option<Order>,
 }
 
 impl Default for Desk {
@@ -148,6 +184,9 @@ impl Default for Desk {
             only: None,
             served: false,
             lines: LINES,
+            structure: None,
+            stretch: None,
+            weighing: None,
         }
     }
 }
@@ -246,6 +285,11 @@ fn act(mut acts: MessageReader<Act>, open: Res<Open>, mut desk: ResMut<Desk>, mu
                 anew = true;
             }
             Ask::More => desk.lines += LINES,
+            Ask::Structure(structure) => (desk.structure, desk.weighing) = (Some(structure), None),
+            Ask::Stretch(number, _) => (desk.stretch, desk.weighing) = (Some(number), None),
+            Ask::Weigh(order) => desk.weighing = order,
+            // Carried out with the other orders; the report only looks again.
+            Ask::Give(_) | Ask::RenewAsDue(_) => desk.weighing = None,
         }
     }
     if anew {
@@ -314,11 +358,14 @@ fn page(view: &View) -> Made {
         (Report::Money, 3) => (money::cash(view), None),
         (Report::Money, 4) => money::by_train(view),
         (Report::Money, 5) => money::by_route(view),
+        (Report::Money, 6) => (charters::page(view), None),
         (Report::Money, _) => (money::overview(view), None),
         (Report::Trains, _) => lists::trains(view),
         (Report::Stations, _) => lists::stations(view),
         (Report::Industry, _) => lists::industry(view),
         (Report::Towns, _) => lists::towns(view),
+        (Report::Building, 1) => line::structures(view),
+        (Report::Building, 2) => line::hazards(view),
         (Report::Building, _) => (lists::building(view), None),
         (Report::Contracts, _) => (lists::contracts(view), None),
         (Report::News, _) => (news::history(view), None),

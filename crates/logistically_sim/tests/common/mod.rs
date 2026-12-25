@@ -1,6 +1,7 @@
 //! What every scenario needs: a line built to somewhere, a terminal on it, a rate
 //! agreed, and checks that cargo is conserved.
 #![allow(dead_code)]
+pub mod first_year;
 pub mod plans;
 
 use glam::DVec2;

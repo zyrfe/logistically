@@ -84,9 +84,10 @@ pub use finance::{
     AccountLine, AccountView, BondView, CreditView, LoanView, Standing, StatementLine, StatementView, category_label,
 };
 pub use country::{
+    CharterView, CharterWanted, DealingView, GrantsView, LandState, LineDealt, LotStateView, ProjectLandView, RightHeldView,
     ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent,
     BorderView, ClaimView, CoastView, Commission, Country, CountryView, FoundingStage, Grain, Groundwork, HazardView, HazardsView, HolderKind,
-    HomeTown, LakeView, LineLandView, LineProvinceView, LotLandView, ProjectAnswer, ProjectLine, ProvinceView, RemedyView, RightView, RiverView,
+    HomeChoice, HomeTown, HomeView, LakeView, LineLandView, LineProvinceView, LotLandView, ProjectAnswer, ProjectLine, ProvinceView, RemedyView, RightView, RiverView,
     RoadCrossingView, RoadView, SettledLandView, SettlementView, found_country, prepare_country,
     preview_country,
 };
@@ -99,7 +100,7 @@ pub use logistically_region::RoadClass;
 pub use logistically_region::viability::Rank as SettlementRank;
 pub use bookings::{BookingView, ConflictView, CrossingView, SectionView, TrainBookingsView};
 pub use sections::SectionKind;
-pub use graph::{GraphBooking, GraphCall, GraphConflict, GraphPath, GraphPoint, GraphStation, PathKind, TrainGraphView};
+pub use graph::{GraphBooking, GraphCall, GraphClosure, GraphConflict, GraphPath, GraphPoint, GraphStation, PathKind, TrainGraphView};
 pub use land::{LandView, LotView, TownLandView};
 pub use line::Line;
 pub use rating::{LegRating, RatingView};
@@ -268,6 +269,8 @@ pub struct Simulation {
     pub(crate) country: Option<std::sync::Arc<Country>>,
     /// What has happened to the country, if it was ever surveyed.
     pub(crate) country_record: Option<country::CountryRecord>,
+    /// The company's dealings with the owners of the land and the governments.
+    pub(crate) dealings: country::Dealings,
     log: Vec<LogLine>,
     seconds: f64,
     next_hour: GameTime,
@@ -281,7 +284,8 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// A new game: the land from `seed`, its towns, deposits and prospects laid out
+    /// A new bare game, with no country round it (for one in a country see
+    /// [`Simulation::in_country`]): the land from `seed`, its towns, deposits and prospects laid out
     /// from the same seed, and the company with its starting track and train. It begins
     /// at the start of `start_year` (`Rules::opening_day`).
     pub fn new(seed: u32, start_year: i32) -> Self {
@@ -291,8 +295,11 @@ impl Simulation {
     /// The land a new game begins on, at the time of year it begins, for a caller that
     /// means to do something to it before handing it to [`Simulation::on`].
     pub fn opening_land(seed: u32, start_year: i32) -> logistically_land::World {
+        Self::on_opening_day(logistically_land::World::new(seed, start_year), start_year)
+    }
+
+    fn on_opening_day(mut land: logistically_land::World, start_year: i32) -> logistically_land::World {
         let (month, day) = Rules::default().opening_day;
-        let mut land = logistically_land::World::new(seed, start_year);
         land.calendar = Calendar::starting(start_year, month, day);
         land.company.crews = Rules::default().starting_gangs;
         land
@@ -327,7 +334,19 @@ impl Simulation {
         rules.stock.iter().map(|k| k.vehicle_kind()).collect()
     }
 
-    fn with_seed(mut land: logistically_land::World, seed: u64) -> Self {
+    fn with_seed(land: logistically_land::World, seed: u64) -> Self {
+        let mut sim = Self::untenanted(land, seed);
+        sim.redraw_and_tell(&[]);
+        sim.open_post_office();
+        sim.lay_out_map();
+        sim.keep_plots_clear();
+        sim.post_aid_offers();
+        sim.economy.refresh_offers(&ventures::NoOtherTransport);
+        sim
+    }
+
+    /// The company on its land, with no town or business anywhere yet.
+    fn untenanted(mut land: logistically_land::World, seed: u64) -> Self {
         let rules = Rules::default();
         let (catalog, industry, passengers, mail) = Self::goods(&rules);
         let now = land.now;
@@ -348,7 +367,7 @@ impl Simulation {
         land.company.funds = economy.cash(PLAYER);
         let mut rng = Rng::new(seed);
         let towns = Towns::new(rng.next_u64(), now);
-        let mut sim = Simulation {
+        Simulation {
             land_funds: land.company.funds,
             land_events: Vec::new(),
             land,
@@ -394,18 +413,12 @@ impl Simulation {
             service: service::ServiceLog::default(),
             country: None,
             country_record: None,
+            dealings: Default::default(),
             log: Vec::new(),
             seconds: now.0 as f64,
             next_hour: GameTime(now.0 - now.0.rem_euclid(3600)) + Span::HOUR,
             next_month: calendar.next_month_start(now),
-        };
-        sim.redraw_and_tell(&[]);
-        sim.open_post_office();
-        sim.lay_out_map();
-        sim.keep_plots_clear();
-        sim.post_aid_offers();
-        sim.economy.refresh_offers(&ventures::NoOtherTransport);
-        sim
+        }
     }
 
     /// Game seconds since the start, with the fraction.
@@ -428,8 +441,12 @@ impl Simulation {
     }
 
     /// Runs everything up to a time in game seconds. Any amount of time may pass in one
-    /// call, from a fraction of a second to years; a time in the past does nothing.
+    /// call, from a fraction of a second to years; a time in the past does nothing. Nor
+    /// does any time pass while [`Simulation::waits_for_country`].
     pub fn advance(&mut self, seconds: f64) {
+        if self.waits_for_country() {
+            return;
+        }
         while self.seconds < seconds {
             let boundary = ((self.seconds / STEP).floor() + 1.0) * STEP;
             // A train booked for seven leaves at seven, not at the next step after it.
@@ -503,12 +520,15 @@ impl Simulation {
             self.expire_aid();
             let date = self.calendar().date(month);
             if date.month == 1 {
+                self.charge_taxes(date.year - 1);
                 self.country_new_year(date.year);
             }
+            self.land_office_month(month);
             self.look_over_structures(month);
             self.strikes_new_month(month);
             self.next_month = self.calendar().next_month_start(month);
         }
+        self.run_land_office(now);
     }
 
     /// Construction: the land crate's hours, its spending squared with the ledger, and
@@ -518,6 +538,7 @@ impl Simulation {
             return;
         }
         let idle = !self.land.jobs.iter().any(|j| j.is_ordered());
+        self.mark_possession();
         self.land.advance_under(now, &self.climate);
         if idle {
             self.feed_idle_gangs();
@@ -558,6 +579,9 @@ impl Simulation {
             match *event {
                 logistically_land::Event::Opened(edge) => {
                     self.strikes.line_changed();
+                    if self.country_record.is_some() {
+                        self.dealings.openings.push(edge);
+                    }
                     if let Some(e) = self.land.track.edge(edge) {
                         let length = e.segment.length;
                         self.note(format!("Track opened: {length:.0} m more of line."));
@@ -568,6 +592,7 @@ impl Simulation {
                     self.line.split(edge, at, second, node);
                     self.strikes.follow_split(edge, at, second);
                     self.upkeep.follow_split(edge, at, second);
+                    self.dealings.follow_split(edge, second);
                     if let (Some(first), Some(second)) = (self.line.rail_edge(edge), self.line.rail_edge(second)) {
                         self.weather.follow_split(first, second);
                         split = true;
@@ -591,6 +616,9 @@ impl Simulation {
             };
             if let Some(name) = self.land.project(project).map(|p| p.name().to_string()) {
                 self.note(format!("{what} {name}."));
+            }
+            if matches!(news, logistically_land::ProjectNews::Started(_)) {
+                self.tell_of_closed_ground(project);
             }
         }
         // Running times are kept by stretch of track, and those have changed.
@@ -628,9 +656,16 @@ impl Simulation {
     /// Orders a planned project. The estimate the land keeps, to compare with what it comes
     /// to, is made under the usual weather too, for that is all anybody could know of the
     /// days to come. False if there is no such project, it has nothing in it, it has
-    /// started already, or no gang is assigned to it.
+    /// started already, no gang is assigned to it, or the game waits for its country.
     pub fn start_project(&mut self, project: logistically_land::ProjectId) -> bool {
-        self.land.start_project(project, &self.climate.usual())
+        if self.waits_for_country() {
+            return false;
+        }
+        let started = self.land.start_project(project, &self.climate.usual());
+        if started {
+            self.mark_possession();
+        }
+        started
     }
 
     /// Hands out a new party id: a business, its promoters, a town's people.

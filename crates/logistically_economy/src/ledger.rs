@@ -58,10 +58,12 @@ pub enum Category {
     Aid,
     /// Land bought and sold: town lots, grant land.
     Land,
+    /// What a government takes from a railway each year.
+    Tax,
 }
 
 impl Category {
-    pub const ALL: [Category; 24] = [
+    pub const ALL: [Category; 25] = [
         Category::Freight,
         Category::Sales,
         Category::Purchases,
@@ -86,6 +88,7 @@ impl Category {
         Category::Maintenance,
         Category::Aid,
         Category::Land,
+        Category::Tax,
     ];
 
     /// Whether money in this category counts towards trading profit. Capital, share

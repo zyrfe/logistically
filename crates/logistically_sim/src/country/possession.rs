@@ -20,12 +20,13 @@ use crate::rules::CountryRules;
 use crate::Simulation;
 use glam::DVec2;
 use logistically_core::PartyId;
-use logistically_land::{EdgeId, ProjectId};
+use logistically_land::{EdgeId, ProjectId, ProjectState};
 use logistically_region::ProvinceId;
 use logistically_region::holdings::When;
 use logistically_region::owners::{Claim, Owner};
 use logistically_region::provinces::Standing;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The strip of a line over one holding.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -174,8 +175,8 @@ pub(super) fn chained(lines: impl IntoIterator<Item = Vec<DVec2>>) -> Vec<Vec<DV
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Bar {
     Charter(ProvinceId),
-    /// An owner the company has no right from.
-    Owner(Box<Claim>),
+    /// An owner the company has no right from, and where.
+    Owner(Box<Claim>, DVec2),
 }
 
 impl Simulation {
@@ -221,7 +222,8 @@ impl Simulation {
             }
             let wanting = self.wanting(&under, points);
             let claim = Box::new(under.claim);
-            bars.extend(wanting.into_iter().map(|leg| (leg, Bar::Owner(claim.clone()))));
+            let at = |leg: usize| points[leg].midpoint(points[leg + 1]);
+            bars.extend(wanting.into_iter().map(|leg| (leg, Bar::Owner(claim.clone(), at(leg)))));
         }
         bars.sort_by_key(|b| b.0);
         Some(bars)
@@ -233,13 +235,20 @@ impl Simulation {
         if self.country_record.is_none() {
             return;
         }
-        let all = self.dealings.stale && self.country.is_some();
-        let ordered = self.land.jobs.iter().filter(|j| j.is_ordered()).map(|j| j.edge);
-        let pieces: Vec<EdgeId> = ordered.filter(|e| all || !self.dealings.marked.contains(e)).collect();
-        if pieces.is_empty() {
-            self.dealings.stale &= !all;
+        // A project with a day set starts by itself, and its gangs with it.
+        let set = |e: EdgeId| {
+            let project = self.land.project_of(e).and_then(|p| self.land.project(p));
+            project.is_some_and(|p| matches!(p.state(), ProjectState::Scheduled(_)))
+        };
+        let wanted: BTreeSet<EdgeId> =
+            self.land.jobs.iter().filter(|j| j.is_ordered() || set(j.edge)).map(|j| j.edge).collect();
+        self.dealings.marked.retain(|e| wanted.contains(e));
+        if wanted.is_empty() {
+            self.dealings.stale = false;
             return;
         }
+        let all = self.dealings.stale && self.country.is_some();
+        let pieces: Vec<EdgeId> = wanted.into_iter().filter(|e| all || !self.dealings.marked.contains(e)).collect();
         let step = self.rules.country.leg;
         for edge in pieces {
             let Some(segment) = self.land.track.edge(edge).map(|e| e.segment) else { continue };
@@ -254,11 +263,7 @@ impl Simulation {
             self.land.set_closed(edge, shut);
             self.dealings.marked.insert(edge);
         }
-        if all {
-            self.dealings.stale = false;
-            let jobs: std::collections::BTreeSet<EdgeId> = self.land.jobs.iter().map(|j| j.edge).collect();
-            self.dealings.marked.retain(|e| jobs.contains(e));
-        }
+        self.dealings.stale &= !all;
     }
 
     /// What the gangs on a piece of track are waiting for before they may go on, and for how
@@ -285,9 +290,9 @@ impl Simulation {
                     None => format!("No charter in the {name}: nobody has asked for one"),
                 }
             }
-            Bar::Owner(claim) => {
+            Bar::Owner(claim, at) => {
                 let (owner, _) = self.owner_words(&claim.owner);
-                match self.deal_over(claim) {
+                match self.deal_over(claim, *at) {
                     Some(deal) => self.deal_words(deal, &owner),
                     None => format!("{owner} has not been asked for the land"),
                 }
@@ -305,12 +310,11 @@ impl Simulation {
         known.map(words::title).or_else(kept).unwrap_or_else(|| "province".into())
     }
 
-    /// The dealing under way, or refused, for a holding.
-    pub(super) fn deal_over(&self, claim: &Claim) -> Option<&Deal> {
-        let lot = claim.holding.id.undivided();
-        let exact = self.dealings.deals.iter().find(|d| d.lot == claim.holding.id);
-        // One begun before the holding was divided among heirs is over every strip of it.
-        exact.or_else(|| self.dealings.deals.iter().find(|d| d.lot == lot))
+    /// The dealing under way, or refused, for a holding at some place on the line.
+    pub(super) fn deal_over(&self, claim: &Claim, at: DVec2) -> Option<&Deal> {
+        let (lot, slack) = (claim.holding.id, self.rules.country.right_slack);
+        let over = |d: &&Deal| d.lot.undivided() == lot.undivided() && d.ground.covers(at, slack);
+        self.dealings.deals.iter().filter(over).max_by_key(|d| d.lot == lot)
     }
 
     /// The pieces of a project, if there is one.

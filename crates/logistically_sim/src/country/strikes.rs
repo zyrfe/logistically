@@ -5,7 +5,7 @@
 //! ([`Chain`]), and each is assessed whole, as a planned project is: a hazard's stretch
 //! runs across joints, and cut at each of them it would be another hazard, with another
 //! rate, than the player was told of before building. The assessment is made again
-//! whenever track opens or is cut by a switch, and when a protection is finished or falls
+//! whenever track opens, and when a protection is finished or falls
 //! to pieces. It is saved, so that a loaded game suffers what the game that was saved would
 //! have, though its country is still to be founded again.
 //!
@@ -213,8 +213,9 @@ impl Strikes {
         !self.closures.is_empty()
     }
 
+    /// A switch was put into open line. The line lies where it did, so what threatens it is
+    /// the same: it is looked over again when the branch opens.
     pub fn follow_split(&mut self, edge: EdgeId, at: f64, second: EdgeId) {
-        self.stale = true;
         self.chains.iter_mut().for_each(|c| c.follow_split(edge, at, second));
         for coming in &mut self.due {
             split_reaches(&mut coming.reaches, edge, at, second);
@@ -445,7 +446,8 @@ impl Simulation {
                     to,
                     level: [segment.height_at(a), segment.height_at(b)],
                     cut,
-                    rock: Some(dug.rock > dug.earth),
+                    // Where the land knows of no digging, the survey asks the ground.
+                    rock: (dug.cut() > 0.0).then_some(dug.rock > dug.earth),
                     carried: edge.structure_at(0.5 * (a + b)).map(|st| match st.kind {
                         StructureKind::Trestle => Carried::Bridge,
                         StructureKind::Tunnel => Carried::Tunnel,
