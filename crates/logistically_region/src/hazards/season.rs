@@ -3,6 +3,7 @@ use super::{Kind, Rules};
 use crate::waters::ByMonth;
 use logistically_core::{Calendar, GameTime, Normals, Rng, Sky, Span};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// Somewhere to ask the weather of.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -164,7 +165,9 @@ pub(super) fn river_wetness(soaked: f64, expected: f64) -> f64 {
 }
 
 /// Years of made-up weather a place is judged by.
-const YEARS: usize = 96;
+const YEARS: usize = 384;
+/// Kinds of year, from dry to wet, that a river is judged by.
+const WET: usize = 12;
 
 /// What a place's weather can be expected to do in each month.
 #[derive(Clone, Debug)]
@@ -177,9 +180,11 @@ pub(super) struct Place {
     pub warmest: f64,
     /// Average triggers by kind and month.
     triggers: [[f32; 12]; Kind::ALL.len()],
-    /// Average water in the ground in each month, and each made-up month's flow over it.
+    /// Average water in the ground in each month.
     pub soaked: ByMonth,
-    pub wetness: Vec<[f32; 12]>,
+    /// The logarithm of the month's flow over its average, from dry years to wet, each
+    /// standing for as many years; and how much those years differ, as a variance.
+    pub wetness: [[(f32, f32); 12]; WET],
 }
 
 /// Made-up weather drawn from normals: rain spread as a lognormal and warmth as a normal,
@@ -203,7 +208,8 @@ impl Place {
         // Each month sees every part of its spread once, in an order of its own, so that
         // few years give good averages.
         let mut rng = Rng::new(0x5EA5_0000);
-        let z: Vec<f64> = (0..YEARS).map(|i| at_share((i as f64 + 0.5) / YEARS as f64)).collect();
+        static PARTS: OnceLock<Vec<f64>> = OnceLock::new();
+        let z = PARTS.get_or_init(|| (0..YEARS).map(|i| at_share((i as f64 + 0.5) / YEARS as f64)).collect());
         let mut order = |_| {
             let mut order = z.clone();
             for i in (1..YEARS).rev() {
@@ -236,6 +242,16 @@ impl Place {
         };
         let usual = mean(&|s| s.water).iter().sum::<f32>() as f64 / 12.0;
         let soaked = mean(&|s| s.soaked);
+        let mut wetness = [[(0.0f32, 0.0f32); 12]; WET];
+        for m in 0..12 {
+            let mut years: Vec<f64> = seen.iter().map(|y| river_wetness(y[m].soaked, soaked[m] as f64).ln()).collect();
+            years.sort_by(f64::total_cmp);
+            for (kind, years) in wetness.iter_mut().zip(years.chunks(YEARS / WET)) {
+                let mean = years.iter().sum::<f64>() / years.len() as f64;
+                let variance = years.iter().map(|y| (y - mean).powi(2)).sum::<f64>() / years.len() as f64;
+                kind[m] = (mean as f32, variance as f32);
+            }
+        }
         Place {
             spot,
             bare_from,
@@ -244,7 +260,7 @@ impl Place {
             mean_temperature: normals.mean_temperature(),
             warmest: normals.temperature[warmest],
             triggers: Kind::ALL.map(|kind| mean(&|s| trigger(kind, s, usual, rules))),
-            wetness: seen.iter().map(|y| std::array::from_fn(|m| river_wetness(y[m].soaked, soaked[m] as f64) as f32)).collect(),
+            wetness,
             soaked: ByMonth(soaked),
         }
     }

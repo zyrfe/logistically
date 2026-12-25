@@ -23,8 +23,8 @@ use crate::{
     gangs::{Forecast, Gang, GangId, WorkPattern},
     structure::{self, Structure, StructureKind},
     tally::Tally,
-    track::{EdgeId, EdgeState, End, NodeId},
-    world::{Built, JobStatus, Problem, Proposal, World},
+    track::{EdgeId, EdgeState, End, NodeId, TrackGraph},
+    world::{Built, Entry, JobStatus, Problem, Proposal, World},
 };
 use logistically_core::{GameTime, Money, SEA_LEVEL, Sky, Span, Steady};
 use serde::{Deserialize, Serialize};
@@ -185,6 +185,37 @@ pub struct MassBalance {
     pub must_tip: bool,
 }
 
+/// A stretch of a piece where fill must be brought in: metres from the A end, and cubic
+/// metres.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Brought {
+    pub from: f64,
+    pub to: f64,
+    pub volume: f64,
+}
+
+/// Where an edge had fill brought in, stretches that touch made one.
+fn brought_in(log: &[Entry], edge: EdgeId) -> Vec<Brought> {
+    /// Less than this many cubic metres in a step of the work is not worth marking.
+    const LEAST: f64 = 0.5;
+    let mut found: Vec<Brought> = log
+        .iter()
+        .filter(|e| e.edge == edge && e.took.fill_brought > LEAST)
+        .filter_map(|e| e.stretch.map(|(from, to)| Brought { from, to, volume: e.took.fill_brought }))
+        .collect();
+    found.sort_by(|a, b| a.from.total_cmp(&b.from));
+    let mut joined: Vec<Brought> = Vec::new();
+    for next in found {
+        match joined.last_mut() {
+            Some(last) if next.from <= last.to + EPS => {
+                (last.to, last.volume) = (last.to.max(next.to), last.volume + next.volume);
+            }
+            _ => joined.push(next),
+        }
+    }
+    joined
+}
+
 /// What one piece of a project would take.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct PieceEstimate {
@@ -194,6 +225,8 @@ pub struct PieceEstimate {
     pub survey: Survey,
     pub structures: Vec<Structure>,
     pub tally: Tally,
+    /// Where along it fill must be brought in, from its A end.
+    pub brought: Vec<Brought>,
     /// None where [`Estimate::finishes`] is.
     pub starts: Option<GameTime>,
     pub finishes: Option<GameTime>,
@@ -287,6 +320,13 @@ impl World {
     /// [`World::commit_proposal`] would plan them. None, changing nothing, for the same
     /// reasons as there or if the project cannot be added to.
     pub fn plan_proposal(&mut self, project: Option<ProjectId>, proposal: &Proposal) -> Option<Planned> {
+        let planned = self.plan_only(project, proposal)?;
+        self.survey_closely(&planned.built.edges);
+        Some(planned)
+    }
+
+    /// The same, leaving the pieces as the proposal has them.
+    pub(crate) fn plan_only(&mut self, project: Option<ProjectId>, proposal: &Proposal) -> Option<Planned> {
         if let Some(id) = project
             && !self.project(id)?.is_open_to_change()
         {
@@ -298,7 +338,6 @@ impl World {
             self.new_project();
         }
         self.project_mut(id)?.pieces.extend(&built.edges);
-        self.survey_closely(&built.edges);
         Some(Planned { project: id, built })
     }
 
@@ -710,13 +749,34 @@ impl World {
     /// the amounts are what it has taken already and what is still to come. None if there is
     /// no such project. Changes nothing.
     pub fn estimate(&self, id: ProjectId, sky: &dyn Sky) -> Option<Estimate> {
+        self.work_through(id, sky, None).map(|(estimate, _)| estimate)
+    }
+
+    /// An estimate, and what was taken where along the line; for the track as it is, or
+    /// with some of its planned pieces built otherwise.
+    pub(crate) fn work_through(
+        &self,
+        id: ProjectId,
+        sky: &dyn Sky,
+        track: Option<&TrackGraph>,
+    ) -> Option<(Estimate, Vec<Entry>)> {
         let project = self.project(id)?;
+        let fresh = || {
+            let mut sketch = self.sketch();
+            if let Some(track) = track {
+                sketch.track = track.clone();
+            }
+            sketch.log = Some(Vec::new());
+            // What it takes to build is reckoned as if the ground could all be worked on.
+            sketch.jobs.iter_mut().for_each(|j| j.closed.clear());
+            sketch
+        };
         let mut warnings = Vec::new();
         let staffed = if self.rules.labour.is_some() { !project.gangs.is_empty() } else { self.company.crews > 0 };
         if !staffed {
             warnings.push(Warning::NoGang);
         }
-        let mut sketch = self.sketch();
+        let mut sketch = fresh();
         if project.state == ProjectState::Draft {
             sketch.release_project(id);
         }
@@ -739,11 +799,12 @@ impl World {
             }
         }
         if told.is_none() {
-            sketch = self.sketch_alone(id);
+            sketch = self.sketch_alone(id, fresh());
             let until = self.now + Span::days(self.rules.estimate_days * PATIENCE);
             sketch.run_forecast(until, &Steady::default(), Some(id));
         }
 
+        let log = sketch.log.take().unwrap_or_default();
         let mut pieces = Vec::with_capacity(project.pieces.len());
         let mut total = Tally::default();
         let mut length = 0.0;
@@ -758,6 +819,7 @@ impl World {
                 survey: e.survey,
                 structures: e.structures.clone(),
                 tally: e.tally,
+                brought: brought_in(&log, edge),
                 starts: expected.and_then(|j| j.starts),
                 finishes: expected.and_then(|j| j.finishes),
             });
@@ -799,7 +861,7 @@ impl World {
                 OtherWork { gang: gang.id, jobs }
             })
             .collect();
-        Some(Estimate {
+        let estimate = Estimate {
             project: id,
             made: self.now,
             length,
@@ -810,7 +872,8 @@ impl World {
             balance,
             other_work,
             warnings,
-        })
+        };
+        Some((estimate, log))
     }
 
     /// Whether every piece still to be opened is joined to open track by track that has
@@ -824,8 +887,7 @@ impl World {
 
     /// A sketch in which a project is all there is to do and its gangs all there are, with
     /// one gang of the usual size if it has none, and the track it leaves from is open.
-    fn sketch_alone(&self, id: ProjectId) -> World {
-        let mut sketch = self.sketch();
+    fn sketch_alone(&self, id: ProjectId, mut sketch: World) -> World {
         sketch.jobs.retain(|j| j.project == Some(id));
         let pieces = self.project(id).map(|p| p.pieces.clone()).unwrap_or_default();
         for edge in &pieces {

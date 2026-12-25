@@ -19,7 +19,7 @@ use std::collections::HashMap;
 const STEP: f64 = 48.0;
 /// Metres across a square, and squares along a sheet.
 pub(super) const CELL: f64 = 64.0;
-const SHEET: i32 = 64;
+const SHEET: i32 = 32;
 pub(super) const SHEET_WIDTH: f64 = CELL * SHEET as f64;
 
 pub(super) type Cell = (i32, i32);
@@ -208,7 +208,7 @@ impl Relief {
                 let around: f64 = [(2, 0), (-2, 0), (0, 2), (0, -2)].iter().map(|d| self.height(ground, (cell.0 + d.0, cell.1 + d.1))).sum();
                 let hollow = ramp(around / 4.0 - height, 2.0, 12.0);
                 let share = rules.slides * steep * (1.0 + (rules.hollow - 1.0) * hollow) * 4.0 * CELL * CELL / 1.0e6 / 12.0;
-                add(self, Kind::Slide, share, rules.slide_width, hollow > 0.3);
+                add(self, Kind::Slide, share, rules.slide_width, hollow > 0.5);
             }
         }
 

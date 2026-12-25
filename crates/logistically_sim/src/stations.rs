@@ -166,6 +166,7 @@ impl Simulation {
                 let _ = self.economy.report_line_arrival(PLAYER, site, self.now());
             }
         }
+        self.country_draws_to(point);
         self.note(format!("Terminal opened at {name} for {cost}."));
         self.redraw_and_tell(&[]);
         Ok(terminal)

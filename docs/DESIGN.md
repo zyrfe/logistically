@@ -222,11 +222,14 @@ rules of its own.
   crate's benchmark (`examples/scale.rs`), and understanding block signals and keeping
   refuges added 5 to 10% more (about 36 ms a game hour against a 24 ms target), on a
   machine that was not idle either time.
-- How service is rewarded. The owner has set the direction (see The country): more trains
-  do not of themselves bring more traffic, but better service can unlock more output.
-  A service can be given a timetable (see Trains by the clock), which cures a train
-  shuttling empty; what a works or a town does with better service is being built and is
-  Provisional until confirmed.
+- What the railway is paid. With works now enlarging under good service (see Owners
+  answer to dependable service), rates look rich: lumber pays $3.74 a cubic metre over
+  about 6 km, and the scripted five-year company's profit reaches about a fifth of the
+  line's cost a year. Rates have not been touched; they want the owner's decision.
+- What a reserve is. `logistically_region::holdings` can set blocks of land apart that
+  settlers cannot take and a line may or may not cross; it says only "reserve". Whether
+  these are Indigenous lands, military ground, closed estates or something else, and
+  how the railway deals with each, is the owner's to say.
 
 ## Provisional
 
@@ -377,8 +380,8 @@ owner; each stands until confirmed or changed.
   by gangs of men, 40 unless hired otherwise, at man-hours taken from period practice: 0.65
   a cubic metre dug or placed, 1.5 a metre of track. The usual week is ten hours from seven,
   Monday to Saturday, by daylight; lamps and a second or third shift cost a premium, and a
-  job may keep hours of its own. Frost stops digging, deep snow stops all work above ground,
-  and hard rain slows it; boring a tunnel minds none of them. Each gang works down a queue
+  job may keep hours of its own. Frost stops the digging and placing of earth (see Frost,
+  below), deep snow stops all work above ground, and hard rain slows it; boring a tunnel minds none of them. Each gang works down a queue
   of jobs, and one that roams then takes the oldest order that needs it. Several gangs may
   grade one job at once, 3 m of line to a man, but rails go down only at the railhead;
   ground may be graded up to 30 km ahead of open track. Contract prices already hold an
@@ -478,8 +481,24 @@ owner; each stands until confirmed or changed.
   train within its rating can still stall on ice, and the log says so. There is no wind
   yet. Depths, rates and adhesion are judgements. Home lies at 43 N until the owner says
   otherwise.
-- **The April start** (`logistically_sim`): the game begins on 1 April 1870, so a new company
-  has a full season before frost. The first yearly statement covers nine months.
+- **The January start** (`logistically_sim`): a game begins on 1 January 1870, as the owner
+  decided, and the company's year is the calendar year, so the first yearly statement
+  covers a whole year. The first months are winter: money, surveying, planning and hiring
+  go on, and gangs fell, clear and cut rock, but frost stops earthwork. How much is lost
+  depends on the seed: over twenty seeds the first ninety days had 41 frozen days on
+  average, from none to all ninety, and the default seed, 1870, has none. Forecasts of
+  work assume a usual winter. Whether the default seed should show an ordinary winter is
+  open.
+- **Saved games** (`logistically_sim`): a saved game holds the whole state of the
+  simulation, and a loaded game goes on exactly as the original would have, to the last
+  bit; tests hold it to that. What can be made again is not saved: untouched ground and
+  what grows on it come from the seed, and the catalogue and the rules of the simulation,
+  land and railway come from the build, so a change of tuning reaches games in progress.
+  The climate is the exception: its rules are saved with the game, so its weather does
+  not change under the player. The file is binary (`postcard`), with a version and
+  checksums, and opens with a short header for lists of games. It does not describe
+  itself: any change to the shape of what is saved needs `SAVE_VERSION` raised, and files
+  of another version are refused in words, not converted. The regional map is not saved.
 - **Building by gangs** (`logistically_sim`): the company begins with one gang of forty,
   working ten hours by daylight, Monday to Saturday; frost stops digging and deep snow
   stops work. The opening line takes about 74 days. More gangs can be hired. A gang with
@@ -544,21 +563,28 @@ owner; each stands until confirmed or changed.
   turn normals into a name and a sentence. The climate does not see the terrain, so there
   is no rain shadow and deserts do not line up with mountains. The usual sky still never
   rains; at home that makes forecasts of earthwork at most 1% too hopeful in any month.
-- **Roads** (`logistically_region`): roads are found over a 1,024 m grid by least hours
-  for a loaded wagon, the largest places first, and a road already made counts for 0.6 of
-  new ground, so trunks form. Every place that can be reached is joined; a further road
-  is made where trade repays it or the way round costs four times the direct way. A river
-  is forded up to 0.75 m deep and 1.5 m/s, and ferried up to 1,000 m wide and 2 m/s where
-  it can be forded in fewer than eight months; otherwise there is no way over. Lakes and
-  the sea are never crossed and no bridge exists at the start; a bridge can be added and
-  the routes it changes are found again. Traffic is people times people over the square
-  of the hours between them; 5 wagons a day make a wagon road and a quarter of one a cart
-  track, and less is a pack trail, as is ground too steep for wheels. A ford or ferry
-  with 5 wagons a day and no place within 8 km calls for a settlement. A team hauls 1
-  tonne on a wagon road at 4 km/h and 0.75 on a cart track at 3.2, and comes home empty.
-  A ford a little too deep is simply shut and wagons go the long way round; mud, snow and
-  ice do not yet affect the roads. Not yet joined to the simulation; trade strength and
-  the class thresholds were set on made-up towns.
+- **Roads** (`logistically_region::roads`): roads are found over a 1,024 m grid by least
+  hours for a loaded wagon and then drawn free of it, at any bearing. In wild country
+  they are desire lines, as the owner's slime moulds: neighbours' trade is sent over bare
+  ground twice, wearing it, and roads are laid over the worn ground, largest places
+  first, a road already there counting 0.6 of new ground. Every place that can be reached
+  is joined; a further road is made where trade repays it or the way round is four times
+  as long. A road once laid keeps its line. Where land is surveyed and taken up, new
+  roads keep to the survey's lines (section lines; the front, rows and cross roads of
+  long lots), cutting across only where little is taken; among irregular holdings they
+  wind; closed holdings are gone round. The trails between the largest twentieth of
+  places are older than the claims and slant through them. A river is forded at its
+  shallows up to 0.75 m deep and 1.5 m/s, and ferried up to 1,000 m wide and 2 m/s where
+  it can be forded in fewer than 8 months; ice opens a ford or ferry but makes no new
+  crossing; lakes, salt lakes and the sea are never crossed, and there are no bridges at
+  the start. A bridge can be added and the routes it changes are found again. Traffic is
+  people times people over hours squared: 5 wagons a day keep a wagon road, 0.25 a cart
+  track, and less, or ground too steep, is a pack trail. A crossing with 5 wagons a day
+  and no place within 8 km calls for a settlement. A team moves 1 tonne at 4 km/h on a
+  wagon road and 0.75 at 3.2 on a cart track, and comes home empty. Measured over real
+  holdings, 92% of road in well-settled sections lies on a section line when there are
+  no old trunks and 51% with them; roads along the rows behind long lots seldom form.
+  Mud and snow are not modelled. Not yet joined to the simulation.
 - **Water** (`logistically_region`): rivers and lakes are worked out from the ground and
   the climate's monthly normals on cells of about 1 km (4 km for a preview), the same
   every year. Snow lies until the thaw; some rain sinks and comes out later as springs,
@@ -572,3 +598,141 @@ owner; each stands until confirmed or changed.
   Salt water supplies nothing, and wells do not lower rivers. A town uses 25 litres a
   head a day without mains and 200 with them. There are no drought or flood years. Not
   yet joined to the simulation, and the rivers are not yet carved into the fine ground.
+- **What holds a works back** (`logistically_industry`, `logistically_sim::records`): a
+  works makes the least of what its plant, hands, inputs, store and customers allow, and
+  keeps a monthly record of the time each cost it. A full store counts against the
+  railway unless its customers have no room. More trains help only where the record says
+  transport: a camp called at weekly ran at 53%, and with a daily train at 100%.
+- **Markets have a size** (`logistically_sim::markets`): a town's dealers sell so much of
+  each good a month, to its households and the country round. As their yards fill they
+  pay less, down to half, and when full they buy nothing: goods stand unsold at the
+  station and earn no freight until sold. A works pays for goods as it carts them away.
+  Household lumber is worked out from the census of 1870; the other amounts are judgement.
+- **Travel answers to the service** (`logistically_sim::service`): people weigh a journey
+  in hours: time aboard, fare, the gap between trains, lateness, and a night away if they
+  cannot be back the same day. A second train a day is worth much (60% more people on
+  the test map) and a tenth almost nothing, and trains in the night bring nobody. The
+  weights follow modern British studies (Wardman); that they hold for 1870 is judgement.
+- **Mail pays for days kept** (`logistically_sim::service`): the post office pays for a
+  mail six days a week and keeps back the pay for days missed. More trains earn no more.
+  Six days is judgement.
+- **Owners answer to dependable service** (`logistically_sim::plant`): after six good
+  months a works that ran nearly full, was kept clear, made a profit and could sell more
+  puts in a quarter more plant from its own till, or asks the railway for the money. One
+  idle half its time for want of transport takes plant out. One whose dealers are
+  overstocked goes on short time. A prospect says what service it needs before anything
+  is built. All thresholds are judgement. This is how the owner's "more trains do not
+  necessarily mean more traffic, but can unlock more economic output" is built.
+- **Traffic guarantees** (`logistically_economy::settle`): a guarantee counts all the
+  railway carried from the shipper's site, whoever it was for, and no shortfall is charged
+  while the shipper's store is full. Goods carried but standing unsold do not count yet.
+- **Provinces and holdings** (`logistically_region::provinces`, `holdings`, `owners`): the
+  map is divided into nine or ten governments of some 30,000 to 180,000 km2, old ones
+  bounded by rivers and heights of land, new ones partly by ruled lines, with some country
+  not yet organised. Each has a capital, a way of allotting land (long lots from the
+  rivers, sections, metes and bounds, or long lots with sections behind) and policies on
+  land price, homesteads, railway aid, tax, fares, Sunday trains, fencing, inheritance and
+  compulsory taking. About a sixth of the land is taken up in 1870 and well over a third
+  by 1900 if nothing is built; a station draws settlers sooner. Lots are not stored but
+  worked out from the seed when asked for, the same every time, and so are their owners:
+  each lot has a chain of title through grants, deaths, division among heirs, sales,
+  foreclosures and purchases by neighbours, which stops where the simulation conveys the
+  lot. A line can be appraised as it is drawn: who owns each piece, what it cuts off,
+  which rights they would let go (sale, right of way, lease, or the whole lot), for about
+  how much, how long it would take, and what an arbitrator would award if the province
+  allows the land to be taken. The survey is the American one, with no road allowance
+  and no correction lines. Looked up: the 3 by 30 arpent lot and its division among
+  heirs, the Illinois Central and Pacific land grants, farmland at $18.26 an acre in
+  1870. Judgement: the speed of settlement, the chances of sale and foreclosure, tempers,
+  asking multiples, days to deal and awards. Hard times for foreclosures are fixed years,
+  not the simulation's own. Towns are not yet platted, so land inside a town is priced as
+  farm lots. Not yet joined to the simulation.
+- **Hazards along a line** (`logistically_region::hazards`): a line is told of avalanches,
+  slides, rockfall, slips and rockfall in its own cuttings, floods, scour at bridges,
+  washouts in small hollows, drifts and soft ground, each with where it comes from, how
+  often, in which months, what a strike does and how sure that is. Advice and events are
+  one reckoning: an event is drawn from the month's real weather, and the advice is the
+  average of the same rule over the spread of weather the normals imply; on the game's
+  own climate a hundred years of avalanches, slides and drifts came within 4% of the
+  advice and floods within 11%. Anything rarer than once in 200 years is neither told nor
+  drawn. Slopes are read at 64 m to 2.5 km either side. Rivers are taken to fill their
+  banks twice in three years, and greater floods follow from a spread that is wider in
+  dry country. Remedies are to move the line, raise it or build a protection (snow shed,
+  gallery, deflecting wall, rock catch, retaining wall, drains, riprap, larger waterway,
+  snow fence, mattress and drains), each with the share of strikes it stops, and a move
+  says what other hazards wait at the new place; a protection holds what would have
+  struck in the same history. Drifts only add snow to the rails. Blown sand, heat, wind
+  direction and lake floods are left out, and aspect assumes the northern hemisphere.
+  The rates and the shares protections remove are judgement or figures recalled and not
+  looked up, in `hazards::Rules`. Not yet joined to the simulation.
+- **Appraising a line** (`logistically_land::appraisal`, `choices`, `linework`): a planned
+  line is appraised by working it through with the rules that will build it, so its cost
+  and man-hours are the estimate's. Where a bank would pass 8 m or a cutting 12 m, over
+  at least 25 m, the ways to carry it are set side by side: bank, timber trestle, masonry,
+  iron (from 1850, longer spans from 1873 and 1882), steel (1885) and concrete (1905);
+  open cutting or tunnel. Each has its cost to build, its cost a year, its renewals, and
+  its total over 10 and 30 years as a plain sum unless interest is asked for, with the
+  cost of running two trains a day over its length, curves and climbs. Unless the player
+  chooses, the cheapest to build is built, and the appraisal says when another would have
+  cost less over the years. Culverts, retaining walls, benching, drains and ten kinds of
+  protection are built by the gangs with the grading. Trestle timber at $30 a thousand
+  board feet and its life of 8 years are from Foster (1891); the cost of distance,
+  curvature and rise and fall from Wellington (1887); masonry and iron quantities, upkeep
+  shares, slopes and protections are judgement. Protection cannot yet be added to open
+  track, and renewals take no time or men. Upkeep is reckoned but not yet charged by the
+  simulation.
+- **Crew-days** (`logistically_land::practice`): an experienced crew-day is 100
+  experienced men for ten hours with the hand tools of 1870, as the owner's "experienced
+  crew days". Better outfits and later years do more of them in a day: earth and track
+  1.3 times by 1900 and 12 times by 1940, which is judgement.
+- **Keeping it** (`logistically_land::appraisal`): timber is cheap to build and rots: a
+  trestle is renewed after about 8 years. Iron lasts about 40. A bank costs little once
+  it has settled, in about four years. On one 204 m valley 10 m deep a trestle cost
+  $13,595 and $54,005 over 30 years; a bank $28,833 and $31,807.
+- **Frost** (`logistically_land::gangs`): frost stops the digging and placing of earth,
+  the grubbing of stumps, and culverts, walls and drains. Gangs still fell and haul
+  timber, blast loose rock, cut ground that is mostly rock (half or more of what a step
+  moves), bore tunnels, and lay track on what is graded, so a line begun in January is
+  cleared and ready to dig at the thaw. Deep snow stops all work above ground.
+- **Launcher and saved games** (`logistically::launcher`, `saves`, `country`): the game
+  opens at a title screen over a live landscape: New Game, Continue, Load Saved Game,
+  Quit, as the owner asked. New Game offers map seeds to step through, draw at random or
+  type, each with a picture, a name and a few facts; games begin on 1 January 1870. Saves
+  are files in the platform's own folder. The game also saves itself at the turn of each
+  month and on quitting, in three files used in turn, and Continue takes the newest save
+  of either kind. A save from another version, or a damaged one, is listed with the
+  reason it cannot be loaded; there is no conversion between versions yet. Loaded games
+  start paused. Starting or loading a game replaces the whole simulation between two
+  frames, and every view then rebuilds from the new one. Still open: other start years
+  and options, and rivers, towns and roads on the seed's picture.
+- **The interface** (`logistically::shell`, `table`, `reports`, `map`; `logistically_sim::reports`):
+  the interface hangs from one frame: a bar, a toolbar, a left side that holds one
+  report, diagram or map at a time, a right side for the card of what is selected, and a
+  foot for hints and what was last said. Reports are read-only views worked out by
+  `logistically_sim::reports`; the simulation keeps for them only deliveries by route and
+  town populations by month. There are money pages (charts by month, income statement,
+  balance sheet, cash flow, earnings by train and by route), lists of trains, stations,
+  industry, towns, building and contracts, news, and a map with layers. The fiscal year
+  begins on 1 January. Track and rolling stock stand in the balance sheet at cost, with
+  nothing written down for age, and land at its assessed value. Amber on a works' "Held
+  back by" marks what trains can mend: supplies and transport.
+
+- **The country in the simulation** (`logistically_sim::country`): founded from the seed
+  only when asked for, on any thread, and never saved; a saved game keeps its grain, the
+  home towns as they were, and the records of its holdings and roads, and founds it again
+  from those. Founding the whole country takes about a minute at the full grain (1 km),
+  most of it the roads. The new-game screen shows the country as it will be, its rivers,
+  settlements and provinces founded in full in some ten seconds; the land is parcelled
+  out and the roads laid once the game begins. A coarser survey exists for tests only: it
+  is a similar country and not the same one. For seed 1870 the full country has 31 cities, 169 market towns, 466 villages and
+  278 hamlets, the largest city of 76,703 people, 2,000 rivers, and 53,000 km of road
+  with 1,486 fords and 461 ferries. The game's own towns stay where they are beside the
+  country's settlements, and roads and farms reach both; making them one set is still to
+  do. Holdings move on each 1 January, and a new terminal draws settlers from 15 km
+  round. A railway wants a strip 30.5 m wide. A line drawn on the map is taken to lie on
+  the ground with a bridge at each river; a planned project is judged by its own
+  cuttings, banks and protections, and one question returns its civil appraisal, the
+  land it crosses and its hazards together. The rivers' levels do not yet fit the fine
+  ground (the ground at a river stood from 10 m below to 170 m above the river's own
+  level), so rivers are not yet told to the land crate. Land, law and hazards are only
+  told of: nothing is bought, granted, taxed or struck yet.

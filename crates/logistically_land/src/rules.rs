@@ -290,8 +290,12 @@ pub struct Labour {
     pub snow_slows: f64,
     pub snow_stops_earth: f64,
     pub snow_stops_track: f64,
-    /// Pace of tracklaying on frozen ground. Digging stops altogether.
+    /// Pace of tracklaying on frozen ground.
     pub track_on_frost: f64,
+    /// The largest share of what a step of cutting moves that may be earth, dug or placed,
+    /// for it to be worked in frost: so much is broken up by the blast with the rock under
+    /// it. No other earth is moved. Judgement.
+    pub earth_in_frost: f64,
 }
 
 /// Which of [`Labour::outfits`]: its place in the list.
@@ -392,6 +396,7 @@ impl Default for Labour {
             snow_stops_earth: 0.40,
             snow_stops_track: 0.60,
             track_on_frost: 0.8,
+            earth_in_frost: 0.5,
         }
     }
 }

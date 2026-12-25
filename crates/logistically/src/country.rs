@@ -42,7 +42,9 @@ pub struct Country {
     /// What there is to say of it, a line at a time.
     pub facts: Vec<String>,
     /// [`SIDE`] by [`SIDE`] points of red, green, blue and alpha, as sRGB.
-    pub pixels: Vec<u8>,
+    pub pixels: std::sync::Arc<Vec<u8>>,
+    /// Where the company begins.
+    pub home: DVec2,
 }
 
 /// Works out a country from its seed. It takes a while: not for the thread that draws.
@@ -56,7 +58,7 @@ pub fn look_at(seed: u32, year: i32) -> Country {
     for layer in LAYERS {
         layer(&survey, &mut canvas);
     }
-    let country = Country { seed, facts: facts(&survey), pixels: canvas.bytes() };
+    let country = Country { seed, home: survey.home, facts: facts(&survey), pixels: canvas.bytes().into() };
     bevy::log::info!("The map of seed {seed} was drawn in {:.0} ms", began.elapsed().as_secs_f64() * 1000.0);
     country
 }

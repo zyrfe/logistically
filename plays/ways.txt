@@ -1,0 +1,31 @@
+# The ways of building a planned line, weighed and chosen on the "Ways to build" tab of its
+# panel: a line toward the quarry in the hills, with a ridge to be cut through or tunnelled
+# under, a stream, and a deeper ridge at its end. Another way is chosen at the first ridge,
+# then a stretch is given something to guard it, and that is taken away again. It stands by
+# itself on a new game, for the default map (--seed 1870).
+#
+#   cargo run -- --speed paused --play plays/ways.txt --shot shots/ways.png
+#
+# It leaves pictures beside that one: ways-weighed, ways-chosen, ways-foot and ways-guarded.
+# An appraisal is made on another thread, so each `wait` after a change gives it time.
+# Steps are explained in crates/logistically/src/script.rs.
+
+# Work done by gangs, by the clock.
+gangs
+
+# `survey` stands in for the clicks of the track tool. Nothing is ordered. It says that it
+# falls short of the quarry: the deep ridge stops it, and is what this is for.
+survey:Hollinstead Quarry, wait:20
+press:Crews, wait:10, press:Assign No. 1, wait:10
+
+# What each way of taking the first ridge would mean, and then the dearer, quicker one.
+press:Ways to build, wait:200
+press:Weigh 1, wait:20, shot:ways-weighed
+press:Choose, wait:200, shot:ways-chosen
+
+# Something to guard the first stretch. Leaving the ridge to the engineer undoes the choice.
+press:Shut 1, wait:10, scroll:900, wait:15, shot:ways-foot
+press:Guard 1, wait:30, press:Add it, wait:200
+scroll:900, wait:10, shot:ways-guarded
+press:Take away, wait:200
+press:Weigh 1, wait:20, press:Leave to the engineer, wait:200

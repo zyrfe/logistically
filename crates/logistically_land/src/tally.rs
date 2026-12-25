@@ -57,6 +57,22 @@ impl Costs {
         self.premiums += other.premiums;
         self.board += other.board;
     }
+
+    pub fn scaled(&self, by: f64) -> Costs {
+        Costs {
+            clearing: self.clearing.scaled(by),
+            earth: self.earth.scaled(by),
+            rock: self.rock.scaled(by),
+            fill_brought: self.fill_brought.scaled(by),
+            track: self.track.scaled(by),
+            structures: self.structures.scaled(by),
+            shoring: self.shoring.scaled(by),
+            protection: self.protection.scaled(by),
+            turnouts: self.turnouts.scaled(by),
+            premiums: self.premiums.scaled(by),
+            board: self.board.scaled(by),
+        }
+    }
 }
 
 /// Everything one or more pieces of line have taken, or would take. Volumes are solid
@@ -90,6 +106,25 @@ pub struct Tally {
 }
 
 impl Tally {
+    /// A share of it, but for what is counted one by one: turnouts, trees and rocks.
+    pub fn scaled(&self, by: f64) -> Tally {
+        Tally {
+            earth: self.earth * by,
+            rock: self.rock * by,
+            bored: self.bored * by,
+            fill: self.fill * by,
+            fill_own: self.fill_own * by,
+            fill_brought: self.fill_brought * by,
+            clearing: self.clearing,
+            powder: self.powder * by,
+            materials: self.materials.scaled(by),
+            turnouts: self.turnouts,
+            hours: self.hours.scaled(by),
+            work: self.work.scaled(by),
+            costs: self.costs.scaled(by),
+        }
+    }
+
     /// Fill met by spoil that was on hand already, from other work.
     pub fn fill_on_hand(&self) -> f64 {
         (self.fill - self.fill_own - self.fill_brought).max(0.0)

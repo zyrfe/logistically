@@ -1,6 +1,7 @@
 //! The roads as a graph: junctions and places joined by stretches of road, and the traffic
 //! each carries.
 use crate::roads::passage::{CrossingKind, Passage};
+use crate::roads::survey::share_out;
 use crate::roads::web::{Joint, Piece, Web};
 use crate::roads::{CrossingId, CrossingPlace, Mark, RoadClass, Rules, Stretch};
 use glam::DVec2;
@@ -24,6 +25,9 @@ pub struct Network {
     /// In order of id.
     pub crossings: Vec<CrossingPlace>,
 }
+
+/// Places whose trade one thread sends out before it asks for more.
+const TOGETHER: usize = 32;
 
 /// What a journey is measured by.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -207,28 +211,48 @@ impl Network {
 
     fn send(&mut self, people: &[f64], month: usize, share: f64, rules: &Rules) {
         let greatest = people.iter().copied().fold(0.0, f64::max);
-        let mut search = Search::default();
-        let mut load = vec![0.0; self.nodes.len()];
-        for from in 0..self.nodes.len() as u32 {
-            let Some(place) = self.nodes[from as usize].place else { continue };
-            let here = people[place as usize];
-            // Beyond this many hours nobody sends enough to count.
-            let reach = (rules.pull * here * greatest / rules.least_trade).sqrt().min(rules.furthest_trade);
-            search.run(self, from, reach, |s, back| s.hours(month, back, rules));
-            for &node in search.order.iter().rev() {
-                if let Some(other) = self.nodes[node as usize].place
-                    && other > place
-                {
-                    load[node as usize] +=
-                        share * rules.trade(here, people[other as usize], search.dist[node as usize]);
-                }
-                let carried = std::mem::take(&mut load[node as usize]);
-                if node != from && carried > 0.0 {
-                    let (road, before) = search.from[node as usize];
-                    self.stretches[road as usize].traffic += carried;
-                    load[before as usize] += carried;
+        // What there is at each node: the road, where it leads and the hours it takes.
+        let ways: Vec<Vec<(u32, u32, f64)>> = (0..self.nodes.len() as u32)
+            .map(|node| {
+                let on = |&road: &u32| {
+                    let s = &self.stretches[road as usize];
+                    (road, s.other(node), s.hours(month, s.ends[0] != node, rules))
+                };
+                self.nodes[node as usize].roads.iter().map(on).collect()
+            })
+            .collect();
+        let from_places: Vec<(u32, u32)> =
+            self.nodes.iter().zip(0..).filter_map(|(n, i)| n.place.map(|place| (i, place))).collect();
+        // What each place sends over each road. The sums are made afterwards in the order
+        // of the places, as the last figure of a sum hangs on its order.
+        let mut sent: Vec<Vec<(u32, f64)>> = vec![Vec::new(); from_places.len()];
+        let shares = from_places.chunks(TOGETHER).zip(sent.chunks_mut(TOGETHER));
+        share_out(shares, |(places, sent)| {
+            let mut search = Search::default();
+            let mut load = vec![0.0; ways.len()];
+            for (&(from, place), sent) in places.iter().zip(sent) {
+                let here = people[place as usize];
+                // Beyond this many hours nobody sends enough to count.
+                let reach = (rules.pull * here * greatest / rules.least_trade).sqrt().min(rules.furthest_trade);
+                search.go(ways.len(), from, reach, |node, n| ways[node as usize].get(n).copied(), |_| 0.0, None);
+                for &node in search.order.iter().rev() {
+                    if let Some(other) = self.nodes[node as usize].place
+                        && other > place
+                    {
+                        load[node as usize] +=
+                            share * rules.trade(here, people[other as usize], search.dist[node as usize]);
+                    }
+                    let carried = std::mem::take(&mut load[node as usize]);
+                    if node != from && carried > 0.0 {
+                        let (road, before) = search.from[node as usize];
+                        sent.push((road, carried));
+                        load[before as usize] += carried;
+                    }
                 }
             }
+        });
+        for (road, carried) in sent.into_iter().flatten() {
+            self.stretches[road as usize].traffic += carried;
         }
     }
 
@@ -305,7 +329,25 @@ impl Search {
         ahead: impl Fn(u32) -> f64,
         goal: Option<u32>,
     ) {
-        let n = net.nodes.len();
+        let on = |node: u32, n: usize| {
+            let road = *net.nodes[node as usize].roads.get(n)?;
+            let stretch = &net.stretches[road as usize];
+            Some((road, stretch.other(node), weigh(stretch, stretch.ends[0] != node)))
+        };
+        self.go(net.nodes.len(), from, reach, on, ahead, goal);
+    }
+
+    /// The search itself, over `n` nodes. `on` gives the roads at a node by number: which
+    /// it is, the node it leads to and what it takes.
+    fn go(
+        &mut self,
+        n: usize,
+        from: u32,
+        reach: f64,
+        on: impl Fn(u32, usize) -> Option<(u32, u32, f64)>,
+        ahead: impl Fn(u32) -> f64,
+        goal: Option<u32>,
+    ) {
         self.dist.clear();
         self.dist.resize(n, f64::INFINITY);
         self.from.clear();
@@ -324,13 +366,11 @@ impl Search {
             if goal == Some(node) {
                 break;
             }
-            for &road in &net.nodes[node as usize].roads {
-                let stretch = &net.stretches[road as usize];
-                let next = stretch.other(node);
+            for (road, next, hours) in (0..).map_while(|n| on(node, n)) {
                 if self.done[next as usize] {
                     continue;
                 }
-                let total = self.dist[node as usize] + weigh(stretch, stretch.ends[0] != node);
+                let total = self.dist[node as usize] + hours;
                 if total < self.dist[next as usize] && total <= reach {
                     self.dist[next as usize] = total;
                     self.from[next as usize] = (road, node);

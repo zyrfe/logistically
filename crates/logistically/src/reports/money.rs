@@ -207,8 +207,8 @@ pub fn by_train(view: &View) -> Made {
             Column::figure("Cost to run", FIGURE).tip("In the last twelve months"),
             Column::figure("Net, year", FIGURE).tip("In the last twelve months"),
             Column::figure("Net, ever", FIGURE).tip("Since it was bought"),
-            Column::figure("Price paid", FIGURE).tip("What its locomotives and wagons cost"),
-            Column::figure("Return", 7).tip("Its net in the last twelve months as a share of what it cost"),
+            Column::figure("Cost new", FIGURE).tip("What the locomotives and wagons in it now cost to buy"),
+            Column::figure("Return", 7).tip("Its net in the last twelve months as a share of what it cost new"),
         ],
         (3, true),
     );
@@ -216,7 +216,9 @@ pub fn by_train(view: &View) -> Made {
         let Some(account) = sim.train_account(train.id) else { continue };
         let earned: Money = account.earns.iter().map(|line| line.last_year).sum();
         let spent: Money = account.costs.iter().map(|line| line.last_year).sum();
-        let cost = account.built_for.as_dollars();
+        // The ledger buys vehicles, not trains: a train is worth what it is made up of now.
+        let kinds = train.vehicles.iter().filter_map(|v| sim.rules.stock_kind(&v.kind));
+        let cost: f64 = kinds.map(|kind| kind.price).sum();
         let back = (cost > 0.0).then(|| account.net_last_year.as_dollars() / cost);
         let of = |amount: Money| (number(amount.as_dollars()), money(amount));
         list.row(
@@ -226,7 +228,7 @@ pub fn by_train(view: &View) -> Made {
                 of(spent),
                 of(account.net_last_year),
                 of(account.net_total),
-                of(account.built_for),
+                (number(cost), cell(crate::format::money(cost))),
                 (back.map_or(Key::None, number), cell(back.map_or("-".into(), share))),
             ],
             Some(Act::GoTo(Pick::Train(train.id))),

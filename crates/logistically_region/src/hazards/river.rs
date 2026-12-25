@@ -34,6 +34,11 @@ pub(super) fn shape(flow: &ByMonth) -> [u8; 12] {
     flow.0.map(|f| ((f / most * 40.0).round() as u8).max(1))
 }
 
+/// The same in tenths, so that a whole country has few of them.
+pub(super) fn rough_shape(flow: &ByMonth) -> [u8; 12] {
+    shape(flow).map(|s| (s.div_ceil(4) * 4).min(40))
+}
+
 impl Floods {
     pub fn of(shape: [u8; 12], place: &Place, rules: &Rules) -> Floods {
         let spread = rules.flood_spread[0] + (rules.flood_spread[1] - rules.flood_spread[0]) * place.dryness();
@@ -44,7 +49,8 @@ impl Floods {
             for year in &place.wetness {
                 for m in 0..12 {
                     let over = level - (shape[m] as f64 / 40.0).ln();
-                    months[m] += below(((year[m] as f64).ln() - over) / spread);
+                    let (wet, variance) = year[m];
+                    months[m] += below((wet as f64 - over) / (spread * spread + variance as f64).sqrt());
                 }
             }
             ByMonth(months.map(|m| (m / place.wetness.len() as f64) as f32))

@@ -262,10 +262,12 @@ impl World {
         self.calendar.date(self.now).year
     }
 
+    /// Whether a piece is still only a plan of a project for gangs. One that is in the graph
+    /// given and not in the world's own is being tried out, and is.
     fn may_engineer(&self, track: &TrackGraph, id: EdgeId) -> bool {
         self.rules.labour.is_some()
             && track.edge(id).is_some_and(|e| e.state == EdgeState::Planned)
-            && self.jobs.iter().any(|j| j.edge == id && j.held)
+            && (self.track.edge(id).is_none() || self.jobs.iter().any(|j| j.edge == id && j.held))
     }
 
     /// The valleys, rivers and ridges on an edge. `narrow` keeps to where the survey's own
@@ -768,7 +770,14 @@ impl World {
         for i in 0..=steps {
             let s = work.from + work.length() * i as f64 / steps as f64;
             let at = edge.segment.point(s);
-            let over = self.terrain.height_at(at.x, at.y) - edge.segment.height_at(s);
+            // Under open track the ground has been dug or raised to the line already: what it
+            // was says how high the bank or the cutting beside it is.
+            let ground = if edge.is_open() {
+                self.terrain.untouched_height_at(at.x, at.y)
+            } else {
+                self.terrain.height_at(at.x, at.y)
+            };
+            let over = ground - edge.segment.height_at(s);
             (cut, fill) = (cut.max(over), fill.max(-over));
         }
         work.height = if work.kind == WorkKind::RetainingWall { cut } else { fill };
@@ -824,7 +833,17 @@ impl World {
         site: usize,
         build: Build,
     ) -> Result<(TrackGraph, Vec<EdgeId>), CannotChoose> {
-        let mut track = self.track.clone();
+        self.with_choice_on(self.track.clone(), edge, site, build)
+    }
+
+    /// The same for a graph that more may have been planned in.
+    pub(crate) fn with_choice_on(
+        &self,
+        mut track: TrackGraph,
+        edge: EdgeId,
+        site: usize,
+        build: Build,
+    ) -> Result<(TrackGraph, Vec<EdgeId>), CannotChoose> {
         if !self.may_engineer(&track, edge) {
             return Err(CannotChoose::NotPlanned);
         }
@@ -958,7 +977,7 @@ impl World {
     fn guard(&self, edge: EdgeId, kind: WorkKind, from: f64, to: f64) -> Option<LineWork> {
         let e = self.track.edge(edge)?;
         let (from, to) = (from.max(0.0), to.min(e.segment.length));
-        if to - from < 1.0 || !WorkKind::PROTECTION.contains(&kind) {
+        if to - from < 1.0 || !WorkKind::PROTECTION.contains(&kind) || (e.is_open() && !kind.fits_open_track()) {
             return None;
         }
         let work = self.measured(e, LineWork { asked: true, ..LineWork::new(kind, (from, to)) });
@@ -987,6 +1006,24 @@ impl World {
         }
         let changed = self.engineer(&mut track, &[edge]);
         self.take_up(track, &changed)
+    }
+
+    /// Adds a protection to a stretch of open track, as if in no time, and returns what it
+    /// costs, which is not taken from the company's funds: as [`World::renew`] does. Not
+    /// where there is one of the same kind already.
+    pub fn protect_open(&mut self, edge: EdgeId, kind: WorkKind, from: f64, to: f64) -> Result<Money, CannotChoose> {
+        let labour = self.rules.labour.as_ref().ok_or(CannotChoose::NotPlanned)?;
+        let open = self.track.edge(edge).filter(|e| e.is_open()).ok_or(CannotChoose::NoSuchPlace)?;
+        if open.works.iter().any(|w| w.kind == kind && w.to > from && w.from < to) {
+            return Err(CannotChoose::NoSuchPlace);
+        }
+        let work = self.guard(edge, kind, from, to).ok_or(CannotChoose::Impossible(None))?;
+        let cost = Money::dollars(self.rules.work_bill(labour, &work).dollars);
+        let built = Some(self.now);
+        if let Some(e) = self.track.edge_mut(edge) {
+            e.works.push(LineWork { built, ..work });
+        }
+        Ok(cost)
     }
 
     /// Takes away the protections of a kind that reach into a stretch of a planned piece.

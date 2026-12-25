@@ -9,12 +9,13 @@ use crate::{
     sim::Sim,
     tool::{Cursor, Mode, Tool, describe as problem_words, thousands},
     ui::{Act, Deed, Page, Pick, panel, panel_node},
+    ways::{self, Around, Ways},
 };
 use bevy::{math::DVec2, platform::collections::HashMap, prelude::*};
 use logistically_core::{GameTime, Money, Span, TimeOfDay, Weekday, Weekdays};
 use logistically_land::{
-    Costs, EdgeId, EdgeState, Estimate, Gang, GangId, GangStatus, Job, JobStatus, Labour, NodeId, OutfitId,
-    PieceEstimate, Project, ProjectId, ProjectState, Refusal, StructureKind, Tally, Warning, WorkPattern, World,
+    Build, Costs, EdgeId, EdgeState, Estimate, Gang, GangId, GangStatus, Job, JobStatus, Labour, NodeId, OutfitId,
+    PieceEstimate, Problem, Project, ProjectId, ProjectState, Refusal, StructureKind, Tally, Warning, WorkKind, WorkPattern, World,
 };
 use logistically_sim::SiteRole;
 use std::{
@@ -65,6 +66,8 @@ pub enum Tab {
     Figures,
     /// Who works on it and when.
     Crews,
+    /// The other ways it could be built, and what each means to build and keep.
+    Ways,
 }
 
 /// The lists that are shown a few lines at a time.
@@ -89,6 +92,31 @@ pub enum Ask {
     Joint(Option<NodeId>),
     /// Move the joint picked by this many steps, up or down.
     Raise(i32),
+    /// Weigh the ways of building a site, by its place in the appraisal, and go there; or
+    /// put them away.
+    Site(Option<usize>),
+    /// Build a site of a piece this way, or leave it to be built the cheapest.
+    Choose(EdgeId, usize, Build),
+    Unchoose(EdgeId, usize),
+    /// Pick a stretch to guard, by its place in the appraisal, and go there.
+    Stretch(Option<usize>),
+    /// Turn the list of stretches to begin at this one.
+    Stretches(usize),
+    /// Guard metres of a piece with this, or take it away.
+    Protect(EdgeId, WorkKind, f64, f64),
+    Unprotect(EdgeId, WorkKind, f64, f64),
+    /// Turn to a part of the tab that weighs the ways.
+    Section(ways::Section),
+    /// Look at an owner along the line, by the number of the lot, or away.
+    Owner(Option<u64>),
+    /// List every owner, or only the awkward and the dear.
+    Owners(bool),
+    /// Look at a hazard, by its place in the list.
+    Threat(Option<usize>),
+    /// Build one of the remedies of a hazard, or take it out of the plan again.
+    Cure(usize, usize, bool),
+    /// Have the country founded: see `founding.rs`, which reads this for itself.
+    Survey,
     /// Assign a gang to a project, or take it off.
     Assign(ProjectId, GangId, bool),
     Hours(ProjectId, WorkPattern),
@@ -121,6 +149,10 @@ pub struct Desk {
     brought: HashMap<EdgeId, f32>,
     /// The state each project was last seen in.
     seen: HashMap<ProjectId, ProjectState>,
+    /// The ways of building it, for the tab that weighs them.
+    ways: Ways,
+    /// Where the camera is wanted because of what was last pressed.
+    look: Option<DVec2>,
 }
 
 impl Desk {
@@ -128,6 +160,11 @@ impl Desk {
     /// estimate made of it.
     pub fn brought(&self, edge: EdgeId) -> f32 {
         self.brought.get(&edge).copied().unwrap_or(0.0)
+    }
+
+    /// Where the camera should go, east and south, asked once.
+    pub fn take_look(&mut self) -> Option<DVec2> {
+        self.look.take()
     }
 
     fn from(&mut self, list: List) -> &mut usize {
@@ -149,7 +186,7 @@ impl Plugin for ProjectsPlugin {
         app.init_resource::<Desk>()
             .add_systems(Startup, spawn)
             .add_systems(crate::sim::Replaced, |mut desk: ResMut<Desk>| *desk = Desk::default())
-            .add_systems(Update, (joint_keys, watch, reckon, show).chain().after(crate::sim::tick));
+            .add_systems(Update, (joint_keys, watch, reckon, show, mark_land).chain().after(crate::sim::tick));
     }
 }
 
@@ -245,6 +282,12 @@ fn plan_of(land: &World, project: &Project) -> u64 {
         id.hash(&mut hash);
         if let Some(edge) = land.track.edge(*id) {
             (edge.segment.h0.to_bits(), edge.segment.h1.to_bits(), edge.segment.length.to_bits()).hash(&mut hash);
+            for site in &edge.sites {
+                (site.from.to_bits(), site.to.to_bits(), site.build, site.picked).hash(&mut hash);
+            }
+            for work in &edge.works {
+                (work.kind, work.from.to_bits(), work.to.to_bits(), work.asked).hash(&mut hash);
+            }
         }
     }
     for gang in project.gangs().iter().filter_map(|id| land.gang(*id)) {
@@ -259,6 +302,9 @@ fn reckon(time: Res<Time>, sim: Res<Sim>, selection: Res<Selection>, mut desk: R
     let Some(project) = open_project(&sim, &selection) else { return };
     let now = time.elapsed_secs();
     let plan = plan_of(&sim.land, project);
+    if desk.tab == Tab::Ways && project.is_open_to_change() && sim.land.rules.labour.is_some() {
+        desk.ways.reckon(now, &sim, project, plan);
+    }
     let same = desk.plan == plan && desk.estimate.is_some();
     if same && (now < desk.again || desk.made == sim.land.now || project.state() == ProjectState::Finished) {
         return;
@@ -282,6 +328,7 @@ fn show(
     desk: Res<Desk>,
     selection: Res<Selection>,
     tool: Res<Tool>,
+    founding: Res<crate::founding::Founding>,
     mut node: Single<&mut Node, With<ProjectPanel>>,
     panel: Single<(Entity, &mut Sheet), With<ProjectSheet>>,
     mut next: Local<f32>,
@@ -293,7 +340,10 @@ fn show(
     *next = now + EVERY;
     let (entity, mut held) = panel.into_inner();
     let blocks = match open_project(&sim, &selection) {
-        Some(project) => Some(project_sheet(&sim, &desk, &selection, &tool, project)),
+        Some(project) => {
+            let around = Around { country: founding.drawn().map(|drawn| &*drawn.view), founding: founding.words() };
+            Some(project_sheet(&sim, &desk, &selection, &tool, project, &around))
+        },
         None if selection.page == Page::Construction => Some(construction_sheet(&sim, &desk, &selection)),
         None => None,
     };
@@ -304,6 +354,14 @@ fn show(
     }
     // Emptied when it is hidden, so that no button is left behind.
     sheet::fill(&mut commands, entity, &mut held, blocks.unwrap_or_default());
+}
+
+/// Draws the lots a plan crosses, and the hazard looked at, on the ground while the tab
+/// that tells of them is open.
+fn mark_land(mut gizmos: Gizmos, sim: Res<Sim>, desk: Res<Desk>, selection: Res<Selection>, mut marks: Local<ways::Marks>) {
+    if desk.tab == Tab::Ways && open_project(&sim, &selection).is_some_and(Project::is_open_to_change) {
+        marks.draw(&mut gizmos, &sim.land, &desk.ways);
+    }
 }
 
 /// Carries out what was asked, and says what came of it if that needs saying.
@@ -332,6 +390,28 @@ pub fn act(ask: Ask, desk: &mut Desk, selection: &mut Selection, tool: &mut Tool
             let height = sim.land.track.node(node)?.height + RAISE * steps as f32;
             if let Err(why) = sim.land.set_height(node, height) {
                 return Some(refusal_words(&sim.land, &why));
+            }
+        }
+        Ask::Site(site) => desk.look = desk.ways.pick_site(&sim.land, site),
+        Ask::Stretch(stretch) => desk.look = desk.ways.pick_stretch(&sim.land, stretch),
+        Ask::Stretches(from) => desk.ways.turn(from),
+        Ask::Section(section) => desk.ways.show_section(section),
+        Ask::Owner(lot) => desk.look = desk.ways.pick_owner(lot),
+        Ask::Owners(all) => desk.ways.list_owners(all),
+        Ask::Threat(threat) => desk.look = desk.ways.pick_threat(threat),
+        Ask::Cure(threat, cure, build) => return desk.ways.cure(&mut sim.land, threat, cure, build),
+        Ask::Survey => return Some("Surveyors are sent out over the country. The game goes on meanwhile.".into()),
+        Ask::Choose(..) | Ask::Unchoose(..) | Ask::Protect(..) | Ask::Unprotect(..) => {
+            let land = &mut sim.land;
+            let done = match ask {
+                Ask::Choose(edge, site, build) => land.choose(edge, site, build),
+                Ask::Unchoose(edge, site) => land.unchoose(edge, site),
+                Ask::Protect(edge, kind, from, to) => land.protect(edge, kind, from, to),
+                Ask::Unprotect(edge, kind, from, to) => land.unprotect(edge, kind, from, to),
+                _ => Ok(()),
+            };
+            if let Err(why) = done {
+                return Some(ways::cannot(&sim.land, &why));
             }
         }
         Ask::Assign(id, gang, on) => {
@@ -465,11 +545,14 @@ fn refusal_words(land: &World, why: &Refusal) -> String {
             let more = if edges.len() > 3 { format!(" and {} more", edges.len() - 3) } else { String::new() };
             format!("It must stay while other track hangs from it: {}{more}. Take that out first.", what.join(", "))
         }
-        Refusal::Problems(problems) => {
-            let what: Vec<String> = problems.iter().map(|p| problem_words(p, &land.rules)).collect();
-            format!("It cannot go there: {}.", what.join("; "))
-        }
+        Refusal::Problems(problems) => refused_words(land, problems),
     }
+}
+
+/// What would be wrong with a line that was refused.
+pub fn refused_words(land: &World, problems: &[Problem]) -> String {
+    let what: Vec<String> = problems.iter().map(|p| problem_words(p, &land.rules)).collect();
+    format!("It cannot go there: {}.", what.join("; "))
 }
 
 /// "piece 2 of Project 1".
@@ -561,17 +644,17 @@ pub fn start_all(sim: &mut Sim) {
 // ---- Words ----
 
 /// "Mon 3 Jan", with the year when it is not this one.
-fn day(sim: &Sim, at: GameTime) -> String {
+pub fn day(sim: &Sim, at: GameTime) -> String {
     let (date, today) = (sim.calendar().date(at), sim.calendar().date(sim.now()));
     let year = if date.year == today.year { String::new() } else { format!(" {}", date.year) };
     format!("{} {} {}{year}", date.weekday.name(), date.day, date.month_name())
 }
 
-fn plural(n: usize, what: &str) -> String {
+pub fn plural(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn metres(length: f64) -> String {
+pub fn metres(length: f64) -> String {
     format!("{} m", thousands(length))
 }
 
@@ -594,13 +677,14 @@ fn status_words(status: JobStatus) -> String {
         JobStatus::SnowedIn => "stopped by deep snow".into(),
         JobStatus::Crowded => "no room for another gang".into(),
         JobStatus::NotOrdered => "planned, not started".into(),
+        JobStatus::NoRight => "STOPPED: the land ahead is not the company's".into(),
     }
 }
 
 /// How much a status says about a set of jobs, most first.
 fn weight(status: JobStatus) -> u32 {
     match status {
-        JobStatus::SpoilFull | JobStatus::NoFunds | JobStatus::NoMaterials(_) => 0,
+        JobStatus::SpoilFull | JobStatus::NoFunds | JobStatus::NoMaterials(_) | JobStatus::NoRight => 0,
         JobStatus::Working => 1,
         JobStatus::Frozen | JobStatus::SnowedIn => 2,
         JobStatus::Dark | JobStatus::OffShift | JobStatus::RestDay => 3,
@@ -836,14 +920,16 @@ fn fill_blocks(estimate: &Estimate, spoil_limit: f64) -> Vec<Block> {
 }
 
 /// Dollars by what they are for.
-fn headings(costs: &Costs) -> [(&'static str, Money); 9] {
+fn headings(costs: &Costs) -> [(&'static str, Money); 11] {
     [
         ("Clearing", costs.clearing),
         ("Digging earth, placing fill", costs.earth),
         ("Digging rock", costs.rock),
         ("Fill brought in", costs.fill_brought),
         ("Track", costs.track),
-        ("Trestles and tunnels", costs.structures),
+        ("Bridges, culverts and tunnels", costs.structures),
+        ("Walls, benching and drains", costs.shoring),
+        ("Protection against hazards", costs.protection),
         ("Turnouts", costs.turnouts),
         ("Extra pay: shifts, weather", costs.premiums),
         ("Board for idle men", costs.board),
@@ -899,7 +985,7 @@ fn figures(estimate: &Estimate) -> Vec<Block> {
         )),
         heading("CLEARING AND SUPPLIES"),
         text(format!(
-            "Trees to fell {}, stumps to grub {}\nLoose rocks to drill and blast {} ({} m3), powder {} kg\nRail {} t, sleepers {}, timber {} m3",
+            "Trees to fell {}, stumps to grub {}\nLoose rocks to drill and blast {} ({} m3), powder {} kg\nRail {} t, sleepers {}\nFor structures: {}",
             thousands(trees(&t.clearing.fell)),
             thousands(trees(&t.clearing.grub)),
             t.clearing.drill.count,
@@ -907,7 +993,11 @@ fn figures(estimate: &Estimate) -> Vec<Block> {
             thousands(t.powder),
             thousands(t.materials.rail),
             thousands(t.materials.sleepers),
-            thousands(t.materials.timber),
+            list_of(&[
+                ("timber", t.materials.timber, " m3"),
+                ("stone", t.materials.stone, " m3"),
+                ("iron", t.materials.iron, " t"),
+            ]),
         )),
     ];
     let h = &t.hours;
@@ -919,7 +1009,9 @@ fn figures(estimate: &Estimate) -> Vec<Block> {
             ("rock", h.rock, ""),
             ("tunnels", h.tunnels, ""),
             ("track", h.track, ""),
-            ("trestles", h.trestles, ""),
+            ("timberwork", h.trestles, ""),
+            ("masonry", h.masonry, ""),
+            ("ironwork", h.iron, ""),
             ("turnouts", h.turnouts, ""),
         ])));
     }
@@ -938,8 +1030,8 @@ fn figures(estimate: &Estimate) -> Vec<Block> {
 fn compared(said: Option<&Estimate>, took: &Tally, done: bool) -> Vec<Block> {
     let empty = Tally::default();
     let expected = said.map_or(&empty, |e| &e.total);
-    let mut out = format!("{:<34}{:>12}{:>12}", "", "Expected", if done { "Taken" } else { "So far" });
-    let mut row = |label: &str, a: String, b: String| out += &format!("\n{label:<34}{a:>12}{b:>12}");
+    let mut out = format!("{:<33}{:>12}{:>12}", "", "Expected", if done { "Taken" } else { "So far" });
+    let mut row = |label: &str, a: String, b: String| out += &format!("\n{label:<33}{a:>12}{b:>12}");
     row("COST", expected.costs.total().to_string(), took.costs.total().to_string());
     for ((label, a), (_, b)) in headings(&expected.costs).into_iter().zip(headings(&took.costs)) {
         if a != Money::ZERO || b != Money::ZERO {
@@ -980,11 +1072,11 @@ fn window<T>(items: &[T], from: usize, list: List) -> (std::ops::Range<usize>, V
     (from..to, turn)
 }
 
-fn ask(label: impl Into<String>, ask: Ask) -> Choice {
+pub fn ask(label: impl Into<String>, ask: Ask) -> Choice {
     Choice::new(label, Act::Project(ask))
 }
 
-fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, project: &Project) -> Vec<Block> {
+fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, project: &Project, around: &Around) -> Vec<Block> {
     let land = &sim.land;
     let estimate = desk.estimate.as_ref().filter(|e| e.project == project.id());
     let open = project.is_open_to_change();
@@ -1008,21 +1100,31 @@ fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, pro
         }
     }
     if open {
-        out.extend(estimate.iter().flat_map(|e| plan_summary(sim, e)));
+        out.extend(estimate.iter().flat_map(|e| match desk.tab {
+            // The appraisal says the rest in its own words.
+            Tab::Ways if desk.ways.section() == ways::Section::Works => fill_blocks(e, land.rules.spoil_limit),
+            Tab::Ways => Vec::new(),
+            _ => plan_summary(sim, e),
+        }));
     } else {
         out.extend(progress_summary(sim, project, estimate));
     }
 
     let tab = |label: &str, tab: Tab| ask(label, Ask::Show(tab)).chosen(desk.tab == tab);
-    out.push(Block::Buttons(vec![
+    let mut tabs = vec![
         tab("Pieces", Tab::Pieces),
         tab(if open { "Estimate" } else { "Against the estimate" }, Tab::Figures),
         tab("Crews", Tab::Crews),
-    ]));
+    ];
+    if open {
+        tabs.push(tab("Ways to build", Tab::Ways));
+    }
+    out.push(Block::Buttons(tabs));
     match desk.tab {
+        Tab::Ways if open => out.extend(desk.ways.tab(sim, project, plan_of(land, project), around)),
         Tab::Pieces => out.extend(pieces_tab(sim, desk, tool, project, estimate)),
         Tab::Figures if open => out.extend(estimate.iter().flat_map(|e| figures(e))),
-        Tab::Figures => {
+        Tab::Figures | Tab::Ways => {
             let took = land.project_tally(project.id()).unwrap_or_default();
             out.extend(compared(project.estimated(), &took, project.finished().is_some()));
         }

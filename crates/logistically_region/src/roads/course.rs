@@ -456,7 +456,10 @@ fn wander(land: &Land, corners: &[Corner]) -> Vec<Corner> {
     let sides = r.wander_sides as i32;
     let shift = r.wander_step / 6.0;
     // The middle first, so that it is kept where nothing is gained by leaving it.
-    let offsets: Vec<f64> = (0..=sides).flat_map(|n| [n as f64, -n as f64]).skip(1).map(|n| n * shift).collect();
+    let sixths: Vec<i32> = (0..=sides).flat_map(|n| [n, -n]).skip(1).collect();
+    let offsets: Vec<f64> = sixths.iter().map(|n| *n as f64 * shift).collect();
+    let apart = r.wander_look.max(1) as i32;
+    let knots = (sides + apart - 1) / apart;
     let spot = |at: DVec2| (at, land.ground.height(at.x, at.y) as f64);
     let mut moved = vec![0.0; line.len()];
     // For each point, each offset's price so far and the offset before it that gave it.
@@ -466,15 +469,29 @@ fn wander(land: &Land, corners: &[Corner]) -> Vec<Corner> {
         let here: Vec<(DVec2, f64)> = if fixed(i) {
             vec![spot(line[i].at)]
         } else {
-            offsets.iter().map(|o| spot(line[i].at + aside[i] * *o)).collect()
+            // The height is looked at here and there, and taken to run evenly between.
+            let looks: Vec<f64> =
+                (-knots..=knots).map(|k| spot(line[i].at + aside[i] * (k * apart) as f64 * shift).1).collect();
+            sixths
+                .iter()
+                .map(|&n| {
+                    let (k, over) = ((n + knots * apart) / apart, (n + knots * apart) % apart);
+                    let low = looks[k as usize];
+                    let high = looks.get(k as usize + 1).copied().unwrap_or(low);
+                    let height = low + (high - low) * over as f64 / apart as f64;
+                    (line[i].at + aside[i] * (n as f64 * shift), height)
+                })
+                .collect()
         };
         let layer = here
             .iter()
             .enumerate()
             .map(|(o, (at, height))| {
                 let held = land.winding(*at);
-                let soft = r.wander_patchy * (1.0 + patches(*at, r.wander_patch))
-                    + held * r.bounds_bend * (1.0 + patches(*at, r.bounds));
+                let mut soft = r.wander_patchy * (1.0 + patches(*at, r.wander_patch));
+                if held > 0.0 {
+                    soft += held * r.bounds_bend * (1.0 + patches(*at, r.bounds));
+                }
                 let mut best = (f64::INFINITY, 0);
                 for (n, (from, low)) in before.iter().enumerate() {
                     // Never far aside at once: a road eases over.

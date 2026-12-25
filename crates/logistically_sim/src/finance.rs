@@ -514,6 +514,7 @@ impl Simulation {
         let standing = (vehicles - in_trains).max(0.0);
         let track = self.open_track_km() * r.track_upkeep_per_km;
         self.charge_for(Money::dollars(track + standing * r.upkeep_per_vehicle), Category::Maintenance, About::Line);
+        self.charge_structures();
         let sites: Vec<SiteId> = std::iter::once(self.depot).chain(self.stations.iter().map(|s| s.site)).collect();
         for site in sites {
             if let Some(st) = self.towns.staffing(site) {

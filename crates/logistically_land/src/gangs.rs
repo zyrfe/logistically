@@ -172,10 +172,12 @@ enum Task {
     Bore,
     /// Track, turnouts and trestles.
     Lay,
+    /// What is done above ground in frost: felling and hauling off, and cutting rock.
+    Winter,
 }
 
 impl Task {
-    const ALL: [Task; 3] = [Task::Earth, Task::Bore, Task::Lay];
+    const ALL: [Task; 4] = [Task::Earth, Task::Bore, Task::Lay, Task::Winter];
 }
 
 /// A gang of men.
@@ -198,7 +200,7 @@ pub struct Gang {
     face: Option<f64>,
     /// Man-hours still owed for work already counted as done, by [`Task`]. A gang works
     /// off what the hour allows before it starts anything new.
-    owed: [f64; 3],
+    owed: [f64; 4],
     /// The job that work was on.
     owed_on: Option<EdgeId>,
     /// Whether it has worked today, and whether it has stood idle in working hours.
@@ -220,7 +222,7 @@ impl Gang {
             status: GangStatus::NoWork,
             at: None,
             face: None,
-            owed: [0.0; 3],
+            owed: [0.0; 4],
             worked: false,
             missed: false,
         }
@@ -430,6 +432,8 @@ struct Hour {
     earth: Result<Rate, JobStatus>,
     bore: Result<Rate, JobStatus>,
     lay: Result<Rate, JobStatus>,
+    /// As `earth`, but for what frost does not stop.
+    winter: Result<Rate, JobStatus>,
 }
 
 impl Hour {
@@ -470,12 +474,10 @@ impl Hour {
             1.0 - ((sky.snow_depth - labour.snow_slows) / (stops - labour.snow_slows).max(EPS)).clamp(0.0, 1.0)
         };
         let frost = if sky.frozen { labour.track_on_frost } else { 1.0 };
-        let mut earth = paced(rain(labour.earth_in_rain) * snow(labour.snow_stops_earth));
-        if sky.frozen && earth.is_ok() {
-            earth = Err(JobStatus::Frozen);
-        }
+        let winter = paced(rain(labour.earth_in_rain) * snow(labour.snow_stops_earth));
         Hour {
-            earth,
+            earth: if sky.frozen { winter.and(Err(JobStatus::Frozen)) } else { winter },
+            winter,
             bore: Ok(under),
             lay: paced(rain(labour.track_in_rain) * snow(labour.snow_stops_track) * frost),
         }
@@ -486,6 +488,7 @@ impl Hour {
             Task::Earth => self.earth,
             Task::Bore => self.bore,
             Task::Lay => self.lay,
+            Task::Winter => self.winter,
         }
     }
 }
@@ -527,6 +530,20 @@ fn gaps(spans: &[(f64, f64)], length: f64, end: End) -> Vec<(f64, f64)> {
     found
 }
 
+/// Metres from `end` to the first ground on a job that is closed to the gangs.
+fn closed_from(job: &Job, length: f64, end: End) -> f64 {
+    let first = if end == End::A { job.closed.first() } else { job.closed.last() };
+    first.map_or(length, |s| along(end, length, s.0, s.1).0)
+}
+
+/// The stretches that gangs coming from `end` cannot or need not work on: those done, and
+/// everything from the first closed ground on, since there is no way to it but over that.
+fn done_or_closed(done: &[(f64, f64)], job: &Job, length: f64, end: End) -> Vec<(f64, f64)> {
+    let mut spans = done.to_vec();
+    add_span(&mut spans, along(end, length, closed_from(job, length, end), length));
+    spans
+}
+
 /// Metres graded without a break from `end`.
 fn graded_from(spans: &[(f64, f64)], length: f64, end: End) -> f64 {
     gaps(spans, length, end).first().map_or(length, |g| g.0)
@@ -559,6 +576,21 @@ impl World {
 
     pub fn gangs(&self) -> &[Gang] {
         &self.company.gangs
+    }
+
+    /// Says which stretches of a job no gang may clear, grade, bore or lay track on, in
+    /// metres from the A end of its edge, in place of any said before; none opens it all.
+    /// Gangs work up to the first of them and go no further, and once that is done the job's
+    /// status is [`JobStatus::NoRight`]. Ground graded already may still have its rails.
+    /// False if there is no such job. Bare crews take no notice.
+    pub fn set_closed(&mut self, edge: EdgeId, stretches: Vec<(f64, f64)>) -> bool {
+        let Some(length) = self.track.edge(edge).map(|e| e.segment.length) else { return false };
+        let Some(job) = self.jobs.iter_mut().find(|j| j.edge == edge) else { return false };
+        job.closed.clear();
+        for (from, to) in stretches {
+            add_span(&mut job.closed, (from.max(0.0), to.min(length)));
+        }
+        true
     }
 
     pub fn gang(&self, id: GangId) -> Option<&Gang> {
@@ -783,7 +815,9 @@ impl World {
     /// gives one for fair weather. Changes nothing.
     ///
     /// Projects that have only been planned are left out; those with a time set to start
-    /// are taken to start then. See [`World::forecast_with`].
+    /// are taken to start then. Ground closed to the gangs ([`World::set_closed`]) is taken
+    /// to stay closed: jobs on it have no end, and are held up by [`JobStatus::NoRight`].
+    /// See [`World::forecast_with`].
     pub fn forecast(&self, until: GameTime, sky: &dyn Sky) -> Forecast {
         self.forecast_with(&[], until, sky)
     }
@@ -864,6 +898,14 @@ impl World {
                     None => expected.held_up.push(HeldUp { why: job.status, hours: 1.0 }),
                 }
             }
+            // With nothing left but closed ground and what lies beyond it, no more can happen.
+            let shut = |j: &Job| matches!(j.status, JobStatus::NoRight | JobStatus::NoAccess);
+            if sketch.jobs.iter().any(|j| j.status == JobStatus::NoRight)
+                && sketch.jobs.iter().all(shut)
+                && sketch.company.gangs.iter().all(|g| g.at.is_none())
+            {
+                break;
+            }
         }
         let all = jobs.iter().all(|j| j.finishes.is_some());
         Forecast {
@@ -919,6 +961,9 @@ impl World {
         for (edge, from, to) in [(first, 0.0, at), (second, at, length)] {
             let Some(job) = self.jobs.iter_mut().find(|j| j.edge == edge) else { continue };
             job.spans.clear();
+            // Looked over again, there is nothing left standing where it was cleared.
+            job.cleared.clear();
+            job.sounded.clear();
             for &(a, b) in spans {
                 add_span(&mut job.spans, (a.max(from) - from, b.min(to) - from));
             }
@@ -974,7 +1019,11 @@ impl World {
             .jobs
             .iter()
             .filter(|j| !j.held)
-            .filter_map(|j| self.track.edge(j.edge).map(|e| (j.edge, e.a, e.b, e.segment.length)))
+            .filter_map(|j| {
+                // Nobody gets over closed ground to what lies beyond it.
+                let far = |length: f64| if j.closed.is_empty() { length } else { f64::INFINITY };
+                self.track.edge(j.edge).map(|e| (j.edge, e.a, e.b, far(e.segment.length)))
+            })
             .collect();
         for &(_, a, b, _) in &edges {
             for node in [a, b] {
@@ -1045,7 +1094,8 @@ impl World {
         let edge = self.track.edge(id)?;
         let length = edge.segment.length;
         let flip = |s: f64| along(end, length, s, s).0;
-        let gaps = gaps(&self.jobs[index].spans, length, end);
+        let job = &self.jobs[index];
+        let gaps = gaps(&done_or_closed(&job.spans, job, length, end), length, end);
         let mut faces: Vec<f64> = self
             .company
             .gangs
@@ -1097,11 +1147,28 @@ impl World {
         if distance > labour.grade_ahead {
             return Err(JobStatus::NoAccess);
         }
+        if self.shut_out(index, end) {
+            return Err(JobStatus::NoRight);
+        }
         let face = self.find_face(labour, g, index, end);
         if face.is_some() || (distance <= 0.0 && self.railhead_room(labour, g, edge)) {
             return Ok(face);
         }
         Err(if distance > 0.0 && !self.to_grade(index) { JobStatus::NoAccess } else { JobStatus::Crowded })
+    }
+
+    /// Whether closed ground is all that is left of a job, for gangs coming from `end`.
+    fn shut_out(&self, index: usize, end: End) -> bool {
+        let job = &self.jobs[index];
+        let Some(edge) = self.track.edge(job.edge).filter(|_| !job.closed.is_empty()) else { return false };
+        let length = edge.segment.length;
+        let progress = if let EdgeState::Building { progress, .. } = edge.state { progress } else { 0.0 };
+        let graded = graded_from(&job.spans, length, end);
+        let turnouts = job.turnouts > 0 && closed_from(job, length, end) > EPS;
+        graded < length - EPS
+            && graded <= progress + EPS
+            && !turnouts
+            && gaps(&done_or_closed(&job.spans, job, length, end), length, end).is_empty()
     }
 
     /// Whether any of a job's ground is still to be graded.
@@ -1110,11 +1177,45 @@ impl World {
         self.track.edge(job.edge).is_some_and(|e| !gaps(&job.spans, e.segment.length, End::A).is_empty())
     }
 
+    /// Whether frost has left a job with nothing to do: all that can be cleared or blasted
+    /// has been, rails cannot go on, and no tunnel is still to be bored.
+    fn frozen_out(&self, edge: EdgeId, from: GameTime, sky: &dyn Sky) -> bool {
+        let Some(job) = self.jobs.iter().find(|j| j.edge == edge && !j.cleared.is_empty()) else { return false };
+        let Some(e) = self.track.edge(edge) else { return false };
+        let length = e.segment.length;
+        let bores = tunnels(&e.structures, length, End::A);
+        let end = if let EdgeState::Building { from, .. } = e.state { from } else { End::A };
+        let left = |seen: &[(f64, f64)]| {
+            let mut seen = done_or_closed(seen, job, length, end);
+            job.spans.iter().chain(&bores).for_each(|s| add_span(&mut seen, *s));
+            !gaps(&seen, length, End::A).is_empty()
+        };
+        let rails = match e.state {
+            EdgeState::Building { from, progress } => graded_from(&job.spans, length, from) > progress + EPS,
+            _ => false,
+        };
+        let boring = gaps(&done_or_closed(&job.spans, job, length, end), length, End::A)
+            .iter()
+            .any(|gap| bores.iter().any(|b| b.0.max(gap.0) < b.1.min(gap.1) - EPS));
+        if rails || boring || left(&job.cleared) || left(&job.sounded) {
+            return false;
+        }
+        let middle = e.segment.point(0.5 * length);
+        let height = f64::from(e.segment.height_at(0.5 * length));
+        sky.conditions(from + Span::minutes(30), middle.x, middle.y, height).frozen
+    }
+
     /// Settles which job a gang is on.
-    fn place(&mut self, labour: &Labour, g: usize, reach: &Reach) {
+    fn place(&mut self, labour: &Labour, g: usize, reach: &Reach, from: GameTime, sky: &dyn Sky) {
         let gang = &self.company.gangs[g];
         let now_at = gang.at;
-        let can = |edge: EdgeId| self.room(labour, g, edge, reach).is_ok();
+        let room = |edge: EdgeId| self.room(labour, g, edge, reach).is_ok();
+        // Work that waits for the thaw is passed over for work that does not.
+        let waits: Vec<EdgeId> =
+            self.jobs.iter().map(|j| j.edge).filter(|e| self.frozen_out(*e, from, sky)).collect();
+        let theirs = |edge: EdgeId| gang.roams || gang.queue.contains(&edge);
+        let other = !waits.is_empty() && self.jobs.iter().any(|j| theirs(j.edge) && !waits.contains(&j.edge) && room(j.edge));
+        let can = |edge: EdgeId| room(edge) && !(other && waits.contains(&edge));
         let alone =
             |edge: EdgeId| !self.company.gangs.iter().enumerate().any(|(i, o)| i != g && o.at == Some(edge));
         let mut pick = gang.queue.iter().copied().find(|e| can(*e));
@@ -1163,7 +1264,7 @@ impl World {
 
         let reach = self.reach();
         for g in 0..self.company.gangs.len() {
-            self.place(&labour, g, &reach);
+            self.place(&labour, g, &reach, from, sky);
         }
         for g in 0..self.company.gangs.len() {
             self.gang_work(&labour, g, from, sky);
@@ -1197,6 +1298,8 @@ impl World {
             self.jobs[index].wants.map_or(JobStatus::Working, JobStatus::NoMaterials)
         } else if let Some(why) = idle {
             why
+        } else if self.nearest_end(id, reach).is_some_and(|(end, d, _)| d <= labour.grade_ahead && self.shut_out(index, end)) {
+            JobStatus::NoRight
         } else {
             let distance = self.nearest_end(id, reach).map_or(f64::INFINITY, |(_, d, _)| d);
             if distance <= 0.0 || (distance <= labour.grade_ahead && self.to_grade(index)) {
@@ -1243,7 +1346,7 @@ impl World {
                 job.spans = graded_spans(job, edge.state, edge.segment.length);
             }
             if job.owed_hours > 0.0
-                && let Some(gang) = self.company.gangs.iter_mut().find(|g| g.owed == [0.0; 3])
+                && let Some(gang) = self.company.gangs.iter_mut().find(|g| g.owed == [0.0; 4])
             {
                 gang.owed[Task::Earth as usize] = std::mem::take(&mut job.owed_hours) * f64::from(labour.gang_men);
             }
@@ -1324,7 +1427,7 @@ impl World {
         let men = f64::from(match task {
             Task::Bore => gang.men.min(labour.heading_men),
             Task::Lay => gang.men.min(labour.railhead_men),
-            Task::Earth => gang.men,
+            Task::Earth | Task::Winter => gang.men,
         });
         let most = men * rate.output;
         let owed = &mut gang.owed[task as usize];
@@ -1373,6 +1476,9 @@ impl World {
         let turnouts = self.jobs[index].turnouts;
         let year = self.calendar.date(self.now).year;
         let graded = graded_from(&self.jobs[index].spans, length, from);
+        if turnouts > 0 && closed_from(&self.jobs[index], length, from) <= EPS {
+            return Err(JobStatus::NoRight);
+        }
         if turnouts == 0 && graded <= progress + EPS {
             return Err(JobStatus::NoAccess);
         }
@@ -1452,12 +1558,14 @@ impl World {
         let index = self.jobs.iter().position(|j| j.edge == id).ok_or(JobStatus::NoAccess)?;
         let end = self.nearest_end(id, &self.reach()).ok_or(JobStatus::NoAccess)?.0;
         let edge = self.track.edge(id).ok_or(JobStatus::NoAccess)?;
-        let (length, node_a, node_b) = (edge.segment.length, edge.a, edge.b);
+        let length = edge.segment.length;
         let flip = |s: f64| along(end, length, s, s).0;
-        let ungraded = gaps(&self.jobs[index].spans, length, end);
+        let job = &self.jobs[index];
+        let ungraded = gaps(&done_or_closed(&job.spans, job, length, end), length, end);
         if ungraded.is_empty() {
+            let shut = !job.closed.is_empty() && self.to_grade(index);
             self.company.gangs[g].face = None;
-            return Err(JobStatus::NoAccess);
+            return Err(if shut { JobStatus::NoRight } else { JobStatus::NoAccess });
         }
         // Where it was, if there is still ground before it; otherwise somewhere new.
         let gap_at = |s: f64| ungraded.iter().copied().find(|gap| s >= gap.0 - EPS && s < gap.1 - EPS);
@@ -1475,6 +1583,9 @@ impl World {
         let tunnels = tunnels(&edge.structures, length, end);
         let inside = tunnels.iter().find(|t| face >= t.0 - EPS && face < t.1 - EPS);
         let task = if inside.is_some() { Task::Bore } else { Task::Earth };
+        if task == Task::Earth && matches!(hour.earth, Err(JobStatus::Frozen)) {
+            return self.winter(labour, g, index, end, face);
+        }
         hour.rate(task)?;
         if self.spoil_full() {
             return Err(JobStatus::SpoilFull);
@@ -1491,6 +1602,93 @@ impl World {
             }
         }
 
+        self.grade_step(labour, g, index, end, (face, to, gap.1), task);
+        self.company.gangs[g].face = Some(flip(to));
+        Ok(())
+    }
+
+    /// What can be done on a job in frost, a step at a time: first everything that stands in
+    /// the way is felled and hauled off or blasted, then cuttings that are mostly rock are
+    /// drilled and dug. Stumps stay in the ground, and earth, and whatever is built as earth
+    /// is dug: culverts, walls and drains. The gang keeps its place at the face, and begins
+    /// from there.
+    fn winter(&mut self, labour: &Labour, g: usize, index: usize, end: End, face: f64) -> Result<(), JobStatus> {
+        let id = self.jobs[index].edge;
+        let edge = self.track.edge(id).ok_or(JobStatus::NoAccess)?;
+        let (length, profile) = (edge.segment.length, edge.profile.clone());
+        let bores = tunnels(&edge.structures, length, End::A);
+        let next = |job: &Job, seen: &[(f64, f64)]| {
+            let mut seen = done_or_closed(seen, job, length, end);
+            job.spans.iter().chain(&bores).for_each(|s| add_span(&mut seen, *s));
+            let left = gaps(&seen, length, end);
+            let ahead = left.iter().find(|gap| gap.1 > face + EPS).map(|gap| (gap.0.max(face), gap.1));
+            ahead.or(left.first().copied())
+        };
+        while let Some((a, b)) = next(&self.jobs[index], &self.jobs[index].cleared) {
+            let window = along(end, length, a, b.min(a + self.rules.stride));
+            add_span(&mut self.jobs[index].cleared, window);
+            let cleared = self.clear_to(id, window, HAULED);
+            if cleared == Work::default() {
+                continue;
+            }
+            self.begin(index, end);
+            let rules = self.cover.rules().clearing;
+            let gear = labour.equipment(self.company.gangs[g].outfit);
+            let toil = cleared.toil_with(&rules, &gear);
+            let work = ManHours { clearing: cleared.toil(&rules).man_hours, ..ManHours::default() };
+            let partly = ManHours { clearing: toil.man_hours, ..ManHours::default() };
+            let hours = self.rules.practice.as_worked(&partly, &gear, self.calendar.date(self.now).year);
+            let cost = Money::dollars(labour.clearing_cost(&toil));
+            self.company.funds -= cost;
+            self.note(id, Some(window), |tally| {
+                tally.clearing.add(&cleared);
+                tally.powder += toil.powder;
+                tally.hours.add(&hours);
+                tally.work.add(&work);
+                tally.costs.clearing += cost;
+            });
+            let gang = &mut self.company.gangs[g];
+            gang.owed[Task::Winter as usize] += hours.total();
+            gang.owed_on = Some(id);
+            return Ok(());
+        }
+        while let Some((a, b)) = next(&self.jobs[index], &self.jobs[index].sounded) {
+            if self.spoil_full() {
+                return Err(JobStatus::SpoilFull);
+            }
+            let mut to = b.min(a + self.rules.stride);
+            for other in self.company.gangs.iter().enumerate().filter(|(i, o)| *i != g && o.at == Some(id)) {
+                if let Some(mark) = other.1.face.map(|s| along(end, length, s, s).0).filter(|m| *m > a + EPS) {
+                    to = to.min(mark);
+                }
+            }
+            let window = along(end, length, a, to);
+            add_span(&mut self.jobs[index].sounded, window);
+            let due = profile.between(window.0, window.1);
+            let earth = due.earth + due.fill;
+            if due.rock > EPS && earth <= labour.earth_in_frost * (earth + due.rock) {
+                self.grade_step(labour, g, index, end, (a, to, to), Task::Winter);
+                return Ok(());
+            }
+        }
+        Err(JobStatus::Frozen)
+    }
+
+    /// Clears and digs from `face` to `to`, measured from `end`, with ungraded ground as far
+    /// as `limit`, or bores there, and has the gang owe the man-hours for it.
+    fn grade_step(
+        &mut self,
+        labour: &Labour,
+        g: usize,
+        index: usize,
+        end: End,
+        (face, to, limit): (f64, f64, f64),
+        task: Task,
+    ) {
+        let id = self.jobs[index].edge;
+        let Some(edge) = self.track.edge(id) else { return };
+        let (length, node_a, node_b) = (edge.segment.length, edge.a, edge.b);
+        let tunnels = tunnels(&edge.structures, length, end);
         self.begin(index, end);
         let window = along(end, length, face, to);
         let gear = labour.equipment(self.company.gangs[g].outfit);
@@ -1499,8 +1697,8 @@ impl World {
         // Trees and rocks ahead of the face are seen to first, no further than the next
         // tunnel or ground already graded. Over a tunnel nothing is touched.
         let mut cleared = Work::default();
-        if task == Task::Earth {
-            let limit = tunnels.iter().map(|t| t.0).filter(|t| *t > face + EPS).fold(gap.1, f64::min);
+        if task != Task::Bore {
+            let limit = tunnels.iter().map(|t| t.0).filter(|t| *t > face + EPS).fold(limit, f64::min);
             for (ahead, stage) in [(labour.clear_ahead, BROKEN), (labour.haul_ahead, HAULED)] {
                 let far = (face + ahead).max(to).min(limit);
                 cleared.add(&self.clear_to(id, along(end, length, face, far), stage));
@@ -1509,7 +1707,7 @@ impl World {
         // An end gets a slope of its own only where there is no track or graded ground.
         let caps = Caps { start: !self.worked_at(node_a, id), end: !self.worked_at(node_b, id) };
         let digging = self.dig(index, (0.0, length), window, caps);
-        if task == Task::Earth {
+        if task != Task::Bore {
             cleared.add(&self.clear_worked(id, window, digging.slopes));
         }
 
@@ -1551,10 +1749,13 @@ impl World {
         let hours = self.rules.practice.as_worked(&partly, &gear, year);
         let clearing_dollars = labour.clearing_cost(&clearing_toil);
         let rock_dollars = labour.rock_extra(digging.rock, &rock_toil);
+        // The price of a tunnel takes in its powder.
+        let bored = if task == Task::Bore { self.rules.bore_area * step } else { 0.0 };
+        let bore_powder = Work::in_rock(bored).toil(&clearing).powder;
         self.company.funds -= Money::dollars(digging.dollars + clearing_dollars + rock_dollars + built.dollars);
         self.note(id, Some(window), |tally| {
             tally.clearing.add(&cleared);
-            tally.powder += clearing_toil.powder + rock_toil.powder;
+            tally.powder += clearing_toil.powder + rock_toil.powder + bore_powder;
             tally.hours.add(&hours);
             tally.work.add(&work);
             tally.materials.add(built.materials);
@@ -1567,10 +1768,8 @@ impl World {
 
         add_span(&mut self.jobs[index].spans, window);
         let gang = &mut self.company.gangs[g];
-        gang.face = Some(flip(to));
         gang.owed[task as usize] += hours.total();
         gang.owed_on = Some(id);
-        Ok(())
     }
 
     /// Whether open track, or ground graded for other track, comes to a node.

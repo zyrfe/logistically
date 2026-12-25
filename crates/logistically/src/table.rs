@@ -158,6 +158,8 @@ pub enum Part {
     Title(String, Vec<Button>),
     Head(String),
     Text(Words),
+    /// The same in the size of a table's letters, for a narrow panel.
+    Small(Words),
     Buttons(Vec<Button>),
     /// Room between one matter and the next.
     Gap,
@@ -228,6 +230,7 @@ fn draw(commands: &mut Commands, stack: Entity, part: Part) -> Drawn {
             write(commands, entity, &Words::toned(text, Tone::Heading), palette::HEAD);
         }
         Part::Text(words) => write(commands, entity, words, palette::BODY),
+        Part::Small(words) => write(commands, entity, words, palette::SMALL),
         Part::Gap => {
             commands.entity(entity).insert(Node { height: px(2), ..default() });
         }
@@ -266,6 +269,7 @@ fn amend(commands: &mut Commands, drawn: &mut Drawn, part: Part) {
         (_, Part::Title(text, buttons)) => title(commands, drawn.entity, text, buttons),
         (_, Part::Head(text)) => write(commands, drawn.entity, &Words::toned(text, Tone::Heading), palette::HEAD),
         (_, Part::Text(words)) => write(commands, drawn.entity, words, palette::BODY),
+        (_, Part::Small(words)) => write(commands, drawn.entity, words, palette::SMALL),
         (_, Part::Chart(chart)) => {
             commands.entity(drawn.entity).insert(chart.clone());
         }
@@ -369,7 +373,7 @@ pub fn spawn_button(commands: &mut Commands, parent: Entity, button: &Button) ->
 
 /// The box a cell of a column is drawn in.
 fn frame(column: &Column) -> Node {
-    let letters = |n: usize| (n as f32 * palette::SMALL * palette::LETTER).ceil();
+    let letters = |n: usize| ((n as f32 + 0.5) * palette::SMALL * palette::LETTER).ceil();
     let justify_content = if column.right { JustifyContent::FlexEnd } else { JustifyContent::FlexStart };
     match column.wide {
         Wide::Letters(n) => Node { width: px(letters(n)), flex_shrink: 0.0, justify_content, ..default() },

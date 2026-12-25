@@ -744,6 +744,8 @@ impl Simulation {
                     let bound = bound.map_or_else(|| "where it is bound".into(), |name| format!("to {name}"));
                     let why = if self.weather.any_shut() {
                         "while snow shuts the line; it goes on when the line is open"
+                    } else if self.line_is_shut() {
+                        "while the line is shut; it goes on when that is open"
                     } else {
                         "along the track; lay a line there or give it another route"
                     };
@@ -802,9 +804,13 @@ pub(crate) fn quantity_words(quantity: f64, goods: &logistically_core::Commodity
     let (unit, name) = (unit_name(goods.unit), goods.name.to_lowercase());
     // People are counted, not measured: "60 passengers", not "60 passengers of passengers".
     if unit.trim() == name {
-        format!("{quantity:.0}{unit}")
-    } else {
-        format!("{quantity:.0}{unit} of {name}")
+        return format!("{quantity:.0}{unit}");
+    }
+    match goods.unit {
+        // A bag of mail is no tonnes at all.
+        logistically_core::Unit::Tonne if quantity < 0.95 => format!("{:.0} kg of {name}", quantity * 1000.0),
+        _ if quantity < 9.95 => format!("{quantity:.1}{unit} of {name}"),
+        _ => format!("{quantity:.0}{unit} of {name}"),
     }
 }
 

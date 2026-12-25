@@ -28,6 +28,9 @@ struct Rails {
     snow: f64,
     /// Snow lying in the fields beside it when last looked at, metres.
     beside: f64,
+    /// Snow the wind has drifted onto the rails besides, metres, and over how many.
+    drifted: f64,
+    drifted_over: f64,
     /// Too deep for a train to push through.
     shut: bool,
     /// Section men have been at it since it was shut.
@@ -35,6 +38,21 @@ struct Rails {
     /// Hours the rail stays wet from the last rain, and iced from the last freeze.
     wet: f64,
     iced: f64,
+}
+
+impl Rails {
+    /// The deepest snow on the rails, and how much of the stretch it lies on.
+    fn depth(&self) -> f64 {
+        self.snow + self.drifted
+    }
+
+    fn lies_over(&self) -> f64 {
+        if self.drifted > self.snow { self.drifted_over } else { self.reach }
+    }
+
+    fn sweep(&mut self) {
+        (self.snow, self.drifted, self.iced) = (0.0, 0.0, 0.0);
+    }
 }
 
 /// The sky over one stretch of track this hour.
@@ -67,6 +85,15 @@ impl LineWeather {
 
     pub fn any_shut(&self) -> bool {
         self.shut_since.is_some()
+    }
+
+    /// The wind has laid so many metres of snow over some of a stretch. Drifts on one
+    /// stretch lie side by side, not one on the other.
+    pub fn drift_on_to(&mut self, edge: EdgeId, depth: f64, over: f64) {
+        if let Some(rails) = self.rails.get_mut(&edge) {
+            rails.drifted_over = if rails.drifted > 0.0 { rails.drifted_over.max(over) } else { over };
+            rails.drifted = rails.drifted.max(depth);
+        }
     }
 
     /// A stretch was cut in two by a switch: what lay on it lies on both parts.
@@ -195,11 +222,11 @@ impl Simulation {
         let mut view = LineWeatherView { shut: 0.0, slowed: 0.0, deepest: 0.0, iced: 0.0, spent: Money::ZERO, words: String::new() };
         for (edge, rails) in &self.weather.rails {
             let Some(whole) = net.edge(*edge).map(|e| e.length()) else { continue };
-            let length = rails.reach.min(whole);
-            view.deepest = view.deepest.max(rails.snow * 100.0);
+            let length = rails.lies_over().min(whole);
+            view.deepest = view.deepest.max(rails.depth() * 100.0);
             if rails.shut {
                 view.shut += length;
-            } else if rails.snow > self.rules.snow_slows_from {
+            } else if rails.depth() > self.rules.snow_slows_from {
                 view.slowed += length;
             }
             if rails.iced > 0.0 {
@@ -261,6 +288,8 @@ impl Simulation {
             }
         }
         self.weather.rails.extend(new);
+        self.finish_renewals(now);
+        self.run_strikes(now);
         let was_shut = self.weather.any_shut();
         let r = &self.rules;
         for Seen { edge, c, .. } in &seen {
@@ -270,6 +299,7 @@ impl Simulation {
             rails.snow =
                 (rails.snow + (c.snow_depth - rails.beside).max(0.0) * rails.drift).min(c.snow_depth * rails.drift);
             rails.beside = c.snow_depth;
+            rails.drifted = (rails.drifted - c.temperature.max(0.0) * r.drift_thaws).max(0.0);
             let raining = c.precipitation > 0.0 && !c.snowing();
             rails.wet = if raining { r.rail_dries_hours } else { (rails.wet - 1.0).max(0.0) };
             rails.iced = match c.temperature {
@@ -280,7 +310,7 @@ impl Simulation {
                 }
                 _ => (rails.iced - 1.0).max(0.0),
             };
-            if rails.snow > r.snow_shuts_from {
+            if rails.depth() > r.snow_shuts_from {
                 rails.shut = true;
             }
         }
@@ -295,12 +325,13 @@ impl Simulation {
             let rails = self.weather.rails.get_mut(edge).expect("just seen");
             // Dug right out, or melted until a train can push through.
             let clear_at = if rails.dug { r.snow_slows_from } else { r.snow_shuts_from };
-            if rails.shut && rails.snow <= clear_at {
+            if rails.shut && rails.depth() <= clear_at {
                 (rails.shut, rails.dug) = (false, false);
             }
             conditions.push((*edge, condition(r, rails, c)));
         }
-        self.weather.any = conditions.iter().any(|(_, c)| *c != EdgeCondition::default());
+        self.weather.any = conditions.iter().any(|(_, c)| *c != EdgeCondition::default()) || self.line_is_shut();
+        self.shut_and_slow(&mut conditions);
         if let Err(error) = self.line.railway.set_conditions(conditions) {
             let why = rail_refusal(error);
             self.note(format!("The weather could not be told to the trains. {why}"));
@@ -321,6 +352,31 @@ impl Simulation {
             }
             for train in stale {
                 self.keep_bookings_true(train);
+            }
+        }
+    }
+
+    /// Adds to the hour's weather what strikes, wear and renewals do to the line.
+    fn shut_and_slow(&mut self, conditions: &mut [(EdgeId, EdgeCondition)]) {
+        if self.upkeep.take_changed() {
+            // As soon as the weather leaves them alone, trains are timed afresh.
+            self.services.values_mut().for_each(|s| s.planned_in_weather = true);
+        }
+        let mut told: BTreeMap<EdgeId, bool> = BTreeMap::new();
+        for (edge, shut) in self.struck_track().map(|e| (e, true)).chain(self.upkeep.track()) {
+            if let Some(edge) = self.line.rail_edge(edge) {
+                *told.entry(edge).or_default() |= shut;
+            }
+        }
+        if told.is_empty() {
+            return;
+        }
+        let slow = self.rules.upkeep.worn_speed;
+        for (edge, now) in conditions {
+            match told.get(edge) {
+                Some(true) => now.closed = true,
+                Some(false) => now.speed_limit = Some(now.speed_limit.map_or(slow, |v| v.min(slow))),
+                None => {}
             }
         }
     }
@@ -349,7 +405,7 @@ impl Simulation {
     }
 
     /// Whether any train has somewhere to go: nobody digs out a line for no train.
-    fn trains_want_the_line(&self) -> bool {
+    pub(crate) fn trains_want_the_line(&self) -> bool {
         !self.services.is_empty() || !self.couplings.is_empty() || (self.line.shuttle && self.line.works_train.is_some())
     }
 
@@ -370,6 +426,16 @@ impl Simulation {
         let mut left = whole;
         for Seen { edge, length, .. } in shut {
             let rails = self.weather.rails.get_mut(edge).expect("just seen");
+            let drift = rails.drifted_over.min(*length) * self.rules.snow_cut_width;
+            if rails.drifted > 0.0 && drift > 0.0 {
+                let dug = (rails.drifted * drift).min(left);
+                rails.drifted = (rails.drifted - dug / drift).max(0.0);
+                rails.dug = true;
+                left -= dug;
+                if left <= 0.0 {
+                    break;
+                }
+            }
             let area = rails.reach.min(*length) * self.rules.snow_cut_width;
             let dug = (rails.snow * area).min(left);
             rails.snow = (rails.snow - dug / area).max(0.0);
@@ -389,16 +455,16 @@ impl Simulation {
     fn tell_of_shutting(&mut self, now: GameTime, seen: &[Seen]) {
         let shut: Vec<(&Seen, Rails)> =
             seen.iter().map(|s| (s, self.weather.rails[&s.edge])).filter(|(_, rails)| rails.shut).collect();
-        let Some((worst, rails)) = shut.iter().max_by(|a, b| a.1.snow.total_cmp(&b.1.snow)) else {
+        let Some((worst, rails)) = shut.iter().max_by(|a, b| a.1.depth().total_cmp(&b.1.depth())) else {
             return;
         };
-        let metres: f64 = shut.iter().map(|(s, rails)| rails.reach.min(s.length)).sum();
+        let metres: f64 = shut.iter().map(|(s, rails)| rails.lies_over().min(s.length)).sum();
         let next = if self.trains_want_the_line() {
             "Section men are out with shovels."
         } else {
             "No train needs it, so nobody is sent to dig."
         };
-        let (depth, place) = (rails.snow * 100.0, self.beside(worst.at));
+        let (depth, place) = (rails.depth() * 100.0, self.beside(worst.at));
         self.weather.shut_since = Some(now);
         self.note(format!("Snow has shut the line: {metres:.0} m of it, with {depth:.0} cm on the rails {place}. {next}"));
     }
@@ -432,7 +498,7 @@ impl Simulation {
             }
             for piece in railway.train_extent(train).iter().flat_map(|e| &e.pieces) {
                 if let Some(rails) = self.weather.rails.get_mut(&piece.de.edge).filter(|r| !r.shut) {
-                    (rails.snow, rails.iced) = (0.0, 0.0);
+                    rails.sweep();
                 }
             }
         }
@@ -446,7 +512,7 @@ impl Simulation {
         }
         for stretch in self.way(from, to).unwrap_or_default() {
             if let Some(rails) = self.weather.rails.get_mut(&stretch.edge).filter(|r| !r.shut) {
-                (rails.snow, rails.iced) = (0.0, 0.0);
+                rails.sweep();
             }
         }
     }
@@ -455,9 +521,9 @@ impl Simulation {
 /// How trains may run over a stretch in this weather.
 fn condition(r: &crate::Rules, rails: &Rails, c: &Conditions) -> EdgeCondition {
     let mut now = EdgeCondition { closed: rails.shut, ..EdgeCondition::default() };
-    if rails.snow > r.snow_slows_from {
+    if rails.depth() > r.snow_slows_from {
         // From the speed of a goods train down to a crawl, in steps a driver would be told.
-        let share = ((rails.snow - r.snow_slows_from) / (r.snow_shuts_from - r.snow_slows_from)).clamp(0.0, 1.0);
+        let share = ((rails.depth() - r.snow_slows_from) / (r.snow_shuts_from - r.snow_slows_from)).clamp(0.0, 1.0);
         let speed = r.snow_speed + (r.snow_crawl - r.snow_speed) * share;
         now.speed_limit = Some((speed * 2.0).ceil() / 2.0);
     }

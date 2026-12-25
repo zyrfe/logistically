@@ -43,12 +43,12 @@ const TRIES: usize = 40;
 /// Steepest ground a town or works is put on.
 const MAX_SLOPE: f32 = 0.12;
 
-const NAME_STARTS: &[&str] = &[
+pub(crate) const NAME_STARTS: &[&str] = &[
     "Ash", "Bram", "Cal", "Dun", "Elm", "Fen", "Glen", "Hart", "Iver", "Kes", "Lark", "Marl",
     "Nor", "Oak", "Pell", "Quarr", "Rook", "Sedge", "Thorn", "Wil", "Yew", "Brack", "Cold",
     "Hollin",
 ];
-const NAME_ENDS: &[&str] = &[
+pub(crate) const NAME_ENDS: &[&str] = &[
     "ford", "ton", "wick", "field", "by", "dale", "stead", "water", "bridge", "well", "hurst",
     "ley", "combe", "moor", "gate", "holm",
 ];

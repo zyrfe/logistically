@@ -19,6 +19,7 @@ logistically_handling.workspace = true
 logistically_economy.workspace = true
 logistically_towns.workspace = true
 logistically_climate.workspace = true
+logistically_region.workspace = true
 
 [lints]
 workspace = true

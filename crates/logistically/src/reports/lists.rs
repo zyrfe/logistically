@@ -11,7 +11,7 @@ use crate::{
 use logistically_core::Money;
 use logistically_land::ProjectState;
 use logistically_rail::TrainStatus;
-use logistically_sim::{AidState, SiteId, SiteRole};
+use logistically_sim::{AidState, Limit, SiteId, SiteRole};
 
 fn text(words: impl Into<String>) -> (Key, Cell) {
     let words = words.into();
@@ -24,6 +24,18 @@ fn figure(value: f64, words: impl Into<String>) -> (Key, Cell) {
 
 fn nothing() -> (Key, Cell) {
     (Key::None, toned("-", Tone::Quiet))
+}
+
+/// What holds a works back, in a word or two: amber where the railway can mend it.
+pub fn held_by(limit: Limit) -> (&'static str, Tone) {
+    match limit {
+        Limit::Plant => ("nothing", Tone::Good),
+        Limit::Hands => ("hands", Tone::Plain),
+        Limit::Inputs => ("supplies", Tone::Warn),
+        Limit::Transport => ("transport", Tone::Warn),
+        Limit::Customers => ("customers", Tone::Plain),
+        Limit::Deposit => ("its deposit", Tone::Plain),
+    }
 }
 
 pub fn trains(view: &View) -> Made {
@@ -120,7 +132,7 @@ pub fn stations(view: &View) -> Made {
             .collect();
         // Any store nearly full is worth a look before it stops a works.
         let full = terminal.stores.iter().any(|s| s.held.capacity.is_some_and(|most| most > 0.0 && s.held.quantity > 0.9 * most));
-        let services: Vec<_> = terminal.serves.iter().filter_map(|site| sim.place_service(*site)).collect();
+        let services: Vec<_> = terminal.serves.iter().filter_map(|site| view.served.place(sim, *site)).collect();
         let waited = services.iter().flat_map(|s| &s.goods).filter_map(|g| g.waited_days).reduce(f64::max);
         let calls = services.iter().map(|s| s.calls_a_week).reduce(f64::max);
         let ours = |site: SiteId| site == terminal.site || terminal.serves.contains(&site);
@@ -170,12 +182,13 @@ pub fn industry(view: &View) -> Made {
             Column::words("Business", 25),
             Column::words("Kind", 14),
             Column::figure("Ran at", 7).tip("Share of its plant's full output, last month"),
-            Column::rest("What holds it back", 28),
+            Column::words("Held back by", 12).tip("What cost it most last month. Amber is what trains can mend"),
+            Column::rest("How it stands", 22),
             Column::figure("Carried", 8).tip("Share of what it needs moved that the railway moves"),
             Column::words("Terms", 12),
             Column::figure("Away", 8).tip("From where the company began"),
         ],
-        (6, false),
+        (7, false),
     );
     for site in sim.sites().into_iter().filter(|s| s.role == SiteRole::Works) {
         if view.desk.served && site.served_by.is_none() {
@@ -208,6 +221,10 @@ pub fn industry(view: &View) -> Made {
                 text(site.name.clone()),
                 text(site.what.clone()),
                 month.map_or_else(nothing, |m| figure(m.ran, share(m.ran))),
+                month.map_or_else(nothing, |m| {
+                    let (what, tone) = held_by(m.limit);
+                    (word(what), toned(what, tone))
+                }),
                 text(held),
                 carried.map_or_else(nothing, |part| figure(part, share(part.min(1.0)))),
                 (word(terms.0), toned(terms.0, terms.1)),
@@ -464,6 +481,10 @@ pub fn contracts(view: &View) -> Vec<Part> {
             Column::figure("Ends", 11),
         ];
         parts.push(Part::Table { columns, sorted: None, lines });
+    }
+    if let Some(mail) = sim.mail_view() {
+        parts.push(Part::Head("The mail".into()));
+        parts.push(Part::Text(Words::new(mail.words)));
     }
     parts.push(Part::Buttons(vec![
         Button::new("Offer to carry the mail", Act::MailContract)

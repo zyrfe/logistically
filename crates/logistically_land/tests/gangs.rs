@@ -3,7 +3,7 @@
 //! with, and forecasts that come true.
 use logistically_core::{Conditions, GameTime, Money, Sky, Span, Steady, TimeOfDay, Weekdays};
 use logistically_land::{
-    Anchor, EdgeId, EdgeState, Event, GangId, GangStatus, JobStatus, Outfit, OutfitId, Rules, WorkPattern, World,
+    Anchor, Cover, CoverRules, EdgeId, EdgeState, Event, GangId, GeologyRules, GangStatus, JobStatus, Outfit, OutfitId, Rules, WorkPattern, World,
     alignment::direction,
 };
 
@@ -181,7 +181,7 @@ fn frozen_ground_stops_the_digging_but_track_goes_down_on_what_is_graded() {
     let edge = order(&mut world, 1, 1500.0)[0];
     let frost = always(Conditions { frozen: true, temperature: -8.0, ..Conditions::FAIR });
     world.advance_under(at(0, 12), &frost);
-    assert_eq!(world.jobs[0].status, JobStatus::Frozen);
+    assert_eq!(world.jobs[0].status, JobStatus::Working, "there are trees to fell");
     assert_eq!(moved(&world), 0.0);
     // Two gangs in fair weather grade ahead of the rails; then the frost comes.
     world.hire_gang(40).unwrap();
@@ -193,6 +193,66 @@ fn frozen_ground_stops_the_digging_but_track_goes_down_on_what_is_graded() {
     assert_eq!(world.jobs[0].status, JobStatus::Frozen);
     let EdgeState::Building { progress, .. } = world.track.edge(edge).unwrap().state else { panic!() };
     assert_eq!(progress, world.jobs[0].graded(), "every metre graded up to the first gap has its rails");
+}
+
+#[test]
+fn in_frost_a_gang_fells_and_clears_and_does_not_dig() {
+    let mut world = world(1);
+    // Three pieces, so that it must go on from one to the next.
+    let edges = order(&mut world, 3, 900.0);
+    let frost = always(Conditions { frozen: true, temperature: -8.0, ..Conditions::FAIR });
+    world.advance_under(at(60, 12), &frost);
+    let felled = |world: &World| -> Vec<u32> {
+        edges.iter().map(|e| world.track.edge(*e).unwrap().tally.clearing.fell.iter().sum()).collect()
+    };
+    let winter = felled(&world);
+    for edge in &edges {
+        let tally = &world.track.edge(*edge).unwrap().tally;
+        assert_eq!((tally.earth + tally.fill, tally.clearing.grub.iter().sum::<u32>()), (0.0, 0));
+        assert!(tally.hours.clearing > 0.0 || tally.clearing.fell.iter().sum::<u32>() == 0);
+    }
+    assert!(world.jobs.iter().any(|j| j.status == JobStatus::Frozen));
+    // At the thaw the way is clear, and it is open sooner than if nothing had been done.
+    let mut late = self::world(1);
+    order(&mut late, 3, 900.0);
+    late.now = world.now;
+    let sky = Steady::default();
+    let (ready, late) = (finish(&mut world, &sky), finish(&mut late, &sky));
+    assert!(ready < late, "{ready:?} {late:?}");
+    let all = felled(&world);
+    assert!(all.iter().sum::<u32>() > 50, "there must be woods to fell: {all:?}");
+    assert!(winter.iter().zip(&all).all(|(w, a)| f64::from(*w) >= 0.9 * f64::from(*a)), "{winter:?} of {all:?}");
+}
+
+#[test]
+fn a_cutting_that_is_mostly_rock_is_dug_in_frost_and_earth_is_not() {
+    let after = |rock: bool| {
+        let mut world = world(1);
+        let depth = if rock { -1000.0 } else { 1000.0 };
+        let geology = GeologyRules {
+            thin: depth,
+            ordinary: 0.0,
+            lowland: 0.0,
+            valley: 0.0,
+            variation: 0.0,
+            bare: (10.0, 11.0),
+            ..GeologyRules::default()
+        };
+        world.cover = Cover::with_rules(1870, CoverRules::default(), geology);
+        // Straight on and well down into the ground.
+        let a = world.anchors()[0];
+        let target = a.position + direction(a.heading) * 400.0;
+        let proposal = world.propose(a.anchor, target, -9.0).unwrap();
+        assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
+        world.commit(a.anchor, &proposal).unwrap();
+        let said = world.forecast(at(30, 0), &Steady(Conditions { frozen: true, temperature: -8.0, ..Conditions::FAIR }));
+        world.advance_under(at(30, 0), &always(Conditions { frozen: true, temperature: -8.0, ..Conditions::FAIR }));
+        assert!(rock || said.job(world.jobs[0].edge).is_none_or(|j| j.finishes.is_none()));
+        (world.company.rock, world.company.cut)
+    };
+    let (rock, all) = after(true);
+    assert!(rock > 500.0 && rock > 0.99 * all, "{rock} of {all}");
+    assert_eq!(after(false), (0.0, 0.0));
 }
 
 #[test]
@@ -499,4 +559,51 @@ fn a_night_shift_belongs_to_the_day_it_starts() {
     assert!(!night.is_on(&calendar, at(2, 3)));
     assert_eq!(night.hours_a_week(), 60.0);
     assert_eq!(WorkPattern::ROUND_THE_CLOCK.hours_a_week(), 144.0);
+}
+
+#[test]
+fn gangs_work_up_to_closed_ground_and_on_once_it_is_opened() {
+    let mut world = world(1);
+    let edges = order(&mut world, 2, 400.0);
+    let sky = Steady::default();
+    assert!(world.set_closed(edges[0], vec![(300.0, 350.0), (250.0, 320.0), (390.0, 900.0)]));
+    let closed = |world: &World| world.jobs[0].closed().to_vec();
+    assert_eq!(closed(&world), [(250.0, 350.0), (390.0, 400.0)]);
+    // The forecast sees no end to it, says why, and does not take long to say so.
+    let forecast = world.forecast(at(3000, 0), &sky);
+    let job = forecast.job(edges[0]).unwrap();
+    assert!(forecast.finishes.is_none() && job.finishes.is_none());
+    assert!(job.held_up.iter().any(|h| h.why == JobStatus::NoRight), "{:?}", job.held_up);
+
+    world.advance_under(at(200, 12), &sky);
+    let job = &world.jobs[0];
+    assert_eq!(job.status, JobStatus::NoRight);
+    assert_eq!(job.graded_stretches(), [(0.0, 250.0)], "up to it and nothing beyond");
+    let Some(EdgeState::Building { from: _, progress }) = world.track.edge(edges[0]).map(|e| e.state) else { panic!() };
+    assert_eq!(progress, 250.0, "rails go down on what is graded");
+    assert_eq!(world.jobs[1].graded_stretches(), [], "nobody goes over it to what is beyond");
+    assert_eq!(world.gangs()[0].status(), GangStatus::NoWork);
+
+    // Some of it opened, and then all.
+    world.set_closed(edges[0], vec![(390.0, 400.0)]);
+    world.advance_under(at(300, 12), &sky);
+    assert_eq!(world.jobs[0].graded_stretches(), [(0.0, 390.0)]);
+    world.set_closed(edges[0], Vec::new());
+    finish(&mut world, &sky);
+    assert!(edges.iter().all(|e| world.track.edge(*e).unwrap().is_open()));
+    assert!(!world.set_closed(edges[0], Vec::new()), "there is no job there now");
+}
+
+#[test]
+fn ground_closed_from_the_start_is_not_broken_and_stays_closed_through_a_split() {
+    let mut world = world(1);
+    let edge = order(&mut world, 1, 600.0)[0];
+    world.set_closed(edge, vec![(0.0, 10.0), (400.0, 450.0)]);
+    world.advance_under(at(30, 12), &Steady::default());
+    assert_eq!(world.jobs[0].status, JobStatus::NoRight);
+    assert_eq!(moved(&world), 0.0, "nothing can be begun");
+    let (first, second, _) = world.split_edge(edge, 300.0).unwrap();
+    let closed = |world: &World, id: EdgeId| world.jobs.iter().find(|j| j.edge == id).unwrap().closed().to_vec();
+    assert_eq!(closed(&world, first), [(0.0, 10.0)]);
+    assert_eq!(closed(&world, second), [(100.0, 150.0)]);
 }

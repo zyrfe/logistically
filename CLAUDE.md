@@ -21,6 +21,9 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   any of them missing.
 - Tunable numbers (rates, costs, limits) go in one clearly named place per subsystem,
   not scattered through the logic.
+- A saved game is the simulation's state written as it stands (`logistically_sim/src/save.rs`).
+  A new type that holds state derives `Serialize` and `Deserialize`; any change to the
+  shape of what is saved needs `SAVE_VERSION` raised.
 
 ## Commands
 
@@ -41,14 +44,33 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   no steeper than that, `until:YYYY-MM-DD` runs the clock to a date, `clock:HH:MM` to a
   time of day, `press-last:WORDS` presses the last button so labelled, `loop:N:PLACE`
   plans a passing loop beside open track N metres from home toward a place); `--play FILE`
-  reads the steps from a file. `plays/opening.txt` plays a sensible opening, to 10 Aug
-  1870 with both lines open and two trains running (add `--do "until:1871-4-1,notes"` to
+  reads the steps from a file. `plays/opening.txt` plays a sensible opening, to 12 May
+  1870 with both lines open and two trains running (add `--do "until:1871-1-1,notes"` to
   run the year out); `plays/timetable.txt`, played after it, puts the camp train on a
   timetable and opens the line diagram; `plays/booking.txt`, also played after the
-  opening, books two trains on one single track, meeting at a loop; `plays/project.txt`
+  opening, books two trains on one single track, meeting at a loop; `plays/reports.txt`,
+  played after the opening, opens every report, the map, the keys and the menu;
+  `plays/project.txt`
   is a construction project
   from survey to work under way. Use `--speed paused` with the plays so that the dates
   come out the same each time. `--view`, `--at`
   and `--speed` set the camera and clock, `--fps` logs the frame rate and
   `--without woods,groundcover,lineside,places,shadows` leaves parts out to find what is
   slow (see `main.rs`).
+- `cargo run` opens at the title screen; a run with `--shot`, `--do` or `--play` goes
+  straight into a game unless `--menu` is given. `--saves DIR` keeps saved games in DIR:
+  test runs that save or load must use it, so that the player's own saves are never
+  touched (a scripted run without it uses a temporary folder and does not autosave).
+  `--size W,H` sets the window's size.
+- More script steps: `type:WORDS` types into the open field, `save:NAME` and `load:NAME`
+  save and load without the menu (`load:autosave` for an autosave), `shot:NAME` takes a
+  picture in mid-run beside the final one, and `key:` also takes `up`, `down`, `left` and
+  `right`. `plays/launcher.txt` goes from the title screen through a new game, a save and
+  Continue; give it `--menu` and an empty `--saves` folder.
+- Whatever draws the world, or remembers something about it, must let go when the world
+  is replaced: `app.add_systems(sim::Replaced, forget)`, or compare `Sim::generation()`
+  in a `Local`. The log warns of anything left over.
+- `hover:WORDS` rests the pointer on a button to show its tip (`hover:off` ends it), and
+  `scroll:N` turns the wheel over the panel under the pointer.
+- Keys: O Money, X Trains, H Stations, I Industry, P Towns, U Building, K Contracts,
+  N News, M Map, V Diagram, C Company, ? Keys, Esc Menu.

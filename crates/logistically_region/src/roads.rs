@@ -42,7 +42,7 @@ use logistically_core::{Ground, TownId};
 use network::{Groups, Network};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use survey::{Bridge, Desk, Land, Survey};
+use survey::{Bridge, Country, Desk, Land, Survey};
 use web::{Joint, Piece, Web, make_road};
 
 /// Every tunable number of the roads. Those marked *source* rest on a published figure;
@@ -201,6 +201,9 @@ pub struct Rules {
     pub wander_step: f64,
     /// How many of those sixths, to each side.
     pub wander_sides: usize,
+    /// Every how many of them the height of the ground is looked at; between, it is taken
+    /// to run evenly. Looking is most of the work of bending a road.
+    pub wander_look: usize,
     /// Rise over run that makes a piece of road count for twice its length when it is
     /// being bent.
     pub wander_grade: f64,
@@ -275,7 +278,7 @@ impl Default for Rules {
             wagon_slope: 0.4,
             trail_worse: 1.6,
             reuse: 0.6,
-            hope: 0.85,
+            hope: 1.0,
             patch: 9_000.0,
             patchy: 0.06,
             stray: 0.1,
@@ -312,6 +315,7 @@ impl Default for Rules {
             pulls: 6,
             wander_step: 300.0,
             wander_sides: 9,
+            wander_look: 3,
             wander_grade: 0.04,
             wander_patch: 1_500.0,
             wander_patchy: 0.35,
@@ -536,11 +540,21 @@ pub struct Roads {
 impl Roads {
     /// Joins the places by road. The same places, ground, water and
     /// holdings always give the same roads.
-    pub fn lay(places: &[Place], ground: &dyn Ground, waters: &dyn Waters, tenure: &dyn Tenure, half: f64, rules: &Rules) -> Roads {
+    /// The country is asked about from several threads at once, which makes no difference
+    /// to the answer.
+    pub fn lay(
+        places: &[Place],
+        ground: &(dyn Ground + Sync),
+        waters: &(dyn Waters + Sync),
+        tenure: &(dyn Tenure + Sync),
+        half: f64,
+        rules: &Rules,
+    ) -> Roads {
         let mut roads = Roads::bare(half, rules);
         for place in places {
             roads.seat(*place, ground, waters, tenure);
         }
+        roads.survey.fill(Country { ground, waters, tenure }, rules);
         let mut land = Land { survey: &mut roads.survey, ground, waters, tenure, before_claims: false, fresh: 1.0, rules };
         let mut ranked: Vec<usize> = (0..roads.seats.len()).filter(|&i| roads.seats[i].cell.is_some()).collect();
         ranked.sort_by(|&a, &b| roads.seats[b].place.people.total_cmp(&roads.seats[a].place.people).then(a.cmp(&b)));
@@ -567,7 +581,7 @@ impl Roads {
                 &mut links,
             );
         }
-        land.survey.worn = Vec::new();
+        land.survey.rest();
         roads.settle(ground, waters, tenure);
         roads
     }
@@ -926,34 +940,37 @@ fn wear_ways(land: &mut Land, desk: &mut Desk, seats: &[Seat], ranked: &[usize])
         return;
     }
     let cell = |i: usize| seats[i].cell.expect("only places with a grid point are joined").0;
-    let mut pairs: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    for part in rules.ranks.into_iter().chain([1.0]) {
-        let members = &ranked[..((ranked.len() as f64 * part).ceil() as usize).min(ranked.len())];
-        if members.len() < 2 {
-            continue;
-        }
-        let cells: Vec<u32> = members.iter().map(|&i| cell(i)).collect();
-        land.spread(desk, &cells, |_, _| false);
-        for (price, a, b) in land.borders(desk) {
-            let (a, b) = (members[a as usize], members[b as usize]);
-            pairs.insert((a.min(b), a.max(b)), rules.trade(seats[a].place.people, seats[b].place.people, price));
-        }
-    }
     land.survey.worn = vec![0.0; land.survey.size()];
+    let mut other = Desk::default();
     for _ in 0..rules.wear_rounds {
-        let mut over: BTreeMap<u32, f64> = BTreeMap::new();
-        for (&(a, b), &trade) in &pairs {
-            if trade < rules.least_trade {
-                continue;
+        let sight = land.sight();
+        // The chief towns among themselves, and everybody.
+        let by = |desk: &mut Desk, part: f64| {
+            let members = &ranked[..((ranked.len() as f64 * part).ceil() as usize).min(ranked.len())];
+            if members.len() < 2 {
+                return Vec::new();
             }
-            let Some((_, way)) = land.way(desk, cell(a), cell(b)) else { continue };
-            for step in way {
-                let (a, b) = land.survey.ends(step);
-                // Each cell on the way is the end of two of its steps.
-                for cell in [a, b] {
-                    *over.entry(cell).or_insert(0.0) += trade / 2.0;
+            let cells: Vec<u32> = members.iter().map(|&i| cell(i)).collect();
+            let mut worn: Vec<(u32, f64)> = Vec::new();
+            sight.spread(desk, &cells);
+            for (price, a, b, step) in sight.borders(desk) {
+                let people = |i: u32| seats[members[i as usize]].place.people;
+                let trade = rules.trade(people(a), people(b), price);
+                let (p, q) = sight.survey.ends(step);
+                for end in [p, q] {
+                    worn.extend(survey::traced(sight.survey, desk, end).into_iter().map(|cell| (cell, trade)));
                 }
             }
+            worn
+        };
+        let (chief, all) = std::thread::scope(|scope| {
+            let chief = scope.spawn(|| by(&mut other, rules.ranks[0]));
+            let all = by(desk, 1.0);
+            (chief.join().expect("a search does not fail"), all)
+        });
+        let mut over: BTreeMap<u32, f64> = BTreeMap::new();
+        for (cell, trade) in chief.into_iter().chain(all) {
+            *over.entry(cell).or_insert(0.0) += trade;
         }
         land.survey.worn.iter_mut().for_each(|w| *w *= rules.wear_kept);
         for (cell, wagons) in over {
@@ -977,7 +994,7 @@ fn join_neighbours(
     let cells: Vec<u32> = members.iter().map(|&i| cell(i)).collect();
     land.spread(desk, &cells, |_, _| false);
     let mut chosen: Vec<(f64, Wanted)> = Vec::new();
-    for (price, a, b) in land.borders(desk) {
+    for (price, a, b, _) in land.borders(desk) {
         let way = Wanted { price, a: members[a as usize] as u32, b: members[b as usize] as u32 };
         let needed = joined.join(way.a, way.b);
         if needed || worth_while(land.rules, seats, way, by_links(links, way)) {

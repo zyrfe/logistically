@@ -230,7 +230,15 @@ fn open_and_close(
     mut acts: MessageReader<Act>,
     tool: Res<Tool>,
     mut open: ResMut<Open>,
+    mut held: Local<Mode>,
 ) {
+    // A report over the ground would hide what a tool just taken up is for.
+    if *held != tool.mode {
+        *held = tool.mode;
+        if tool.mode != Mode::Look && matches!(open.0, Some(Filling::Report(_) | Filling::Map)) {
+            open.0 = None;
+        }
+    }
     let pressed = Report::ALL.into_iter().map(|r| (r.key().0, Filling::Report(r))).chain([(KeyCode::KeyM, Filling::Map)]);
     let mut asked: Vec<Filling> = pressed.filter(|(key, _)| keys.just_pressed(*key)).map(|(_, filling)| filling).collect();
     // The line diagram opens for some train, which it finds for itself (`diagram.rs`).

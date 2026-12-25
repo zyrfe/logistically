@@ -54,12 +54,16 @@ pub fn befalls(
         let name = |at: [f64; 2], size: f64| ((at[0] / size).floor() as i64 as u64) << 32 ^ (at[1] / size).floor() as i64 as u32 as u64;
         let when = (year as i64 as u64) << 8 ^ m as u64;
         let mut rng = Rng::new(seed).fork(when).fork(hazard.kind as u64).fork(name(hazard.at, 50.0));
+        let mut crest = None;
         let strikes = if hazard.watch.river.is_some() {
             // One flood serves a whole neighbourhood: the higher places go under only when
-            // the lower ones do.
+            // the lower ones do. The waters do not say which river is which, so a
+            // neighbourhood is a square of 32 km.
             let spot = hazard.watch.spot;
             let mut water = Rng::new(seed).fork(when).fork(0xF100D).fork(name([spot.x, spot.z], 32_000.0));
-            u32::from(water.chance(strength))
+            let strikes = u32::from(water.chance(strength));
+            crest = Some(water.unit());
+            strikes
         } else {
             poisson(usual * strength, &mut rng)
         };
@@ -71,7 +75,7 @@ pub fn befalls(
                 kind: hazard.kind,
                 hazard: i,
                 along,
-                when: rng.unit(),
+                when: crest.unwrap_or_else(|| rng.unit()),
                 size,
                 damage: Damage {
                     hours: d.hours * size,

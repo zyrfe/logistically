@@ -548,7 +548,7 @@ impl Holdings {
             }
         }
         if let Some(year) = settled {
-            titles = self.from_settler(holding, titles.remove(0), f64::from(year), first_deed, on, rules, None, true);
+            titles = self.since_settled(holding, titles.remove(0), f64::from(year), first_deed, on, rules, None, true);
         }
         for (k, (to, when)) in deeds.iter().enumerate() {
             // What went before is told by the first strip, if it had been divided.
@@ -558,7 +558,7 @@ impl Holdings {
             let next = deeds.get(k + 1).map(|d| d.1);
             let owner = match to {
                 Holder::Settler => {
-                    titles = self.from_settler(holding, title(steps), when.years(), next, on, rules, Some(k as u64), false);
+                    titles = self.since_settled(holding, title(steps), when.years(), next, on, rules, Some(k as u64), false);
                     continue;
                 }
                 Holder::Crown => Owner::Crown,
@@ -587,7 +587,7 @@ impl Holdings {
 
     /// A chain of title from the day a settler has the land.
     #[allow(clippy::too_many_arguments)]
-    fn from_settler(&self, holding: &Holding, mut title: Title, from: f64, stop: Option<When>, on: When, rules: &Rules, again: Option<u64>, first: bool) -> Vec<Title> {
+    fn since_settled(&self, holding: &Holding, mut title: Title, from: f64, stop: Option<When>, on: When, rules: &Rules, again: Option<u64>, first: bool) -> Vec<Title> {
         let lot = title.id;
         let mut rng = Rng::new(self.seed() ^ 0x6F77_6E65_7273).fork(lot.whole_number()).fork(again.map_or(0, |k| k + 1));
         // The day in the year it was taken; a deed gives its own.
@@ -612,7 +612,7 @@ impl Holdings {
             let mut known = Histories::new();
             let Some(year) = self.settled(&next, &mut known) else { return Vec::new() };
             let blank = Title { id: other, part: (0.0, 1.0), steps: Vec::new() };
-            let titles = self.from_settler(&next, blank, f64::from(year), None, on, rules, None, true);
+            let titles = self.since_settled(&next, blank, f64::from(year), None, on, rules, None, true);
             let steps = &titles[0].steps;
             let Some(k) = steps.iter().rposition(|s| s.on <= day).filter(|k| matches!(steps[*k].to, Owner::Person(_))) else { return Vec::new() };
             // When the neighbour's own land is divided, this goes whole to the first of the heirs.

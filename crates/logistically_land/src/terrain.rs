@@ -127,6 +127,27 @@ impl Terrain {
         Terrain::new(self.generator.seed)
     }
 
+    /// The same land as it is now within so many tiles of some points, and untouched
+    /// beyond: for a copy to be worked out elsewhere.
+    pub(crate) fn copy_near(&self, points: impl Iterator<Item = glam::DVec2>, tiles: i32) -> Terrain {
+        let mut copy = self.untouched();
+        let mut seen = std::collections::HashSet::new();
+        for p in points {
+            let index = |v: f64| (v / f64::from(CELL)).floor() as i32;
+            let (key, _) = split(index(p.x), index(p.y));
+            if !seen.insert(key) {
+                continue;
+            }
+            for near in (-tiles..=tiles).flat_map(|z| (-tiles..=tiles).map(move |x| (key.0 + x, key.1 + z))) {
+                if let Some(tile) = self.tiles.get(&near) {
+                    let tile = Tile { heights: tile.heights.clone(), marks: tile.marks.clone() };
+                    copy.tiles.insert(near, tile);
+                }
+            }
+        }
+        copy
+    }
+
     /// The height at a sample, in metres.
     pub fn sample(&self, ix: i32, iz: i32) -> f32 {
         let (key, at) = split(ix, iz);

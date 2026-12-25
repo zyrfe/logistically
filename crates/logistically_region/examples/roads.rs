@@ -309,7 +309,10 @@ fn main() {
             places.push(Place { id: TownId(places.len() as u32), at, people });
         }
     }
-    let rules = RoadRules::default();
+    let mut rules = RoadRules::default();
+    if let Ok(rounds) = std::env::var("WEAR") {
+        rules.wear_rounds = rounds.parse().expect("a number of rounds");
+    }
     let start = Instant::now();
     let roads = Roads::lay(&places, &ground, rivers, tenure, half, &rules);
     println!("{count} places joined in {:.2} s", start.elapsed().as_secs_f64());

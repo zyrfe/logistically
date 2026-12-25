@@ -15,6 +15,8 @@ use crate::{
     Launch,
     camera::{MainCamera, Rig},
     country::{self, Country},
+    founding::{Founding, Groundworks},
+    map::portrait::{self, Portrait},
     palette, saves,
     saves::{Listed, View},
     sim::{self, Sim, Speed},
@@ -40,6 +42,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc::TryRecvError,
     },
     thread::JoinHandle,
     time::{Instant, SystemTime},
@@ -47,6 +50,8 @@ use std::{
 
 /// The year every game starts in.
 pub const START_YEAR: i32 = 1870;
+/// Seconds the player has to stay at a seed before its towns are looked for.
+const STOPPED_AT: f32 = 0.6;
 /// Days of track-laying behind the title screen, so that there is something to look at.
 pub const BACKDROP_DAYS: i64 = 40;
 /// The clock behind the title screen: quick enough that something is seen to move.
@@ -85,7 +90,6 @@ pub enum Ask {
     /// Turn the list of saved games by a page, on or back.
     Turn(bool),
     /// Open the menu in a game, as Esc does: for a button in the game's own bar.
-    #[allow(dead_code, reason = "the bar has no such button yet")]
     Menu,
     Resume,
     Save,
@@ -172,8 +176,15 @@ pub struct Launcher {
     /// What came of the last thing asked, and whether it is bad news.
     said: Option<(String, bool)>,
     errand: Option<Errand>,
-    countries: VecDeque<(Country, Handle<Image>)>,
+    countries: VecDeque<Shown>,
     survey: Option<(u32, JoinHandle<Country>)>,
+    /// The rivers, towns and provinces of the seed on show, being found or found: the game
+    /// is given it if it is begun with that seed.
+    groundwork: Option<Groundworks<Portrait>>,
+    /// The seed on show, and since when.
+    since: (u32, Instant),
+    /// A script waits until the seed on show has its towns.
+    awaits_towns: bool,
     focus: Option<Ask>,
     /// What can be chosen on the page, in order.
     choices: Vec<Ask>,
@@ -187,6 +198,29 @@ pub struct Launcher {
     orders: VecDeque<Order>,
     /// Whether the game had no use for Esc at the start of the frame.
     idle: bool,
+}
+
+/// A country to choose, as far as it has been looked at.
+struct Shown {
+    country: Country,
+    picture: Handle<Image>,
+    towns: Towns,
+}
+
+/// Its rivers, towns and provinces.
+enum Towns {
+    /// Not found yet.
+    None,
+    /// In the picture, with the names to write on it and what there is to say.
+    Found { names: Vec<(Rect, String, bool)>, facts: Vec<String> },
+    /// They could not be found.
+    Failed,
+}
+
+impl Shown {
+    fn is_whole(&self) -> bool {
+        !matches!(self.towns, Towns::None)
+    }
 }
 
 impl Launcher {
@@ -215,6 +249,9 @@ impl Launcher {
             errand: None,
             countries: VecDeque::new(),
             survey: None,
+            groundwork: None,
+            since: (launch.seed, Instant::now()),
+            awaits_towns: false,
             focus: None,
             choices: Vec::new(),
             kept: Arc::default(),
@@ -229,7 +266,12 @@ impl Launcher {
 
     /// Whether something was asked for that has not come yet, so that a script waits.
     pub fn is_busy(&self) -> bool {
-        self.errand.is_some() || !self.orders.is_empty() || (self.page == Some(Page::NewGame) && self.country().is_none())
+        self.errand.is_some() || !self.orders.is_empty() || (self.page == Some(Page::NewGame) && self.country().is_none_or(|shown| self.awaits_towns && !shown.is_whole()))
+    }
+
+    /// Whether the world is only the title screen's backdrop.
+    pub fn at_title(&self) -> bool {
+        self.at_title
     }
 
     /// Takes an order from a script, as if the player had typed the name.
@@ -237,8 +279,13 @@ impl Launcher {
         self.orders.push_back(order);
     }
 
-    fn country(&self) -> Option<&(Country, Handle<Image>)> {
-        self.countries.iter().find(|(country, _)| country.seed == self.seed)
+    /// Has a script wait until the seed on show has its rivers, towns and provinces.
+    pub fn await_towns(&mut self) {
+        self.awaits_towns = true;
+    }
+
+    fn country(&self) -> Option<&Shown> {
+        self.countries.iter().find(|shown| shown.country.seed == self.seed)
     }
 
     fn open(&mut self, page: Page) {
@@ -503,6 +550,11 @@ fn arrive(world: &mut World) {
     };
     let began = Instant::now();
     sim::replace(world, game, speed);
+    if let Fetch::Making(seed) = &fetch
+        && let Some(groundwork) = world.resource_mut::<Launcher>().groundwork.take_if(|g| g.seed == *seed)
+    {
+        world.resource_mut::<Founding>().take_up(groundwork.handed_over());
+    }
     settle(world, view);
     info!(
         "{fetch:?}: ready in {:.0} ms, put in place in {:.0} ms",
@@ -842,26 +894,26 @@ fn any_seed(last: u32) -> u32 {
 /// Keeps a map ready for the seed on show, and then for the ones either side of it.
 fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
     if launcher.page != Some(Page::NewGame) {
+        // Kept while the game it is for is being made.
+        if !launcher.errand.as_ref().is_some_and(|errand| matches!(errand.fetch, Fetch::Making(_))) {
+            launcher.groundwork = None;
+        }
+        launcher.awaits_towns = false;
         return;
     }
+    lay_groundwork(&mut launcher, &mut images);
     if launcher.survey.as_ref().is_some_and(|(_, job)| job.is_finished())
         && let Some((seed, job)) = launcher.survey.take()
     {
         // A map that cannot be drawn is still a seed that can be passed over.
-        let mut country = job.join().unwrap_or_else(|_| Country {
+        let country = job.join().unwrap_or_else(|_| Country {
             seed,
             facts: vec!["Its map could not be drawn.".into()],
-            pixels: vec![40; country::SIDE * country::SIDE * 4],
+            home: bevy::math::DVec2::ZERO,
+            pixels: vec![40; country::SIDE * country::SIDE * 4].into(),
         });
-        let side = country::SIDE as u32;
-        let picture = images.add(Image::new(
-            Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-            TextureDimension::D2,
-            std::mem::take(&mut country.pixels),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        ));
-        launcher.countries.push_back((country, picture));
+        let picture = images.add(image(country::SIDE, country.pixels.to_vec()));
+        launcher.countries.push_back(Shown { country, picture, towns: Towns::None });
         if launcher.countries.len() > COUNTRIES {
             launcher.countries.pop_front();
         }
@@ -869,8 +921,54 @@ fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
     if launcher.survey.is_none() {
         let seed = launcher.seed;
         let wanted = [seed, seed.wrapping_add(1), seed.wrapping_sub(1)];
-        let missing = wanted.into_iter().find(|seed| launcher.countries.iter().all(|(country, _)| country.seed != *seed));
+        let missing = wanted.into_iter().find(|seed| launcher.countries.iter().all(|shown| shown.country.seed != *seed));
         launcher.survey = missing.map(|seed| (seed, std::thread::spawn(move || country::look_at(seed, START_YEAR))));
+    }
+}
+
+fn image(side: usize, pixels: Vec<u8>) -> Image {
+    Image::new(
+        Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Has the rivers, towns and provinces of the seed on show found, once the player has
+/// stopped at it, and puts them in its picture.
+fn lay_groundwork(launcher: &mut Launcher, images: &mut Assets<Image>) {
+    let seed = launcher.seed;
+    if launcher.since.0 != seed {
+        launcher.since = (seed, Instant::now());
+    }
+    if launcher.groundwork.as_ref().is_some_and(|g| g.seed != seed) {
+        launcher.groundwork = None;
+    }
+    let Some(shown) = launcher.countries.iter_mut().find(|shown| shown.country.seed == seed) else { return };
+    if shown.is_whole() {
+        return;
+    }
+    let Some(groundwork) = &launcher.groundwork else {
+        if launcher.since.1.elapsed().as_secs_f32() >= STOPPED_AT {
+            let (relief, home) = (shown.country.pixels.clone(), shown.country.home);
+            launcher.groundwork = Groundworks::begin(seed, START_YEAR, move |view| portrait::paint(view, &relief, home, MAP));
+        }
+        return;
+    };
+    match groundwork.made() {
+        Ok(portrait) => {
+            info!("The towns of seed {seed} were found in {:.1} s", groundwork.began.elapsed().as_secs_f32());
+            shown.picture = images.add(image(portrait.side, portrait.pixels));
+            shown.towns = Towns::Found { names: portrait.names, facts: portrait.facts };
+        }
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            warn!("The towns of seed {seed} could not be found");
+            shown.towns = Towns::Failed;
+            launcher.groundwork = None;
+        }
     }
 }
 
@@ -888,7 +986,8 @@ enum Item {
     /// Things at the two ends of a line, with a ruled ground.
     Entry(Vec<Item>, Vec<Item>),
     Column { items: Vec<Item>, width: Option<f32>, gap: f32 },
-    Map(Option<Handle<Image>>),
+    /// A picture of a country, with names on it.
+    Map { picture: Option<Handle<Image>>, names: Vec<(Rect, String, bool)> },
 }
 
 /// A whole page.
@@ -1086,7 +1185,19 @@ fn new_game(launcher: &Launcher, sim: &Sim, items: &mut Vec<Item>) {
         text("Type a number, or press the left and right arrows", SMALL, palette::QUIET),
     ];
     match ready {
-        Some((country, _)) => column.extend(country.facts.iter().map(|fact| text(fact, BODY, palette::PAPER))),
+        Some(shown) => {
+            column.extend(shown.country.facts.iter().map(|fact| text(fact, BODY, palette::PAPER)));
+            match &shown.towns {
+                Towns::Found { facts, .. } => column.extend(facts.iter().map(|fact| text(fact, BODY, palette::PAPER))),
+                Towns::Failed => column.push(text("Its towns could not be found.", BODY, palette::QUIET)),
+                Towns::None => {
+                    // Room is kept for what is to come, so that the buttons stay where they are.
+                    let stage = launcher.groundwork.as_ref().and_then(Groundworks::words);
+                    column.push(text(stage.unwrap_or_else(|| "Its towns are to be found...".into()), BODY, palette::QUIET));
+                    column.extend((1..portrait::FACTS).map(|_| text(" ", BODY, palette::QUIET)));
+                }
+            }
+        }
         None => column.push(text("Surveying the country...", BODY, palette::QUIET)),
     }
     // Choices to come (how hard, how much money, where to begin) go here, above the date.
@@ -1094,7 +1205,13 @@ fn new_game(launcher: &Launcher, sim: &Sim, items: &mut Vec<Item>) {
     column.extend(said(launcher));
     column.push(Item::Row(vec![button("Start the Game", Ask::Start), button("Back", Ask::Back)]));
     items.push(Item::Row(vec![
-        Item::Map(ready.map(|(_, picture)| picture.clone())),
+        Item::Map {
+            picture: ready.map(|shown| shown.picture.clone()),
+            names: match ready.map(|shown| &shown.towns) {
+                Some(Towns::Found { names, .. }) => names.clone(),
+                _ => Vec::new(),
+            },
+        },
         Item::Column { items: column, width: Some(460.0), gap: 11.0 },
     ]));
 }
@@ -1216,6 +1333,8 @@ fn build(commands: &mut Commands, root: Entity, sketch: &Sketch, choices: &mut V
             ChildOf(root),
         ));
     }
+    // Over a game the names of places would show through it, behind its own words.
+    let shade = if sketch.title { 0.88 } else { 0.98 };
     let panel = commands
         .spawn((
             Node {
@@ -1227,7 +1346,7 @@ fn build(commands: &mut Commands, root: Entity, sketch: &Sketch, choices: &mut V
                 border_radius: BorderRadius::all(px(6)),
                 ..default()
             },
-            BackgroundColor(palette::SHADE.with_alpha(0.88)),
+            BackgroundColor(palette::SHADE.with_alpha(shade)),
             ChildOf(root),
         ))
         .id();
@@ -1332,11 +1451,16 @@ fn put(commands: &mut Commands, into: Entity, item: &Item, choices: &mut Vec<Ask
             let column = commands.spawn((node, ChildOf(into))).id();
             items.iter().for_each(|item| put(commands, column, item, choices));
         }
-        Item::Map(picture) => {
+        Item::Map { picture, names } => {
             let node = Node { width: px(MAP), height: px(MAP), flex_shrink: 0.0, ..default() };
             let mut map = commands.spawn((node, BackgroundColor(Color::srgb(0.13, 0.17, 0.20)), ChildOf(into)));
             if let Some(picture) = picture {
                 map.insert(ImageNode::new(picture.clone()));
+            }
+            let map = map.id();
+            for (spot, name, province) in names {
+                let colour = if *province { palette::DRAFT } else { palette::PAPER };
+                crate::map::write_name(commands, map, *spot, name.clone(), colour);
             }
         }
     }
@@ -1480,7 +1604,7 @@ mod tests {
                     read(left, asks, words);
                     read(right, asks, words);
                 }
-                Item::Map(_) => {}
+                Item::Map { .. } => {}
             }
         }
     }

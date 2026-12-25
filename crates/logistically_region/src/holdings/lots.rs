@@ -205,7 +205,7 @@ impl Holdings {
                 self.belt_lots(i, low, high, each);
             }
         }
-        let rectangle = vec![low, DVec2::new(high.x, low.y), high, DVec2::new(low.x, high.y)];
+        let rectangle = [low, DVec2::new(high.x, low.y), high, DVec2::new(low.x, high.y)];
         for piece in 0..self.provinces.all().len() {
             let outline = self.provinces.shape(piece);
             if !shape::boxes_meet((low, high), (outline.low, outline.high)) {

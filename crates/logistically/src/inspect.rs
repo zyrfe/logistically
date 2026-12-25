@@ -4,9 +4,12 @@
 use crate::{
     camera::{MainCamera, Rig},
     palette, projects,
-    reports::Report,
+    reports::{Report, held_by},
+    served::Served,
     shell::{Filling, Shell, scrolling},
+    sheet::{Tone, Words},
     sim::Sim,
+    table::{self, Part, Stack},
     timetable,
     tool::{Mode, Route, Tool},
     track_view::ring,
@@ -29,6 +32,8 @@ const EVERY: f32 = 0.2;
 const RATE_MONTHS: u32 = 36;
 /// Per cent more than a business offers that the panel can ask for.
 const ASK_MORE: u8 = 15;
+/// Journeys to other towns told of on a town's card.
+const MOST_TOLD: usize = 4;
 /// Houses in a company town ordered from the panel.
 const COMPANY_HOUSES: u32 = 20;
 
@@ -63,8 +68,24 @@ struct Row;
 /// What the panel shows for one thing.
 struct Card {
     title: String,
-    body: String,
+    body: Words,
     actions: Vec<(String, Act)>,
+}
+
+impl From<String> for Words {
+    fn from(text: String) -> Words {
+        Words::new(text)
+    }
+}
+
+impl std::ops::AddAssign<&str> for Words {
+    /// Goes on in the plain colour.
+    fn add_assign(&mut self, more: &str) {
+        match self.0.last_mut() {
+            Some((text, Tone::Plain)) => *text += &plain(more),
+            _ => self.0.push((plain(more), Tone::Plain)),
+        }
+    }
 }
 
 /// How wide the panel is.
@@ -110,14 +131,7 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
     .id();
     // The words move under the name of the thing; what can be done with it stays in reach.
     let inside = scrolling(&mut commands, panel);
-    commands.spawn((
-        Body,
-        Text::new(""),
-        Node { flex_shrink: 0.0, ..default() },
-        TextFont::from_font_size(palette::SMALL),
-        TextColor(palette::PAPER),
-        ChildOf(inside),
-    ));
+    commands.spawn((Body, Stack::default(), table::column(), ChildOf(inside)));
     commands.spawn((
         Row,
         Buttons::default(),
@@ -397,7 +411,13 @@ fn act(
                 Err(why) => why.0,
             }),
             Act::Timetable(ask) => timetable::act(ask, &mut times, &mut sim),
-            Act::Project(ask) => projects::act(ask, &mut desk, &mut selection, &mut tool, &mut sim),
+            Act::Project(ask) => {
+                let said = projects::act(ask, &mut desk, &mut selection, &mut tool, &mut sim);
+                if let Some(at) = desk.take_look() {
+                    rig.focus = ground(&sim, at);
+                }
+                said
+            }
             // The diagram reads these for itself.
             Act::Diagram(_) => None,
             // The launcher, the frame, the reports, the map and the plots carry these out.
@@ -477,8 +497,9 @@ fn describe(
     sim: Res<Sim>,
     tool: Res<Tool>,
     mut inspector: Single<&mut Node, With<Inspector>>,
-    mut title: Single<&mut Text, (With<Title>, Without<Body>)>,
-    mut body: Single<&mut Text, (With<Body>, Without<Title>)>,
+    served: Res<Served>,
+    mut title: Single<&mut Text, With<Title>>,
+    mut body: Single<(Entity, &mut Stack), With<Body>>,
     mut row: Single<(Entity, &mut Buttons), With<Row>>,
     mut next: Local<f32>,
     mut usual: Local<Option<(u32, SiteId, String)>>,
@@ -491,8 +512,8 @@ fn describe(
     let card = match selection.pick {
         // Projects have a panel of their own, in the same place.
         _ if projects::has_panel(&selection) => None,
-        Some(Pick::Train(train)) => train_card(&sim, &tool, &selection, &times, train),
-        Some(Pick::Site(site)) => site_card(&sim, &selection, &form, site),
+        Some(Pick::Train(train)) => train_card(&sim, &served, &tool, &selection, &times, train),
+        Some(Pick::Site(site)) => site_card(&sim, &served, &selection, &form, site),
         Some(Pick::Project(_)) | None => None,
     };
     let display = if card.is_some() { Display::Flex } else { Display::None };
@@ -517,18 +538,17 @@ fn describe(
         card.body += &format!("\n\nWeather: {now}\n{outlook}");
     }
     card.actions.push(("Close".into(), Act::Deselect));
-    let (heading, words) = (plain(&card.title), plain(&card.body));
+    let heading = plain(&card.title);
     if ***title != heading {
         ***title = heading;
     }
-    if ***body != words {
-        ***body = words;
-    }
+    let (entity, stack) = &mut *body;
+    table::fill(&mut commands, *entity, stack, vec![Part::Small(card.body)]);
     let (entity, buttons) = &mut *row;
     offer(&mut commands, *entity, buttons, card.actions);
 }
 
-fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::Form, train: TrainId) -> Option<Card> {
+fn train_card(sim: &Sim, served: &Served, tool: &Tool, selection: &Selection, times: &timetable::Form, train: TrainId) -> Option<Card> {
     let railway = &sim.line.railway;
     let vehicles = railway.train_vehicles(train)?;
     let view = sim.train_view(train)?;
@@ -607,7 +627,7 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::
             body += &format!("\n  {run}");
         }
     }
-    let title = if Some(train) == sim.line.works_train { "Works train".to_string() } else { view.name.clone() };
+    let title = if Some(train) == sim.line.works_train { format!("{} (works train)", view.name) } else { view.name.clone() };
 
     let mut actions = Vec::new();
     if tool.mode == Mode::Route && tool.route.as_ref().is_some_and(|route| route.train == train) {
@@ -620,10 +640,10 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::
         actions.push(("Set this route".into(), Act::RouteDone));
         actions.push(("Take one back".into(), Act::RouteUndo));
         actions.push(("Cancel".into(), Act::Take(Mode::Route)));
-        return Some(Card { title, body, actions });
+        return Some(Card { title, body: body.into(), actions });
     }
-    if let Some((body, actions)) = timetable::page(sim, times, train) {
-        return Some(Card { title: format!("{title}: timetable"), body, actions });
+    if let Some((body, actions)) = timetable::page(sim, served, times, train) {
+        return Some(Card { title: format!("{title}: timetable"), body: body.into(), actions });
     }
     actions.push(if selection.follow {
         ("Stop following".into(), Act::Follow(false))
@@ -639,7 +659,7 @@ fn train_card(sim: &Sim, tool: &Tool, selection: &Selection, times: &timetable::
         let n = cut.vehicles.len();
         actions.push((format!("Collect {n} wagon{}", if n == 1 { "" } else { "s" }), Act::Collect(train, id)));
     }
-    Some(Card { title, body, actions })
+    Some(Card { title, body: body.into(), actions })
 }
 
 /// Why a train last stalled, as the company's log has it.
@@ -648,11 +668,11 @@ fn why_stalled(sim: &Sim, train: TrainId) -> Option<String> {
     sim.log().iter().rev().find(|line| line.text.starts_with(&begins)).map(|line| line.text.clone())
 }
 
-fn site_card(sim: &Sim, selection: &Selection, form: &OrderForm, id: SiteId) -> Option<Card> {
+fn site_card(sim: &Sim, served: &Served, selection: &Selection, form: &OrderForm, id: SiteId) -> Option<Card> {
     let site = sim.site_view(id)?;
     let mut card = match site.role {
-        SiteRole::Works => works_card(sim, selection, &site),
-        SiteRole::Market(town) => town_card(sim, &site, town)?,
+        SiteRole::Works => works_card(sim, served, selection, &site),
+        SiteRole::Market(town) => town_card(sim, served, &site, town)?,
         SiteRole::Terminal(terminal) => terminal_card(sim, terminal)?,
         SiteRole::Depot => company_card(sim, form, selection.page),
     };
@@ -660,8 +680,8 @@ fn site_card(sim: &Sim, selection: &Selection, form: &OrderForm, id: SiteId) -> 
     Some(card)
 }
 
-fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
-    let mut body = format!("{}: {}", site.what, site.state.to_lowercase());
+fn works_card(sim: &Sim, served: &Served, selection: &Selection, site: &SiteView) -> Card {
+    let mut body = Words::new(format!("{}: {}", site.what, site.state.to_lowercase()));
     if site.owned_by_player {
         body += "   (the company's own)";
     }
@@ -675,6 +695,7 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
             sim.rules.serve_reach / 1000.0
         ),
     };
+    body = how_it_runs(sim, served, site, body);
     if !site.holds.is_empty() {
         body += "\n\nIn its own store:";
         for held in &site.holds {
@@ -748,15 +769,65 @@ fn works_card(sim: &Sim, selection: &Selection, site: &SiteView) -> Card {
     Card { title: site.name.clone(), body, actions }
 }
 
-fn town_card(sim: &Sim, site: &SiteView, id: TownId) -> Option<Card> {
+/// How a works ran and what held it back, what its owners look for before they put in more
+/// plant, and how the railway serves it; for a business not yet built, what service its
+/// owners want to see first.
+fn how_it_runs(sim: &Sim, served: &Served, site: &SiteView, mut body: Words) -> Words {
+    let record = sim.works_record(site.id);
+    // The last is the month now running, which says little until it is over.
+    let whole = record.len().checked_sub(2).and_then(|i| record.get(i));
+    if let Some(month) = whole.or(record.last()) {
+        let (what, tone) = held_by(month.limit);
+        let so_far = if whole.is_some() { "" } else { " so far" };
+        body = body
+            .then("\n\nHeld back by: ", Tone::Heading)
+            .then(what, tone)
+            .then(format!("\n{}{so_far}: {}", month.month, month.words), Tone::Plain);
+    }
+    match sim.plant_view(site.id) {
+        Some(plant) if plant.enlarging.is_none() && !plant.checks.is_empty() => {
+            body = body.then(format!("\n\nBefore it puts in more plant, for {}:", plant.cost), Tone::Heading);
+            for check in &plant.checks {
+                let (tick, tone) = if check.met { ("[x]", Tone::Good) } else { ("[ ]", Tone::Quiet) };
+                body = body.then(format!("\n{tick} "), tone).then(check.words.clone(), Tone::Plain);
+            }
+        }
+        Some(plant) => body += &format!("\n\n{}", plant.words),
+        None => {
+            let needs = sim.service_needs(site.id);
+            if !needs.is_empty() {
+                body = body.then("\n\nWhat its owners want before they build:", Tone::Heading);
+                for need in &needs {
+                    body += &format!("\n  {}.", need.words.trim_end_matches('.'));
+                }
+            }
+        }
+    }
+    service_told(sim, served, site.id, body)
+}
+
+/// How often trains call for a place, and what they find room for.
+fn service_told(sim: &Sim, served: &Served, site: SiteId, mut body: Words) -> Words {
+    if let Some(service) = served.place(sim, site) {
+        body = body.then("\n\nIts trains", Tone::Heading);
+        body += &format!("\n{}", service.words);
+        for goods in &service.goods {
+            body += &format!("\n  {}: {}", goods.name, goods.words);
+        }
+    }
+    body
+}
+
+fn town_card(sim: &Sim, served: &Served, site: &SiteView, id: TownId) -> Option<Card> {
     let town = sim.towns().into_iter().find(|t| t.id == id)?;
-    let mut body = format!(
+    let mut body: Words = format!(
         "{}: {:.0} people in {:.0} households\n{:.0}% of its hands are without work",
         town.kind,
         town.population,
         town.households,
         town.unemployment * 100.0
-    );
+    )
+    .into();
     if town.wanted >= 1.0 {
         body += &format!("\n{:.0} people would come if there were room and work", town.wanted);
     }
@@ -784,6 +855,22 @@ fn town_card(sim: &Sim, site: &SiteView, id: TownId) -> Option<Card> {
         body += &format!("\n\nAID: {}", aid_words(&offer));
         if offer.state == AidState::Open {
             actions.push(("Accept its aid".into(), Act::AcceptAid(id)));
+        }
+    }
+    body = service_told(sim, served, site.id, body);
+    let journeys: Vec<_> = served.pairs(sim).into_iter().filter(|p| p.from == id).collect();
+    if !journeys.is_empty() {
+        body = body.then("\n\nJourneys from here", Tone::Heading);
+        for pair in journeys.iter().take(MOST_TOLD) {
+            body += &format!("\n  {}", pair.words);
+        }
+    }
+    let market = sim.market_view(id);
+    if !market.is_empty() {
+        body = body.then("\n\nIts dealers", Tone::Heading);
+        for goods in &market {
+            let short = goods.unsold >= 1.0 || goods.price < goods.full_price;
+            body = body.then(format!("\n  {}", goods.words), if short { Tone::Warn } else { Tone::Plain });
         }
     }
     if !site.holds.is_empty() {
@@ -822,7 +909,7 @@ fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
         let names: Vec<String> = terminal.trains_here.iter().map(|t| format!("Train {}", t.0 + 1)).collect();
         body += &format!("\nStanding here: {}", names.join(", "));
     }
-    Some(Card { title: format!("{} terminal", terminal.name), body, actions: Vec::new() })
+    Some(Card { title: format!("{} terminal", terminal.name), body: body.into(), actions: Vec::new() })
 }
 
 fn company_card(sim: &Sim, form: &OrderForm, page: Page) -> Card {
@@ -911,7 +998,7 @@ fn company_main(sim: &Sim, form: &OrderForm) -> Card {
         actions.push(("Clear the form".into(), Act::ClearOrder));
     }
     actions.push(("Offer to carry the mail".into(), Act::MailContract));
-    Card { title: "The company".into(), body, actions }
+    Card { title: "The company".into(), body: body.into(), actions }
 }
 
 /// Sums the borrowing page offers to borrow, in dollars.
@@ -980,7 +1067,7 @@ fn credit_card(sim: &Sim) -> Card {
         borrow.push(("Borrow all it will lend".into(), Act::Borrow(None)));
     }
     borrow.append(&mut actions);
-    Card { title: "Borrowing".into(), body, actions: borrow }
+    Card { title: "Borrowing".into(), body: body.into(), actions: borrow }
 }
 
 /// What a town offers, on one line: "$20,320 gift, $20,400 for bonds, 48 lots".
@@ -1056,7 +1143,7 @@ fn aid_card(sim: &Sim) -> Card {
     if offers.is_empty() {
         body += "\n\nNo town has made an offer.";
     }
-    Card { title: "Aid on offer".into(), body, actions }
+    Card { title: "Aid on offer".into(), body: body.into(), actions }
 }
 
 fn land_card(sim: &Sim) -> Card {
@@ -1093,7 +1180,7 @@ fn land_card(sim: &Sim) -> Card {
             "\n\nIn towns the line has not reached, {waiting} lots of station ground and trackside are kept for the railway, assessed at {waiting_worth}."
         );
     }
-    Card { title: "The company's land".into(), body, actions }
+    Card { title: "The company's land".into(), body: body.into(), actions }
 }
 
 /// What something has earned the railway and cost it, in a few lines.

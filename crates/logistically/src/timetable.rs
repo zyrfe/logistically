@@ -5,6 +5,7 @@
 use crate::{
     diagram,
     inspect::Selection,
+    served::Served,
     sim::Sim,
     ui::{Act, Pick},
 };
@@ -219,7 +220,7 @@ fn running(sim: &Sim, service: &ServiceView) -> String {
 }
 
 /// The page itself, if it is open for this train: its words and its buttons.
-pub fn page(sim: &Sim, form: &Form, train: TrainId) -> Option<(String, Vec<(String, Act)>)> {
+pub fn page(sim: &Sim, served: &Served, form: &Form, train: TrainId) -> Option<(String, Vec<(String, Act)>)> {
     if form.open != Some(train) {
         return None;
     }
@@ -247,6 +248,7 @@ pub fn page(sim: &Sim, form: &Form, train: TrainId) -> Option<(String, Vec<(Stri
         body += &booked(sim, &service);
     }
 
+    body += &journeys(sim, served, train);
     body += &format!("\n\nWANTED: {}", form.words(sim));
     let mut actions = Vec::new();
     let unit = if form.by_week { "week" } else { "day" };
@@ -293,6 +295,19 @@ pub fn page(sim: &Sim, form: &Form, train: TrainId) -> Option<(String, Vec<(Stri
     actions.push(diagram_button(train));
     actions.push(ask("Back", Ask::Back));
     Some((body, actions))
+}
+
+/// What people make of the trains between the towns this one calls at, and what they would
+/// make of twice as many: what there is to gain by adding to them.
+fn journeys(sim: &Sim, served: &Served, train: TrainId) -> String {
+    let Some(view) = sim.train_view(train) else {
+        return String::new();
+    };
+    let calls = |station| view.stops.iter().any(|stop| Some(stop.terminal) == station);
+    let towns: Vec<_> = sim.towns().into_iter().filter(|t| t.station.is_some() && calls(t.station)).map(|t| t.id).collect();
+    let pairs = served.pairs(sim).into_iter().filter(|p| towns.contains(&p.from) && towns.contains(&p.to));
+    let words: Vec<String> = pairs.map(|p| p.words).collect();
+    if words.is_empty() { String::new() } else { format!("\n\nTravellers:{}", list(&words, TOLD)) }
 }
 
 /// Where a train with a timetable meets others, what is in its way, and how much track it

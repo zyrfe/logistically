@@ -33,3 +33,7 @@ key:?, wait:15, key:esc, wait:10
 press:1 min, wait:10, press:Pause, wait:10
 press:A+, wait:10, press:A-, wait:10
 hover:Stations, wait:20, hover:off, wait:5
+
+# Esc closes the map and leaves the menu shut; the bar's own button opens it.
+key:m, wait:20, key:esc, wait:10
+press:Menu, wait:20, press:Back to the Game, wait:10

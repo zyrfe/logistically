@@ -3,10 +3,10 @@
 //! in two there.
 use crate::roads::course::{Course, End, Slide, Stop, blocked, draw, ease, length, point_at};
 use crate::roads::passage::{CrossingKind, Passage};
-use crate::roads::survey::{Desk, Land, OnRoad, Step};
+use crate::roads::survey::{Desk, Land, OnRoad, Quick, Step};
 use crate::roads::{CrossingId, CrossingPlace, Mark, Rules};
 use glam::DVec2;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Where lines meet, or end.
 #[derive(Clone, PartialEq, Debug)]
@@ -55,7 +55,7 @@ pub struct Web {
     /// The joint of each place, by index of place.
     pub joint_of: Vec<Option<u32>>,
     /// For each square of the map, the parts of pieces that pass through it.
-    squares: HashMap<(i32, i32), Vec<(u32, u32)>>,
+    squares: Quick<(i32, i32), Vec<(u32, u32)>>,
 }
 
 /// Metres across a square of the index.
@@ -280,7 +280,7 @@ impl Web {
         };
         let ((ends, t, all), (goals, u, last)) = (share(from), share(to));
         let mut best = if from.piece == to.piece { (t - u).abs() * all } else { f64::INFINITY };
-        let mut dist: HashMap<u32, f64> = HashMap::new();
+        let mut dist: Quick<u32, f64> = Quick::default();
         let mut heap = BinaryHeap::new();
         for (end, cost) in [(ends[0], t * all), (ends[1], (1.0 - t) * all)] {
             if dist.get(&end).is_none_or(|d| cost < *d) {

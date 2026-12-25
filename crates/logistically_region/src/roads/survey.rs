@@ -12,6 +12,8 @@ use glam::DVec2;
 use logistically_core::{Ground, SEA_LEVEL};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::{LazyLock, Mutex};
 
 /// The ways a step is written down; as many again are the same steps from the far end.
 /// The first four go to a neighbour. The next four leap two cells, over a river whose bed
@@ -34,6 +36,9 @@ const WAYS: [(i32, i32); 12] = [
 const LEAPS: std::ops::Range<usize> = 4..8;
 /// Room for the ways of one cell.
 const ROOM: usize = 16;
+
+const DRY: u8 = 1;
+const WET: u8 = 2;
 
 /// A step between two grid points: the point it is written from times sixteen, plus its
 /// way.
@@ -72,30 +77,65 @@ pub struct Bridge {
     pub id: CrossingId,
 }
 
+/// Spreads the numbers of steps and squares over a table. Quicker than the standard way,
+/// which guards against keys chosen to do harm.
+#[derive(Clone, Copy, Default)]
+pub struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(byte as u32);
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_i32(&mut self, n: i32) {
+        self.write_u32(n as u32);
+    }
+}
+
+pub type Quick<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
+
 #[derive(Clone)]
 pub struct Survey {
     half: f64,
     cell: f64,
     side: u32,
     height: Vec<f32>,
+    /// The lie of the ground, not-a-number until asked for. It is dear to find and nobody
+    /// asks it of water.
     rough: Vec<f32>,
-    /// 0 not looked at, 1 dry, 2 under water.
+    /// How the going varies there for no reason the ground shows, from -1 to 1.
+    soft: Vec<f32>,
+    /// 0 not looked at, else [`DRY`] or [`WET`].
     wet: Vec<u8>,
     /// Hours for each step, not-a-number until worked out, infinite if it cannot be taken.
     cost: Vec<f32>,
     /// A bit for each step a road runs along, and the particulars of each.
     made: Vec<u16>,
-    roads: HashMap<Step, OnRoad>,
+    roads: Quick<Step, OnRoad>,
     /// Wagons a day over each cell and beside it while the roads are being found. Empty
     /// at all other times.
     pub worn: Vec<f32>,
     /// How the land of each cell is held, or not-a-number for the share taken until it is
     /// asked.
     held: Vec<Held>,
-    /// A bit for each step whose bars have been asked for, and one for each that is barred.
-    asked: Vec<u16>,
-    barred: Vec<u16>,
-    seats: HashMap<u32, DVec2>,
+    seats: Quick<u32, DVec2>,
+    /// Whether a cell's point has been moved.
+    moved: Vec<bool>,
+    /// Every figure of the grid has been worked out.
+    known: bool,
+    /// Hours for each step with what those who hold the land make of it, while many
+    /// searches are being made. Empty at all other times.
+    price: Vec<f64>,
     pub bridges: Vec<Bridge>,
 }
 
@@ -108,16 +148,18 @@ impl Survey {
             cell: 2.0 * half / side as f64,
             side: side as u32,
             height: vec![f32::NAN; n],
-            rough: vec![0.0; n],
+            rough: vec![f32::NAN; n],
+            soft: vec![0.0; n],
             wet: vec![0; n],
             cost: vec![f32::NAN; n * ROOM],
             made: vec![0; n],
-            roads: HashMap::new(),
+            roads: Quick::default(),
             worn: Vec::new(),
             held: vec![UNASKED; n],
-            asked: vec![0; n],
-            barred: vec![0; n],
-            seats: HashMap::new(),
+            seats: Quick::default(),
+            moved: vec![false; n],
+            known: false,
+            price: Vec::new(),
             bridges: Vec::new(),
         }
     }
@@ -132,10 +174,7 @@ impl Survey {
 
     /// Where the grid point of a cell is: the middle of it, or the place that sits there.
     pub fn at(&self, cell: u32) -> DVec2 {
-        if let Some(at) = self.seats.get(&cell) {
-            return *at;
-        }
-        self.centre(cell)
+        if self.moved[cell as usize] { self.seats[&cell] } else { self.centre(cell) }
     }
 
     fn centre(&self, cell: u32) -> DVec2 {
@@ -191,26 +230,56 @@ impl Survey {
             Some(at) => self.seats.insert(cell, at),
             None => self.seats.remove(&cell),
         };
+        self.moved[cell as usize] = at.is_some();
         self.height[cell as usize] = f32::NAN;
+        self.rough[cell as usize] = f32::NAN;
         self.wet[cell as usize] = 0;
         self.forget_round(cell);
     }
 
     /// Drops the cost of every step at or across a cell.
     fn forget_round(&mut self, cell: u32) {
+        self.lose_track();
         for dz in -2..=2 {
             for dx in -2..=2 {
                 if let Some(c) = self.offset(cell, dx, dz) {
                     let first = c as usize * ROOM;
                     self.cost[first..first + ROOM].fill(f32::NAN);
                     self.held[c as usize] = UNASKED;
-                    (self.asked[c as usize], self.barred[c as usize]) = (0, 0);
                 }
             }
         }
     }
 
+    /// Some figure of the grid is no longer known.
+    fn lose_track(&mut self) {
+        self.known = false;
+        self.price = Vec::new();
+    }
+
+    /// The searching is over for now.
+    pub fn rest(&mut self) {
+        self.price = Vec::new();
+        self.worn = Vec::new();
+    }
+
+    /// What a step counts for, given what it would if nobody held the land.
+    fn weigh(&self, cost: f32, held: &[Held], step: Step, before_claims: bool, rules: &Rules) -> f64 {
+        let cost = cost as f64;
+        let holder = |cell: u32| &held[cell as usize];
+        if !cost.is_finite() || holder(step / ROOM as u32).barred & (1 << (step as usize % ROOM)) != 0 {
+            return f64::INFINITY;
+        }
+        let (a, b) = self.ends(step);
+        if before_claims || (holder(a).taken <= 0.0 && holder(b).taken <= 0.0) {
+            return cost;
+        }
+        let way = self.at(b) - self.at(a);
+        cost * (holder(a).habit(way, rules).1 + holder(b).habit(way, rules).1) / 2.0
+    }
+
     pub fn add_bridge(&mut self, bridge: Bridge) {
+        self.lose_track();
         self.bridges.push(bridge);
         self.cost[bridge.step as usize] = f32::NAN;
     }
@@ -236,9 +305,8 @@ impl Survey {
 
     /// Forgets what was said of who holds the land, which changes from year to year.
     pub fn ask_again(&mut self) {
+        self.lose_track();
         self.held.fill(UNASKED);
-        self.asked.fill(0);
-        self.barred.fill(0);
     }
 
     /// Forgets the road that runs along a step, if it is this one.
@@ -264,18 +332,23 @@ impl Survey {
     }
 }
 
+/// Bearings evenly round the compass that favour none of its eight points, and wavelengths
+/// from two thirds to twice the size of a patch, long and short mixed.
+static WAVES: LazyLock<[(DVec2, f64); 7]> = LazyLock::new(|| {
+    std::array::from_fn(|n| {
+        let bearing = DVec2::from_angle((8.0 + 180.0 / 7.0 * n as f64).to_radians());
+        (bearing, 1.2_f64.powi((n * 3 % 7) as i32))
+    })
+});
+
 /// How the going varies on ground that looks the same on the survey: soil, scrub, soft
 /// places. From -1 to 1, in patches some kilometres across that lie along no particular
 /// bearing. It is what keeps a road over a level plain from being a ruled line.
 pub fn patches(at: DVec2, across: f64) -> f64 {
-    const WAVES: usize = 7;
     let mut sum = 0.0;
-    for n in 0..WAVES {
-        // Bearings evenly round the compass that favour none of its eight points, and
-        // wavelengths from two thirds to twice `across`, long and short mixed.
-        let bearing = DVec2::from_angle((8.0 + 180.0 / WAVES as f64 * n as f64).to_radians());
-        let wave = across * 0.67 * 1.2_f64.powi((n * 3 % WAVES) as i32);
-        sum += (at.dot(bearing) / wave * std::f64::consts::TAU + 1.9 * (n * n) as f64).sin();
+    for (n, (bearing, long)) in WAVES.iter().enumerate() {
+        let wave = across * 0.67 * long;
+        sum += (at.dot(*bearing) / wave * std::f64::consts::TAU + 1.9 * (n * n) as f64).sin();
     }
     (sum / 2.7).clamp(-1.0, 1.0)
 }
@@ -285,17 +358,22 @@ pub fn patches(at: DVec2, across: f64) -> f64 {
 struct Held {
     taken: f32,
     laid: Laid,
+    /// A bit for each step from here whose bars have been asked for, and one for each that
+    /// is barred.
+    asked: u16,
+    barred: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Laid {
     Open,
-    /// Ruled, with lines at this bearing and at right angles to it.
-    Lines(f32),
+    /// Ruled, with lines at a bearing and at right angles to it. This turns that bearing to
+    /// the first axis.
+    Lines(DVec2),
     Irregular,
 }
 
-const UNASKED: Held = Held { taken: f32::NAN, laid: Laid::Open };
+const UNASKED: Held = Held { taken: f32::NAN, laid: Laid::Open, asked: 0, barred: 0 };
 
 impl Held {
     /// What a road in this direction counts for, against one over wild ground, and whether
@@ -310,9 +388,9 @@ impl Held {
         match self.laid {
             Laid::Open => (false, 1.0),
             Laid::Irregular => (false, 1.0 + rules.bounds_drag * taken),
-            Laid::Lines(bearing) => {
+            Laid::Lines(turn) => {
                 let across = 1.0 + rules.trespass * taken * taken;
-                let way = DVec2::from_angle(-bearing as f64).rotate(way.normalize_or_zero());
+                let way = turn.rotate(way.normalize_or_zero());
                 let round = (way.x.abs() + way.y.abs()).max(1.0);
                 if across > round.max(1.02) { (true, round) } else { (false, across) }
             }
@@ -343,12 +421,15 @@ impl Land<'_> {
         let at = self.survey.at(cell);
         let height = self.ground.height(at.x, at.y);
         self.survey.height[cell as usize] = height;
-        self.survey.rough[cell as usize] = self.ground.slope(at.x, at.y, self.rules.rough_span);
         height
     }
 
+    /// How rough a cell is; how soft is found with it.
     pub fn rough(&mut self, cell: u32) -> f64 {
-        self.height(cell);
+        if self.survey.rough[cell as usize].is_nan() {
+            let (rough, soft) = lie_of(self.ground, self.survey.at(cell), self.rules);
+            (self.survey.rough[cell as usize], self.survey.soft[cell as usize]) = (rough, soft);
+        }
         self.survey.rough[cell as usize] as f64
     }
 
@@ -356,33 +437,53 @@ impl Land<'_> {
         if self.survey.wet[cell as usize] == 0 {
             let at = self.survey.at(cell);
             let wet = self.height(cell) < SEA_LEVEL || self.waters.is_water(at);
-            self.survey.wet[cell as usize] = 1 + wet as u8;
+            self.survey.wet[cell as usize] = if wet { WET } else { DRY };
         }
-        self.survey.wet[cell as usize] == 2
+        self.survey.wet[cell as usize] == WET
+    }
+
+    /// Works out all that the price of a step hangs on.
+    fn know(&mut self, step: Step) {
+        if self.survey.known {
+            return;
+        }
+        let known = self.survey.cost[step as usize];
+        let cost = if known.is_nan() {
+            let cost = self.span(step).unwrap_or(f64::INFINITY) as f32;
+            self.survey.cost[step as usize] = cost;
+            cost
+        } else {
+            known
+        };
+        if cost.is_finite() && !self.is_barred(step) && !self.before_claims {
+            let (a, b) = self.survey.ends(step);
+            self.held(a);
+            self.held(b);
+        }
+    }
+
+    /// The survey as it stands, to be read by several searches at once.
+    pub fn sight(&self) -> Sight<'_> {
+        Sight { survey: self.survey, rules: self.rules, before_claims: self.before_claims, fresh: self.fresh }
     }
 
     /// Hours a step counts for, before anything off for a road already there: what the
     /// ground makes it, and what those who hold the land do.
     pub fn cost(&mut self, step: Step) -> f64 {
-        let cost = self.wild_cost(step);
-        if !cost.is_finite() || self.is_barred(step) {
-            return f64::INFINITY;
-        }
-        let (a, b) = self.survey.ends(step);
-        let way = self.survey.at(b) - self.survey.at(a);
-        cost * (self.habit(a, way) + self.habit(b, way)) / 2.0
+        self.know(step);
+        self.sight().cost(step)
     }
 
     fn is_barred(&mut self, step: Step) -> bool {
         let (cell, bit) = (step as usize / ROOM, 1 << (step as usize % ROOM));
-        if self.survey.asked[cell] & bit == 0 {
-            self.survey.asked[cell] |= bit;
+        if self.survey.held[cell].asked & bit == 0 {
+            self.survey.held[cell].asked |= bit;
             let (a, b) = self.survey.ends(step);
             if self.tenure.bars(self.survey.at(a), self.survey.at(b)) {
-                self.survey.barred[cell] |= bit;
+                self.survey.held[cell].barred |= bit;
             }
         }
-        self.survey.barred[cell] & bit != 0
+        self.survey.held[cell].barred & bit != 0
     }
 
     fn held(&mut self, cell: u32) -> Held {
@@ -390,34 +491,13 @@ impl Land<'_> {
         if !known.taken.is_nan() {
             return known;
         }
-        let held = self.held_at(self.survey.at(cell));
+        let held = Held { asked: known.asked, barred: known.barred, ..self.held_at(self.survey.at(cell)) };
         self.survey.held[cell as usize] = held;
         held
     }
 
     fn held_at(&self, at: DVec2) -> Held {
-        let taken = self.tenure.taken(at);
-        // Not worth asking about, nor a number to keep.
-        if taken.is_nan() || taken <= 0.0 {
-            return Held { taken: 0.0, laid: Laid::Open };
-        }
-        let laid = match self.tenure.survey(at) {
-            Layout::Open => Laid::Open,
-            Layout::Irregular => Laid::Irregular,
-            Layout::LongLots(lines) | Layout::Sections(lines) => Laid::Lines(lines.bearing as f32),
-        };
-        Held { taken, laid }
-    }
-
-    /// Hours a step would count for if nobody held the land.
-    fn wild_cost(&mut self, step: Step) -> f64 {
-        let known = self.survey.cost[step as usize];
-        if !known.is_nan() {
-            return known as f64;
-        }
-        let cost = self.span(step).unwrap_or(f64::INFINITY);
-        self.survey.cost[step as usize] = cost as f32;
-        cost
+        held_at(self.tenure, at)
     }
 
     /// Whether a road could take a step.
@@ -425,65 +505,37 @@ impl Land<'_> {
         self.span(step).is_some() && !self.is_barred(step)
     }
 
-    /// Hours a step counts for, if a road can take it.
+    /// Hours a step counts for, if a road can take it and nobody held the land.
     fn span(&mut self, step: Step) -> Option<f64> {
         let (a, b) = self.survey.ends(step);
         if self.is_wet(a) || self.is_wet(b) {
             return None;
         }
-        let (p, q) = (self.survey.at(a), self.survey.at(b));
-        let rise = (self.height(a) as f64, self.height(b) as f64);
-        let rough = (self.rough(a) + self.rough(b)) / 2.0;
-        let mut cost = self.going(p, q, rise, rough)?.cost;
-        let mut waters = 0;
-        for (i, water) in self.waters.crossings(p, q).into_iter().enumerate() {
-            waters += 1;
-            let bridged = self.survey.bridges.iter().any(|b| b.step == step && b.which == i as u32);
-            cost += match judge(self.waters, &water, self.rules) {
-                _ if bridged => Passage::bridge(self.rules).laying_hours(self.rules),
-                Obstacle::Passed(passage) => passage.laying_hours(self.rules),
-                Obstacle::Nothing => 0.0,
-                Obstacle::Barred => return None,
-            };
+        self.rough(a);
+        self.rough(b);
+        self.sound(self.survey.at(a), self.survey.at(b));
+        self.look().span(step)
+    }
+
+    fn look(&self) -> Look<'_> {
+        Look { survey: self.survey, ground: self.ground, waters: self.waters, rules: self.rules }
+    }
+
+    /// Finds whether each cell along a line is under water.
+    fn sound(&mut self, p: DVec2, q: DVec2) {
+        if !self.survey.known {
+            for at in soundings(p, q, self.survey.cell) {
+                if let Some(cell) = self.survey.cell_at(at) {
+                    self.is_wet(cell);
+                }
+            }
         }
-        // Water that only the ground knows of.
-        (waters > 0 || !self.drowned(p, q)).then_some(cost)
     }
 
     /// Whether the line between two points dips under the sea.
     fn drowned(&mut self, p: DVec2, q: DVec2) -> bool {
-        let pieces = (p.distance(q) / self.survey.cell).ceil().max(1.0) as usize * 2;
-        (1..pieces).any(|n| {
-            let at = p.lerp(q, n as f64 / pieces as f64);
-            let wet = self.survey.cell_at(at).is_none_or(|cell| self.is_wet(cell));
-            wet && self.ground.height(at.x, at.y) < SEA_LEVEL
-        })
-    }
-
-    /// What the going is like from one point to another not far off, given the height of
-    /// each and how rough the ground between them is. `None` if it is too steep for any
-    /// road.
-    fn going(&self, p: DVec2, q: DVec2, (from, to): (f64, f64), rough: f64) -> Option<Going> {
-        let r = self.rules;
-        let rise = (to - from).abs();
-        let straight = p.distance(q).max(1.0);
-        let grade = rise / straight;
-        let wet = from.max(to) < r.marsh_height && rough < r.marsh_slope && grade < r.marsh_slope;
-        let patch = 1.0 + r.patchy * (1.0 + patches((p + q) / 2.0, r.patch));
-        let drag = (1.0 + r.rough_drag * rough) * if wet { r.marsh_drag } else { 1.0 };
-        let climb = rise * r.climb_hours / 2.0;
-        let wagon = (grade / r.wagon_grade).max(1.0);
-        let trail = (grade / r.trail_grade).max(1.0);
-        let by_wagon = (wagon <= r.most_winding && rough <= r.wagon_slope)
-            .then(|| straight * wagon * drag * patch / r.track_pace + climb);
-        let by_trail = (trail <= r.most_winding)
-            .then(|| (straight * trail * drag * patch / r.trail_pace + climb) * r.trail_worse);
-        Some(match (by_wagon, by_trail) {
-            (Some(w), Some(t)) if t < w => Going { cost: t, winding: trail, drag, hard: true },
-            (Some(w), _) => Going { cost: w, winding: wagon, drag, hard: false },
-            (None, Some(t)) => Going { cost: t, winding: trail, drag, hard: true },
-            (None, None) => return None,
-        })
+        self.sound(p, q);
+        self.look().drowned(p, q)
     }
 
     /// The lines ways keep to at a point, if there are any and land enough is taken for
@@ -529,8 +581,8 @@ impl Land<'_> {
         sum / pieces as f64
     }
 
-    /// Height and roughness at any point, blended from the grid.
-    pub fn lie(&mut self, at: DVec2) -> (f64, f64) {
+    /// Height, roughness and softness at any point, blended from the grid.
+    fn lie(&mut self, at: DVec2) -> (f64, f64, f64) {
         let side = self.survey.side;
         let most = (side - 1) as f64;
         let x = ((at.x + self.survey.half) / self.survey.cell - 0.5).clamp(0.0, most);
@@ -538,7 +590,7 @@ impl Land<'_> {
         let (x0, z0) = (x as u32, z as u32);
         let (x1, z1) = ((x0 + 1).min(side - 1), (z0 + 1).min(side - 1));
         let (tx, tz) = (x - x0 as f64, z - z0 as f64);
-        let mut lie = (0.0, 0.0);
+        let mut lie = (0.0, 0.0, 0.0);
         for (cell, share) in [
             (z0 * side + x0, (1.0 - tx) * (1.0 - tz)),
             (z0 * side + x1, tx * (1.0 - tz)),
@@ -548,6 +600,7 @@ impl Land<'_> {
             if share > 0.0 {
                 lie.0 += share * self.height(cell) as f64;
                 lie.1 += share * self.rough(cell);
+                lie.2 += share * self.survey.soft[cell as usize] as f64;
             }
         }
         lie
@@ -562,7 +615,7 @@ impl Land<'_> {
         for n in 1..=pieces {
             let to = if n == pieces { q } else { p.lerp(q, n as f64 / pieces as f64) };
             let next = self.lie(to);
-            let going = self.going(from, to, (lie.0, next.0), (lie.1 + next.1) / 2.0);
+            let going = going(self.rules, from, to, (lie.0, next.0), (lie.1 + next.1) / 2.0, (lie.2 + next.2) / 2.0);
             each(from.distance(to), (lie.0, next.0), going);
             (from, lie) = (to, next);
         }
@@ -606,16 +659,106 @@ impl Land<'_> {
         cost
     }
 
+    /// The cheapest way from one cell to another, and its price.
+    pub fn way(&mut self, desk: &mut Desk, from: u32, to: u32) -> Option<(f64, Vec<Step>)> {
+        if self.survey.known { way(&mut self.sight(), desk, from, to) } else { way(self, desk, from, to) }
+    }
+
+    /// See [`Sight::borders`].
+    pub fn borders(&self, desk: &Desk) -> Vec<(f64, u32, u32, Step)> {
+        self.sight().borders(desk)
+    }
+
     /// The steps that leave a cell, with the cell each leads to. A leap is offered only
     /// over a cell that is under water.
     pub fn steps(&mut self, cell: u32, out: &mut Vec<(Step, u32)>) {
+        Eyes::steps(self, cell, out);
+    }
+
+    /// Spreads out from several cells at once, each cell going to the one that reaches it
+    /// most cheaply. Stops when `enough` says so of a cell and its price.
+    pub fn spread(&mut self, desk: &mut Desk, from: &[u32], enough: impl FnMut(u32, f64) -> bool) {
+        if self.survey.known { spread(&mut self.sight(), desk, from, enough) } else { spread(self, desk, from, enough) }
+    }
+}
+
+/// The survey as a search sees it. `price` and `steps` may only be asked of steps that
+/// have been worked out ([`Land::know`]).
+#[derive(Clone, Copy)]
+pub struct Sight<'a> {
+    pub survey: &'a Survey,
+    rules: &'a Rules,
+    before_claims: bool,
+    fresh: f64,
+}
+
+/// What a search asks as it goes: of a survey that is all worked out, or of one that is
+/// worked out on the way.
+trait Eyes {
+    /// The steps that leave a cell, with the cell each leads to. A leap is offered only
+    /// over a cell that is under water.
+    fn steps(&mut self, cell: u32, out: &mut Vec<(Step, u32)>);
+    /// What a step costs a road being laid now: less where a road runs already, and less
+    /// on ground that much traffic has worn.
+    fn price(&mut self, step: Step) -> f64;
+    fn sight(&self) -> Sight<'_>;
+}
+
+impl Eyes for Land<'_> {
+    fn steps(&mut self, cell: u32, out: &mut Vec<(Step, u32)>) {
+        for way in LEAPS {
+            for sign in [1, -1] {
+                if let Some(mid) = self.survey.offset(cell, WAYS[way].0 * sign / 2, WAYS[way].1 * sign / 2) {
+                    self.is_wet(mid);
+                }
+            }
+        }
+        self.sight().steps(cell, out);
+    }
+
+    fn price(&mut self, step: Step) -> f64 {
+        if self.survey.road(step).is_none() {
+            self.know(step);
+        }
+        self.sight().price(step)
+    }
+
+    fn sight(&self) -> Sight<'_> {
+        Land::sight(self)
+    }
+}
+
+impl Eyes for Sight<'_> {
+    fn steps(&mut self, cell: u32, out: &mut Vec<(Step, u32)>) {
+        Sight::steps(self, cell, out);
+    }
+
+    fn price(&mut self, step: Step) -> f64 {
+        Sight::price(self, step)
+    }
+
+    fn sight(&self) -> Sight<'_> {
+        *self
+    }
+}
+
+impl Sight<'_> {
+    fn steps(&self, cell: u32, out: &mut Vec<(Step, u32)>) {
         out.clear();
+        let side = self.survey.side as i32;
+        let (x, z) = (cell as i32 % side, cell as i32 / side);
+        let inside = |v: i32| v >= 2 && v < side - 2;
+        let clear = inside(x) && inside(z);
         for (way, (dx, dz)) in WAYS.into_iter().enumerate() {
             for sign in [1, -1] {
-                let Some(to) = self.survey.offset(cell, dx * sign, dz * sign) else { continue };
+                let (tx, tz) = (x + dx * sign, z + dz * sign);
+                if !clear && (tx < 0 || tz < 0 || tx >= side || tz >= side) {
+                    continue;
+                }
+                let to = (cell as i32 + (dz * side + dx) * sign) as u32;
                 if LEAPS.contains(&way) {
-                    let mid = self.survey.offset(cell, dx * sign / 2, dz * sign / 2);
-                    if !mid.is_some_and(|mid| self.is_wet(mid)) {
+                    let mid = cell as i32 + (dz / 2 * side + dx / 2) * sign;
+                    if self.survey.wet[mid as usize] != WET {
                         continue;
                     }
                 }
@@ -625,9 +768,15 @@ impl Land<'_> {
         }
     }
 
-    /// What a step costs a road being laid now: less where a road runs already, and less
-    /// on ground that much traffic has worn.
-    fn price(&mut self, step: Step) -> f64 {
+    /// See [`Land::cost`].
+    fn cost(&self, step: Step) -> f64 {
+        if !self.before_claims && let Some(cost) = self.survey.price.get(step as usize) {
+            return *cost;
+        }
+        self.survey.weigh(self.survey.cost[step as usize], &self.survey.held, step, self.before_claims, self.rules)
+    }
+
+    fn price(&self, step: Step) -> f64 {
         let reuse = self.rules.reuse;
         if let Some(road) = self.survey.road(step) {
             return road.cost as f64 * reuse;
@@ -640,106 +789,337 @@ impl Land<'_> {
         let worn = (self.survey.worn[a as usize] + self.survey.worn[b as usize]) as f64 / 2.0;
         cost * (1.0 - (1.0 - reuse) * worn / (worn + self.rules.wear as f64))
     }
+}
 
-    /// The cheapest way from one cell to another, and its price.
-    pub fn way(&mut self, desk: &mut Desk, from: u32, to: u32) -> Option<(f64, Vec<Step>)> {
-        desk.clear(self.survey.size());
-        let (start, goal) = (self.survey.centre(from), self.survey.centre(to));
-        let line = goal - start;
-        let span = line.length().max(1.0);
-        let least = (self.rules.hope * self.fresh).max(self.rules.reuse) / self.rules.track_pace.max(self.rules.trail_pace);
-        // The seats at the two ends may be up to two cells from their middles.
-        let slack = 4.0 * self.survey.cell;
-        let mut steps = Vec::with_capacity(24);
-        desk.set(from, 0.0, u32::MAX);
-        desk.heap.push(Next { rank: 0.0, cell: from });
-        while let Some(Next { cell, .. }) = desk.heap.pop() {
-            if desk.done[cell as usize] {
-                continue;
-            }
-            desk.done[cell as usize] = true;
-            if cell == to {
-                break;
-            }
-            let so_far = desk.dist[cell as usize];
-            self.steps(cell, &mut steps);
-            for &(step, next) in &steps {
-                if desk.done[next as usize] {
-                    continue;
-                }
-                let price = self.price(step);
-                if !price.is_finite() {
-                    continue;
-                }
-                // Among ways that cost the same on an even plain, the one that keeps
-                // nearest the straight line.
-                let here = self.survey.centre(next);
-                let aside = (line.perp_dot(here - start) / span).abs() / (0.1 * span);
-                let total = so_far + price * (1.0 + self.rules.stray * aside.min(1.0));
-                if total < desk.dist[next as usize] {
-                    desk.set(next, total, step);
-                    let rank = total + (here.distance(goal) - slack).max(0.0) * least;
-                    desk.heap.push(Next { rank, cell: next });
-                }
-            }
-        }
-        if !desk.done[to as usize] {
+/// A survey whose cells are known, with what it takes to find what a step costs.
+struct Look<'a> {
+    survey: &'a Survey,
+    ground: &'a dyn Ground,
+    waters: &'a dyn Waters,
+    rules: &'a Rules,
+}
+
+impl Look<'_> {
+    /// See [`Land::span`].
+    fn span(&self, step: Step) -> Option<f64> {
+        let (a, b) = self.survey.ends(step);
+        let s = self.survey;
+        let (i, j) = (a as usize, b as usize);
+        if s.wet[i] == WET || s.wet[j] == WET {
             return None;
         }
-        let mut path = Vec::new();
-        let mut cell = to;
-        while cell != from {
-            let step = desk.from[cell as usize];
-            path.push(step);
-            let (a, b) = self.survey.ends(step);
-            cell = if a == cell { b } else { a };
+        let (p, q) = (s.at(a), s.at(b));
+        let rise = (s.height[i] as f64, s.height[j] as f64);
+        let rough = (s.rough[i] as f64 + s.rough[j] as f64) / 2.0;
+        let soft = (s.soft[i] + s.soft[j]) as f64 / 2.0;
+        let mut cost = going(self.rules, p, q, rise, rough, soft)?.cost;
+        let mut waters = 0;
+        for (i, water) in self.waters.crossings(p, q).into_iter().enumerate() {
+            waters += 1;
+            let bridged = s.bridges.iter().any(|b| b.step == step && b.which == i as u32);
+            cost += match judge(self.waters, &water, self.rules) {
+                _ if bridged => Passage::bridge(self.rules).laying_hours(self.rules),
+                Obstacle::Passed(passage) => passage.laying_hours(self.rules),
+                Obstacle::Nothing => 0.0,
+                Obstacle::Barred => return None,
+            };
         }
-        path.reverse();
-        Some((desk.dist[to as usize], path))
+        // Water that only the ground knows of.
+        (waters > 0 || !self.drowned(p, q)).then_some(cost)
     }
 
-    /// Spreads out from several cells at once, each cell going to the one that reaches it
-    /// most cheaply. Stops when `enough` says so of a cell and its price.
-    pub fn spread(
-        &mut self,
-        desk: &mut Desk,
-        from: &[u32],
-        mut enough: impl FnMut(u32, f64) -> bool,
-    ) {
-        desk.clear(self.survey.size());
-        for (owner, &cell) in from.iter().enumerate() {
-            desk.set(cell, 0.0, u32::MAX);
-            desk.owner[cell as usize] = owner as u32;
-            desk.heap.push(Next { rank: 0.0, cell });
+    fn drowned(&self, p: DVec2, q: DVec2) -> bool {
+        soundings(p, q, self.survey.cell).any(|at| {
+            let wet = self.survey.cell_at(at).is_none_or(|cell| self.survey.wet[cell as usize] == WET);
+            wet && self.ground.height(at.x, at.y) < SEA_LEVEL
+        })
+    }
+}
+
+/// The points between two others at which the ground is asked whether it is under the sea.
+fn soundings(p: DVec2, q: DVec2, cell: f64) -> impl Iterator<Item = DVec2> {
+    let pieces = (p.distance(q) / cell).ceil().max(1.0) as usize * 2;
+    (1..pieces).map(move |n| p.lerp(q, n as f64 / pieces as f64))
+}
+
+/// How rough the ground is at a point, and how soft.
+fn lie_of(ground: &dyn Ground, at: DVec2, rules: &Rules) -> (f32, f32) {
+    (ground.slope(at.x, at.y, rules.rough_span), patches(at, rules.patch) as f32)
+}
+
+fn held_at(tenure: &dyn Tenure, at: DVec2) -> Held {
+    let taken = tenure.taken(at);
+    // Not worth asking about, nor a number to keep.
+    if taken.is_nan() || taken <= 0.0 {
+        return Held { taken: 0.0, ..UNASKED };
+    }
+    let laid = match tenure.survey(at) {
+        Layout::Open => Laid::Open,
+        Layout::Irregular => Laid::Irregular,
+        Layout::LongLots(lines) | Layout::Sections(lines) => {
+            Laid::Lines(DVec2::from_angle(-(lines.bearing as f32) as f64))
         }
-        let mut steps = Vec::with_capacity(24);
-        while let Some(Next { cell, rank }) = desk.heap.pop() {
-            if desk.done[cell as usize] {
-                continue;
-            }
-            desk.done[cell as usize] = true;
-            if enough(cell, rank) {
-                break;
-            }
-            self.steps(cell, &mut steps);
-            for &(step, next) in &steps {
-                if desk.done[next as usize] {
+    };
+    Held { taken, laid, ..UNASKED }
+}
+
+/// What the going is like from one point to another not far off, given the height of
+/// each, how rough the ground between them is and how soft. `None` if it is too steep for any
+/// road.
+fn going(rules: &Rules, p: DVec2, q: DVec2, (from, to): (f64, f64), rough: f64, soft: f64) -> Option<Going> {
+    let r = rules;
+    let rise = (to - from).abs();
+    let straight = p.distance(q).max(1.0);
+    let grade = rise / straight;
+    let wet = from.max(to) < r.marsh_height && rough < r.marsh_slope && grade < r.marsh_slope;
+    let patch = 1.0 + r.patchy * (1.0 + soft);
+    let drag = (1.0 + r.rough_drag * rough) * if wet { r.marsh_drag } else { 1.0 };
+    let climb = rise * r.climb_hours / 2.0;
+    let wagon = (grade / r.wagon_grade).max(1.0);
+    let trail = (grade / r.trail_grade).max(1.0);
+    let by_wagon = (wagon <= r.most_winding && rough <= r.wagon_slope)
+        .then(|| straight * wagon * drag * patch / r.track_pace + climb);
+    let by_trail = (trail <= r.most_winding)
+        .then(|| (straight * trail * drag * patch / r.trail_pace + climb) * r.trail_worse);
+    Some(match (by_wagon, by_trail) {
+        (Some(w), Some(t)) if t < w => Going { cost: t, winding: trail, drag, hard: true },
+        (Some(w), _) => Going { cost: w, winding: wagon, drag, hard: false },
+        (None, Some(t)) => Going { cost: t, winding: trail, drag, hard: true },
+        (None, None) => return None,
+    })
+}
+
+
+/// Country that several threads may ask about at once.
+#[derive(Clone, Copy)]
+pub struct Country<'a> {
+    pub ground: &'a (dyn Ground + Sync),
+    pub waters: &'a (dyn Waters + Sync),
+    pub tenure: &'a (dyn Tenure + Sync),
+}
+
+/// Grid cells one thread works out before it asks for more.
+const SHARE: usize = 4096;
+
+impl Survey {
+    /// Works out every figure of the grid that is not known yet, on as many threads as the
+    /// machine has to spare. Each figure hangs on nothing but the country, so they are the
+    /// same whichever thread finds them.
+    pub fn fill(&mut self, country: Country, rules: &Rules) {
+        let taken = |s: &mut Vec<f32>| std::mem::take(s);
+        let (mut height, mut rough, mut soft) = (taken(&mut self.height), taken(&mut self.rough), taken(&mut self.soft));
+        let (mut wet, mut held) = (std::mem::take(&mut self.wet), std::mem::take(&mut self.held));
+        let shares = height
+            .chunks_mut(SHARE)
+            .zip(rough.chunks_mut(SHARE))
+            .zip(soft.chunks_mut(SHARE))
+            .zip(wet.chunks_mut(SHARE))
+            .zip(held.chunks_mut(SHARE))
+            .enumerate();
+        let here = &*self;
+        share_out(shares, |(n, ((((height, rough), soft), wet), held))| {
+            for i in 0..height.len() {
+                let at = here.at((n * SHARE + i) as u32);
+                if height[i].is_nan() {
+                    height[i] = country.ground.height(at.x, at.y);
+                }
+                if wet[i] == 0 {
+                    wet[i] = if height[i] < SEA_LEVEL || country.waters.is_water(at) { WET } else { DRY };
+                }
+                if wet[i] == WET {
                     continue;
                 }
-                let total = rank + self.price(step);
-                if total < desk.dist[next as usize] {
-                    desk.set(next, total, step);
-                    desk.owner[next as usize] = desk.owner[cell as usize];
-                    desk.heap.push(Next { rank: total, cell: next });
+                if rough[i].is_nan() {
+                    (rough[i], soft[i]) = lie_of(country.ground, at, rules);
+                }
+                if held[i].taken.is_nan() {
+                    held[i] = Held { asked: held[i].asked, barred: held[i].barred, ..held_at(country.tenure, at) };
                 }
             }
+        });
+        (self.height, self.rough, self.soft, self.wet) = (height, rough, soft, wet);
+
+        let mut cost = std::mem::take(&mut self.cost);
+        let here = &*self;
+        let shares = cost.chunks_mut(SHARE * ROOM).zip(held.chunks_mut(SHARE)).enumerate();
+        share_out(shares, |(n, (cost, held))| {
+            let look = Look { survey: here, ground: country.ground, waters: country.waters, rules };
+            for (i, (cost, held)) in cost.chunks_mut(ROOM).zip(held).enumerate() {
+                let cell = (n * SHARE + i) as u32;
+                for (way, (dx, dz)) in WAYS.into_iter().enumerate() {
+                    let to = here.offset(cell, dx, dz);
+                    let over = |mid: u32| here.wet[mid as usize] == WET;
+                    let leaps = LEAPS.contains(&way) && !here.offset(cell, dx / 2, dz / 2).is_some_and(over);
+                    if to.is_none() || leaps || !cost[way].is_nan() {
+                        continue;
+                    }
+                    let step = cell * ROOM as u32 + way as u32;
+                    cost[way] = look.span(step).unwrap_or(f64::INFINITY) as f32;
+                    let bit = 1 << way;
+                    if cost[way].is_finite() && held.asked & bit == 0 {
+                        held.asked |= bit;
+                        let (a, b) = here.ends(step);
+                        if country.tenure.bars(here.at(a), here.at(b)) {
+                            held.barred |= bit;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut price = vec![f64::INFINITY; cost.len()];
+        let shares = price.chunks_mut(SHARE * ROOM).zip(cost.chunks(SHARE * ROOM)).enumerate();
+        share_out(shares, |(n, (price, cost))| {
+            for (i, cost) in cost.iter().enumerate().filter(|c| c.1.is_finite()) {
+                price[i] = here.weigh(*cost, &held, (n * SHARE * ROOM + i) as Step, false, rules);
+            }
+        });
+        (self.cost, self.held, self.price, self.known) = (cost, held, price, true);
+    }
+}
+
+/// Does each piece of work once, on as many threads as the machine has to spare.
+pub fn share_out<T: Send>(work: impl ExactSizeIterator<Item = T> + Send, each: impl Fn(T) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(work.len());
+    if threads < 2 {
+        work.for_each(each);
+        return;
+    }
+    let work = Mutex::new(work);
+    let next = || work.lock().expect("no thread stops while it holds the list").next();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(piece) = next() {
+                    each(piece);
+                }
+            });
         }
+    });
+}
+
+/// The cheapest way from one cell to another, and its price.
+fn way(eyes: &mut impl Eyes, desk: &mut Desk, from: u32, to: u32) -> Option<(f64, Vec<Step>)> {
+    let sight = eyes.sight();
+    let (rules, survey) = (sight.rules, sight.survey);
+    desk.clear(survey.size());
+    let (start, goal) = (survey.centre(from), survey.centre(to));
+    let line = goal - start;
+    let span = line.length().max(1.0);
+    let least = (rules.hope * sight.fresh).max(rules.reuse) / rules.track_pace.max(rules.trail_pace);
+    // The seats at the two ends may be up to two cells from their middles.
+    let (slack, stray) = (4.0 * survey.cell, rules.stray);
+    let mut steps = Vec::with_capacity(24);
+    desk.set(from, 0.0, u32::MAX);
+    desk.heap.push(Next { rank: 0.0, cell: from });
+    while let Some(Next { cell, .. }) = desk.heap.pop() {
+        if desk.done[cell as usize] {
+            continue;
+        }
+        desk.done[cell as usize] = true;
+        if cell == to {
+            break;
+        }
+        let so_far = desk.dist[cell as usize];
+        eyes.steps(cell, &mut steps);
+        for &(step, next) in &steps {
+            if desk.done[next as usize] {
+                continue;
+            }
+            let price = eyes.price(step);
+            if !price.is_finite() {
+                continue;
+            }
+            // Among ways that cost the same on an even plain, the one that keeps
+            // nearest the straight line.
+            let here = eyes.sight().survey.centre(next);
+            let aside = (line.perp_dot(here - start) / span).abs() / (0.1 * span);
+            let total = so_far + price * (1.0 + stray * aside.min(1.0));
+            if total < desk.dist[next as usize] {
+                desk.set(next, total, step);
+                let rank = total + (here.distance(goal) - slack).max(0.0) * least;
+                desk.heap.push(Next { rank, cell: next });
+            }
+        }
+    }
+    if !desk.done[to as usize] {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut cell = to;
+    while cell != from {
+        let step = desk.from[cell as usize];
+        path.push(step);
+        let (a, b) = eyes.sight().survey.ends(step);
+        cell = if a == cell { b } else { a };
+    }
+    path.reverse();
+    Some((desk.dist[to as usize], path))
+}
+
+/// Spreads out from several cells at once, each cell going to the one that reaches it
+/// most cheaply. Stops when `enough` says so of a cell and its price.
+fn spread(
+    eyes: &mut impl Eyes,
+    desk: &mut Desk,
+    from: &[u32],
+    mut enough: impl FnMut(u32, f64) -> bool,
+) {
+    desk.clear(eyes.sight().survey.size());
+    // Cells wait in slots by price, each slot narrower than half the cheapest step, so
+    // that those in one slot can hardly better each other and need no sorting.
+    let sight = eyes.sight();
+    let rules = sight.rules;
+    let slot = 0.5 * rules.reuse * sight.survey.cell / rules.track_pace.max(rules.trail_pace);
+    let mut slots: Vec<Vec<u32>> = vec![from.to_vec()];
+    for (owner, &cell) in from.iter().enumerate() {
+        desk.set(cell, 0.0, u32::MAX);
+        desk.owner[cell as usize] = owner as u32;
+    }
+    let mut steps = Vec::with_capacity(24);
+    let mut now = 0;
+    while now < slots.len() {
+        let Some(cell) = slots[now].pop() else {
+            now += 1;
+            continue;
+        };
+        if desk.done[cell as usize] {
+            continue;
+        }
+        desk.done[cell as usize] = true;
+        let so_far = desk.dist[cell as usize];
+        if enough(cell, so_far) {
+            break;
+        }
+        eyes.steps(cell, &mut steps);
+        for &(step, next) in &steps {
+            if desk.done[next as usize] {
+                continue;
+            }
+            let total = so_far + eyes.price(step);
+            if total < desk.dist[next as usize] {
+                desk.set(next, total, step);
+                desk.owner[next as usize] = desk.owner[cell as usize];
+                let at = ((total / slot) as usize).max(now);
+                if at >= slots.len() {
+                    slots.resize_with(at + 1, Vec::new);
+                }
+                slots[at].push(next);
+            }
+        }
+    }
+}
+
+impl Sight<'_> {
+    /// [`Land::spread`] over the whole country.
+    pub fn spread(mut self, desk: &mut Desk, from: &[u32]) {
+        spread(&mut self, desk, from, |_, _| false);
     }
 
     /// After a spread, the pairs of starting cells whose lands touch, with the price of
-    /// the cheapest way between them over that border.
-    pub fn borders(&mut self, desk: &Desk) -> Vec<(f64, u32, u32)> {
-        let mut best: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+    /// the cheapest way between them over that border and the step that crosses it.
+    pub fn borders(&self, desk: &Desk) -> Vec<(f64, u32, u32, Step)> {
+        let mut best: BTreeMap<(u32, u32), (f64, Step)> = BTreeMap::new();
         let mut steps = Vec::with_capacity(24);
         for from in 0..self.survey.size() as u32 {
             if !desk.done[from as usize] {
@@ -754,15 +1134,29 @@ impl Land<'_> {
                 let price = self.price(step);
                 if price.is_finite() {
                     let total = desk.dist[from as usize] + price + desk.dist[to as usize];
-                    let entry = best.entry((a.min(b), a.max(b))).or_insert(f64::INFINITY);
-                    *entry = entry.min(total);
+                    let entry = best.entry((a.min(b), a.max(b))).or_insert((f64::INFINITY, step));
+                    if total < entry.0 {
+                        *entry = (total, step);
+                    }
                 }
             }
         }
-        let mut pairs: Vec<_> = best.into_iter().map(|((a, b), price)| (price, a, b)).collect();
+        let mut pairs: Vec<_> = best.into_iter().map(|((a, b), (price, step))| (price, a, b, step)).collect();
         pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         pairs
     }
+}
+
+/// The cells a spread went by from where it started to a cell, that one first.
+pub fn traced(survey: &Survey, desk: &Desk, cell: u32) -> Vec<u32> {
+    let mut cells = vec![cell];
+    let mut here = cell;
+    while desk.from[here as usize] != u32::MAX {
+        let (a, b) = survey.ends(desk.from[here as usize]);
+        here = if a == here { b } else { a };
+        cells.push(here);
+    }
+    cells
 }
 
 /// Whether a piece of water is the one a bridge at a point stands over.

@@ -445,7 +445,7 @@ impl Holdings {
     fn prospect(&mut self, viability: &Viability, settlements: &[Settlement]) {
         let rules = self.rules.clone();
         let (land, climate) = (viability.layer(Layer::Land), viability.layer(Layer::Climate));
-        let mut rng = Rng::new(self.seed ^ 0x666F_756E_6465_64);
+        let mut rng = Rng::new(self.seed ^ 0x0066_6F75_6E64_6564);
         let side = self.cells.side();
         let mut worth = vec![0.0f32; side * side];
         for z in 0..side {
@@ -490,7 +490,7 @@ impl Holdings {
         let rules = self.rules.clone();
         for piece in 0..self.provinces.all().len() {
             let province = self.provinces.all()[piece].clone();
-            let mut rng = Rng::new(self.seed ^ 0x7265_7365_7276_65).fork(piece as u64);
+            let mut rng = Rng::new(self.seed ^ 0x0072_6573_6572_7665).fork(piece as u64);
             let (low, high) = (self.provinces.shape(piece).low, self.provinces.shape(piece).high);
             let place = |rng: &mut Rng, size: f64, clear: f64, blocks: &[Block]| {
                 (0..60).find_map(|_| {

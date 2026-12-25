@@ -7,6 +7,9 @@
 # It stops in the game it saved, on the day it was saved. The script waits by itself for a
 # country being made or a game being read. Steps are explained in
 # crates/logistically/src/script.rs.
+#
+# Give it an empty folder: where its name is already taken the game asks before writing
+# over it, and the play stops there.
 
 # New Game, by the keyboard: past the seed on offer to the next two, back one, any seed at
 # all, and then one typed in.

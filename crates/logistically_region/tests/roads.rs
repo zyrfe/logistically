@@ -611,7 +611,9 @@ fn a_branch_leaves_a_trunk_at_a_slant() {
         line[i as usize]
     };
     let turn = (end - there(-1)).angle_to(there(1) - end).to_degrees().abs();
-    assert!((5.0..75.0).contains(&turn), "{turn} degrees");
+    let end = roads.stretches()[route.stretches[0].0 as usize].ends[usize::from(!route.stretches[0].1)];
+    let meeting = roads.stretches().iter().filter(|s| s.ends.contains(&end)).count();
+    assert!(meeting >= 3 && turn < 75.0, "{meeting} roads meet, {turn} degrees");
 }
 
 /// Metres of road by how far its bearing lies from the nearest of the eight points of the

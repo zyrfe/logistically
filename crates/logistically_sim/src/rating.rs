@@ -198,12 +198,13 @@ impl Simulation {
         let stops = service.stops.clone();
         let rulings = self.rulings(train, &stops);
         let mut plans = self.plan_legs(train, &stops, &rulings);
+        let shut = self.line_is_shut();
         let service = self.services.get_mut(&train).expect("checked");
         // While the line is shut there is no way to plan by; the last plan still says best
         // how long the run takes once it is open.
         if service.legs.len() == plans.len() {
             for (plan, old) in plans.iter_mut().zip(&mut service.legs) {
-                if plan.is_none() && self.weather.any_shut() {
+                if plan.is_none() && shut {
                     *plan = old.plan.take();
                 }
             }

@@ -3721,6 +3721,7 @@ dependencies = [
  "logistically_industry",
  "logistically_land",
  "logistically_rail",
+ "logistically_region",
  "logistically_towns",
  "postcard",
  "ron",

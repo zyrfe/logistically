@@ -5,9 +5,11 @@
 //! camera simply covers more land. Patches are built when the camera first needs them,
 //! rebuilt when the ground under them is dug or filled, and dropped when long unused.
 use crate::{
+    Launch,
     camera::MainCamera,
     ground::{self, GroundMaterial, SeaMaterial, Weights},
     sim::Sim,
+    palette,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -17,7 +19,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
-use std::time::Instant;
+use std::{thread::JoinHandle, time::Instant};
 use logistically_land::{CELL, Mark, SampleRect, TILE, Terrain, WORLD_HALF, noise};
 
 /// Cells along one side of a patch.
@@ -30,14 +32,22 @@ const ORIGIN: i32 = -(SIDE << TOP) / 2;
 const SPLIT: f32 = 2.2;
 /// From high up the whole country is in view, with neither haze nor near ground to draw:
 /// patches are split farther off, growing to this between these heights in metres.
-const SPLIT_HIGH: f32 = 5.0;
+const SPLIT_HIGH: f32 = 10.0;
 const HIGH: (f32, f32) = (30_000.0, 250_000.0);
+/// Haze hides detail as well as distance: a patch lost in it is split only when this part
+/// as near. Between where haze begins and where nothing shows through it, the part falls
+/// with this power of the way there: under one, it falls soonest where haze begins.
+const SPLIT_IN_HAZE: f32 = 0.2;
+const HAZE_POWER: f32 = 0.5;
 /// Patches kept in memory, shown or not.
 const KEEP: usize = 900;
 /// Milliseconds a frame may spend building and rebuilding patches.
 const BUDGET_MS: f32 = 5.0;
 /// New patches built in one frame once the game is running, each on its own thread.
 const AT_ONCE: usize = 6;
+/// Milliseconds a frame may spend on the ground of a world just put in place of another,
+/// until all that is in view is there.
+const SURVEY_MS: f32 = 12.0;
 /// Patches at this level or finer are rebuilt as soon as the ground changes; coarser
 /// ones wait, since a cutting is invisible from that far away.
 const PROMPT_LEVEL: u8 = 3;
@@ -45,9 +55,25 @@ const PATIENCE: f32 = 2.5;
 /// Where vertices are farther apart than this, in metres, the woods and the dryness of
 /// the ground are averaged from this many places each way round each.
 const BLUR_FROM: f32 = 600.0;
-const BLUR: i32 = 4;
-/// Cuts across the sea's plane on each axis.
-const SEA_CUTS: u32 = 255;
+const BLUR: i32 = 3;
+/// Such a patch is only seen from a hundred kilometres off or more, where real slopes and
+/// colours are too faint to tell plains from hills. Between these spacings its slopes come
+/// to be shaded this many times as steep, and its grass to run from lush lowland to dry
+/// upland: by this much for height, between these heights, and by this much from one
+/// part of the country to another.
+const FROM_AFAR: (f32, f32) = (512.0, 2_048.0);
+const STOOD_UP: f32 = 3.5;
+const DRY_UPLAND: (f32, f32, f32) = (0.5, 80.0, 700.0);
+const DRY_REGION: (f32, f64) = (0.35, 110_000.0);
+/// A single wood does not show from there: no vertex counts as more wooded than this.
+const WOODS_AFAR: f32 = 0.25;
+/// The sea is cut finely round the camera, so that positions on it stay exact enough to
+/// draw ripples by, and ever more coarsely away from it: the size of the cells beside the
+/// camera in metres, how much larger each is than the last, and how many lie on each side.
+/// They must reach across the whole world from either edge of it.
+const SEA_CELL: f32 = 2_048.0;
+const SEA_GROWTH: f32 = 1.23;
+const SEA_CELLS: i32 = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
@@ -121,7 +147,29 @@ struct TerrainView {
     shown: HashSet<Key>,
     material: Handle<GroundMaterial>,
     frame: u32,
+    laying: Laying,
 }
+
+/// How the ground of a world comes to be there.
+enum Laying {
+    /// All of it before the first frame is drawn: nobody is looking yet.
+    AtOnce,
+    /// The shape of the country is being worked out, which takes a second or so and is done
+    /// once for each seed.
+    Surveying(JoinHandle<()>),
+    /// So much a frame, the coarsest first.
+    Spread { since: Instant, frames: u32 },
+    /// What was in view has been built, and more is as the camera moves.
+    Laid,
+}
+
+/// The sheet over the half-made country while the ground is being laid.
+#[derive(Component)]
+struct SurveyNote;
+
+/// The sea, and the point its cells are laid round.
+#[derive(Component)]
+struct SeaPlane(Vec2);
 
 pub struct TerrainViewPlugin;
 
@@ -129,12 +177,22 @@ impl Plugin for TerrainViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup)
             .add_systems(crate::sim::Replaced, forget)
-            .add_systems(Update, update.after(crate::sim::tick));
+            .add_systems(Update, (update.after(crate::sim::tick), move_sea));
     }
 }
 
-/// The world has been replaced: its ground goes, and the next update builds the new.
-fn forget(mut commands: Commands, mut view: ResMut<TerrainView>) {
+/// The world has been replaced: its ground goes, and the next updates build the new. A run
+/// that plays a script has it all at once, so that its pictures show all of it.
+fn forget(mut commands: Commands, mut view: ResMut<TerrainView>, sim: Res<Sim>, launch: Res<Launch>) {
+    view.laying = if launch.scripted() {
+        Laying::AtOnce
+    } else {
+        let country = noise::Generator { seed: sim.land.terrain.seed() };
+        let corner = -WORLD_HALF;
+        Laying::Surveying(std::thread::spawn(move || {
+            country.height(corner, corner);
+        }))
+    };
     for (_, patch) in view.patches.drain() {
         commands.entity(patch.entity).despawn();
     }
@@ -153,23 +211,115 @@ fn setup(
         shown: HashSet::default(),
         material,
         frame: 0,
+        laying: Laying::AtOnce,
     });
-    let width = 2.0 * WORLD_HALF as f32;
+    commands
+        .spawn((
+            SurveyNote,
+            Visibility::Hidden,
+            // Over the captions in the world, under every panel and the title screen.
+            GlobalZIndex(9),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(palette::SOLID),
+        ))
+        .with_child(Text::new("Surveying..."));
+    let half = WORLD_HALF as f32;
     commands.spawn((
         Name::new("Sea"),
-        // Cut up, so that positions on it stay exact enough to draw ripples by.
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(width, width).subdivisions(SEA_CUTS))),
+        SeaPlane(Vec2::ZERO),
+        Mesh3d(meshes.add(sea(Vec2::ZERO))),
+        Aabb::from_min_max(Vec3::new(-half, 0.0, -half), Vec3::new(half, 0.0, half)),
         MeshMaterial3d(seas.add(ground::sea_material())),
         Transform::from_xyz(0.0, logistically_core::SEA_LEVEL, 0.0),
         NotShadowCaster,
     ));
 }
 
-/// Walks the quadtree from `key` down, deciding what to show and what is missing.
+/// Where the sea is cut along one axis, for a camera at `middle`.
+fn sea_lines(middle: f32) -> Vec<f32> {
+    let half = WORLD_HALF as f32;
+    let away = |k: i32| SEA_CELL * (SEA_GROWTH.powi(k) - 1.0) / (SEA_GROWTH - 1.0);
+    (-SEA_CELLS..=SEA_CELLS)
+        .map(|k| (middle + away(k.abs()) * k.signum() as f32).clamp(-half, half))
+        .collect()
+}
+
+/// The sea's plane, cut finest round `middle`.
+fn sea(middle: Vec2) -> Mesh {
+    let (across, down) = (sea_lines(middle.x), sea_lines(middle.y));
+    let n = across.len();
+    let positions: Vec<[f32; 3]> = down.iter().flat_map(|z| across.iter().map(|x| [*x, 0.0, *z])).collect();
+    let mut indices: Vec<u16> = Vec::with_capacity((n - 1) * (n - 1) * 6);
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let a = (j * n + i) as u16;
+            let (b, c, d) = (a + 1, a + n as u16, a + n as u16 + 1);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; positions.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; positions.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(Indices::U16(indices))
+}
+
+/// Keeps the finely cut part of the sea round the camera.
+fn move_sea(
+    mut meshes: ResMut<Assets<Mesh>>,
+    camera: Single<&Transform, With<MainCamera>>,
+    plane: Single<(&mut SeaPlane, &mut Mesh3d)>,
+) {
+    let (mut laid, mut mesh) = plane.into_inner();
+    let middle = (camera.translation.xz() / SEA_CELL).round() * SEA_CELL;
+    if laid.0 != middle {
+        laid.0 = middle;
+        mesh.0 = meshes.add(sea(middle));
+    }
+}
+
+/// How finely the ground is drawn, seen from where the camera is.
+#[derive(Clone, Copy)]
+struct Detail {
+    split: f32,
+    /// Where the haze begins and where nothing shows through it, metres from the eye.
+    haze: (f32, f32),
+}
+
+impl Detail {
+    fn new(height: f32, fog: &FogFalloff) -> Detail {
+        let haze = match fog {
+            FogFalloff::Linear { start, end } => (*start, *end),
+            _ => (f32::MAX, f32::INFINITY),
+        };
+        Detail { split: SPLIT + (SPLIT_HIGH - SPLIT) * smoothstep(HIGH.0, HIGH.1, height), haze }
+    }
+
+    /// How many times its size away a patch at this distance is still split.
+    fn split_at(self, distance: f32) -> f32 {
+        let hidden = if distance <= self.haze.0 {
+            0.0
+        } else {
+            ((distance - self.haze.0) / (self.haze.1 - self.haze.0)).min(1.0)
+        };
+        self.split * (1.0 - (1.0 - SPLIT_IN_HAZE) * hidden.powf(HAZE_POWER))
+    }
+}
+
+/// Walks the quadtree from `key` down, deciding what to show and what is missing. What is
+/// missing comes with how badly it is wanted, least first: how far off it is, in its own
+/// sizes, so that the coarsest and the nearest come first.
 fn select(
     key: Key,
     eye: Vec3,
-    split: f32,
+    detail: Detail,
     terrain: &Terrain,
     patches: &HashMap<Key, Patch>,
     show: &mut Vec<Key>,
@@ -184,37 +334,26 @@ fn select(
     );
     let ground = terrain.height_at(f64::from(near.x), f64::from(near.z)).max(0.0);
     let distance = (near.with_y(ground) - eye).length();
-    let ready = |k: &Key| patches.contains_key(k);
-
-    if key.level > 0 && distance < size * split {
-        let kids = key.children();
-        for kid in kids.iter().filter(|k| !ready(k)) {
-            want.push((distance, *kid));
-        }
-        if kids.iter().all(ready) || !ready(&key) {
-            // Either the finer patches are all there, or there is nothing coarser to
-            // fall back on: show what exists and leave holes until the rest is built.
-            // The patch itself is still needed, though hidden: without it there would
-            // be nothing to fall back on the moment one of the four is missing.
-            used.push(key);
-            for kid in kids.into_iter().filter(|k| ready(k)) {
-                select(kid, eye, split, terrain, patches, show, used, want);
-            }
-            return;
-        }
-        show.push(key);
+    if !patches.contains_key(&key) {
+        want.push((distance / size, key));
         return;
     }
-    if ready(&key) {
-        show.push(key);
+    if key.level > 0 && distance < size * detail.split_at(distance) {
+        // The patch itself is still needed, though hidden: without it there would be
+        // nothing to fall back on the moment one of the four is missing.
+        used.push(key);
+        let (shown, wanted) = (show.len(), want.len());
+        for kid in key.children() {
+            select(kid, eye, detail, terrain, patches, show, used, want);
+        }
+        // Until all four are there, it stands in for them and all that is under them.
+        if want[wanted..].iter().any(|(_, k)| k.level + 1 == key.level) {
+            show.truncate(shown);
+            show.push(key);
+        }
         return;
     }
-    want.push((distance, key));
-    if key.level > 0 {
-        for kid in key.children().into_iter().filter(|k| ready(k)) {
-            select(kid, eye, split, terrain, patches, show, used, want);
-        }
-    }
+    show.push(key);
 }
 
 fn update(
@@ -223,9 +362,21 @@ fn update(
     mut view: ResMut<TerrainView>,
     mut sim: ResMut<Sim>,
     time: Res<Time>,
-    camera: Single<&Transform, With<MainCamera>>,
+    camera: Single<(&Transform, &DistanceFog), With<MainCamera>>,
+    mut note: Single<&mut Visibility, With<SurveyNote>>,
 ) {
     let view = &mut *view;
+    let sheet = match view.laying {
+        Laying::Surveying(_) | Laying::Spread { .. } => Visibility::Inherited,
+        Laying::AtOnce | Laying::Laid => Visibility::Hidden,
+    };
+    note.set_if_neq(sheet);
+    if let Laying::Surveying(work) = &view.laying {
+        if !work.is_finished() {
+            return;
+        }
+        view.laying = Laying::Spread { since: Instant::now(), frames: 0 };
+    }
     let now = time.elapsed_secs();
     view.frame += 1;
     let started = Instant::now();
@@ -240,28 +391,33 @@ fn update(
         }
     }
     let terrain = &sim.land.terrain;
+    let (camera, fog) = *camera;
     let eye = camera.translation;
-    let split = SPLIT + (SPLIT_HIGH - SPLIT) * smoothstep(HIGH.0, HIGH.1, eye.y);
+    let detail = Detail::new(eye.y, &fog.falloff);
 
-    // The first frame builds everything it needs before showing anything; after that,
-    // building is rationed.
-    let first = view.patches.is_empty();
+    // How long this frame may go on building, and how much at a time.
+    let (budget, batch) = match &mut view.laying {
+        Laying::AtOnce => (f32::INFINITY, usize::MAX),
+        Laying::Spread { frames, .. } => {
+            *frames += 1;
+            (SURVEY_MS, std::thread::available_parallelism().map_or(4, |n| n.get()))
+        }
+        _ => (0.0, AT_ONCE),
+    };
+    let mut all_there = false;
     let mut show = Vec::new();
     let mut used = Vec::new();
     loop {
         show.clear();
         used.clear();
         let mut want = Vec::new();
-        select(Key::ROOT, eye, split, terrain, &view.patches, &mut show, &mut used, &mut want);
+        select(Key::ROOT, eye, detail, terrain, &view.patches, &mut show, &mut used, &mut want);
         if want.is_empty() {
+            all_there = true;
             break;
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut keys: Vec<Key> = want.into_iter().map(|(_, key)| key).collect();
-        keys.retain(|key| !view.patches.contains_key(key));
-        if !first {
-            keys.truncate(AT_ONCE);
-        }
+        let keys: Vec<Key> = want.into_iter().map(|(_, key)| key).take(batch).collect();
         for (key, (mesh, bounds)) in keys.iter().zip(build_many(terrain, &keys)) {
             let entity = commands
                 .spawn((
@@ -284,12 +440,20 @@ fn update(
                 },
             );
         }
-        if !first {
+        if spent() > budget {
             break;
         }
     }
-    if first {
-        info!("Ground: {} patches built in {:.0} ms", view.patches.len(), spent());
+    if all_there {
+        match view.laying {
+            Laying::AtOnce => info!("Ground: {} patches built in {:.0} ms", view.patches.len(), spent()),
+            Laying::Spread { since, frames } => {
+                let took = since.elapsed().as_millis();
+                info!("Ground: {} patches built over {frames} frames, {took} ms", view.patches.len());
+            }
+            _ => {}
+        }
+        view.laying = Laying::Laid;
     }
 
     // Show and hide.
@@ -409,6 +573,13 @@ fn weights(x: f32, z: f32, spacing: f32, height: f32, steepness: f32, worked: Wo
         }
     }
     let share = 1.0 / (across * across) as f32;
+    let afar = smoothstep(FROM_AFAR.0, FROM_AFAR.1, spacing);
+    if afar > 0.0 {
+        let upland = DRY_UPLAND.0 * (smoothstep(DRY_UPLAND.1, DRY_UPLAND.2, height) - 0.35);
+        let region = DRY_REGION.0 * noise::fbm(x / DRY_REGION.1, z / DRY_REGION.1, 3, 77);
+        dry += afar * (upland + region) / share;
+        wooded = wooded.min((1.0 - afar * (1.0 - WOODS_AFAR)) / share);
+    }
     Weights {
         woods: wooded * share,
         dry: dry * share,
@@ -504,6 +675,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
     }
     let at = |i: usize, j: usize| heights[(j + 1) * ring + i + 1];
     let skirt = key.size() * 0.02 + 4.0;
+    let stood_up = 1.0 + (STOOD_UP - 1.0) * smoothstep(FROM_AFAR.0, FROM_AFAR.1, spacing);
 
     let count = n * n + 4 * n;
     let mut positions = Vec::with_capacity(count);
@@ -517,7 +689,7 @@ fn build(terrain: &Terrain, key: Key) -> (Mesh, Aabb) {
             let east = heights[(j + 1) * ring + i + 2];
             let north = heights[j * ring + i + 1];
             let south = heights[(j + 2) * ring + i + 1];
-            let normal = Vec3::new(west - east, 2.0 * spacing, north - south).normalize();
+            let normal = Vec3::new((west - east) * stood_up, 2.0 * spacing, (north - south) * stood_up).normalize();
             let (x, z) = (i as f32 * spacing, j as f32 * spacing);
             let worked = worked[(j + 1) * ring + i + 1];
             positions.push([x, height, z]);
@@ -599,5 +771,24 @@ mod tests {
         assert_eq!(kids[0].size() * 2.0, parent.size());
         let far = kids[3].origin() + Vec3::new(kids[3].size(), 0.0, kids[3].size());
         assert_eq!(far, parent.origin() + Vec3::new(parent.size(), 0.0, parent.size()));
+    }
+
+    #[test]
+    fn haze_and_height_set_the_detail() {
+        let fog = FogFalloff::Linear { start: 7_800.0, end: 71_200.0 };
+        let low = Detail::new(800.0, &fog);
+        assert_eq!(low.split_at(5_000.0), SPLIT);
+        assert!((low.split_at(400_000.0) - SPLIT * SPLIT_IN_HAZE).abs() < 1e-5);
+        assert!(Detail::new(1_000_000.0, &fog).split_at(0.0) > SPLIT);
+    }
+
+    #[test]
+    fn the_sea_reaches_every_edge_from_anywhere() {
+        let half = WORLD_HALF as f32;
+        for middle in [-half, -300_000.0, 0.0, half] {
+            let lines = sea_lines(middle);
+            assert_eq!((lines[0], lines[lines.len() - 1]), (-half, half));
+            assert!(lines.is_sorted());
+        }
     }
 }

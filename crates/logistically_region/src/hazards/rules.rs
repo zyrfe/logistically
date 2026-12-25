@@ -1,8 +1,8 @@
 //! Every tunable number of the hazards.
 use super::{Kind, Protection};
 
-/// "Source" marks a figure from published work; "recalled" one that is published but was
-/// written down from memory and not looked up again; "measured" one fitted to this game's
+/// "Recalled" marks a figure that is published, in the work named, but was written down from
+/// memory and not looked up again; "measured" one fitted to this game's
 /// own climate; the rest are judgement.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Rules {
@@ -39,7 +39,7 @@ pub struct Rules {
 
     // ---- Avalanches ----
     /// Degrees of slope at which snow never starts, starts freely from and to, and will not
-    /// lie. Source: nearly all start between 30 and 45 degrees, most near 38 (McClung and
+    /// lie. Recalled: nearly all start between 30 and 45 degrees, most near 38 (McClung and
     /// Schaerer, The Avalanche Handbook).
     pub snow_slope: [f64; 4],
     /// Metres of settled snow that begin to bury rough ground, and that do so entirely.
@@ -109,7 +109,7 @@ pub struct Rules {
     pub cutting_rockfalls: f64,
 
     // ---- Rivers ----
-    /// Times a year a river leaves its banks. Source: banks are full about every year and
+    /// Times a year a river leaves its banks. Recalled: banks are full about every year and
     /// a half (Leopold, Wolman and Miller 1964).
     pub bank_full: f64,
     /// A month's highest flow over its mean.
@@ -155,7 +155,7 @@ pub struct Rules {
     pub marsh_reach: f64,
     pub marsh_above: f32,
     /// Year's millimetres of rain over 20 times the mean temperature plus 140: marsh needs
-    /// at least this. Source for the measure: Koeppen's limit of dry climates is 1.
+    /// at least this. Recalled: Koeppen's limit of dry climates is 1.
     pub marsh_wet: f64,
     /// Sinkings a year in a kilometre of bank 2 m high on marsh.
     pub sinkings: f64,
@@ -178,7 +178,7 @@ impl Default for Rules {
             snow_slope: [28.0, 34.0, 42.0, 52.0],
             snow_cover: [0.5, 1.3],
             snow_load: 1.2,
-            large: 0.15,
+            large: 0.3,
             thaw_load: 0.6,
             shade: 0.25,
             in_trees: 0.25,
@@ -187,13 +187,13 @@ impl Default for Rules {
             farthest: 0.01,
             near_angle: 33.0,
             earth_slope: [16.0, 34.0],
-            slides: 0.35,
+            slides: 0.2,
             wet_month: 200.0,
             wet_power: 2.0,
             wet_most: 8.0,
             hollow: 3.0,
             slide_reach: [32.0, 17.0],
-            flow_reach: [28.0, 11.0],
+            flow_reach: [28.0, 15.0],
             slide_width: 40.0,
             toe: 6.0,
             slips: 1.0,

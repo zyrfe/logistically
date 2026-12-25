@@ -42,6 +42,11 @@
 //! - `press:WORDS` presses the button whose label begins with those words, wherever it
 //!   is on screen. Where several do, it takes the first; `press-last:WORDS` takes the
 //!   last, as for the newest of several offers: "Accept its terms (2)".
+//! - `country` has the country round the company's district founded, which a scripted run
+//!   otherwise never does, and waits until it is there: a minute or so. `country:preview`
+//!   founds one at a coarse grain in some ten seconds, which is another country than the
+//!   game's own and for quick checks only; `country:begin` does not wait. On the page for
+//!   a new game `country` waits for the rivers and towns of the seed on show.
 //! - `survey:PLACE` stands in for the clicks of the track tool, and for nothing else: it
 //!   plans a line from the nearest free end to within reach of a place, choosing at each
 //!   step the way on that takes least work, and opens the plan's panel. Nothing is
@@ -80,7 +85,7 @@ use crate::{
 };
 use logistically_core::{GameTime, Span};
 use logistically_land::{Attach, End, ProjectId, Proposal, World};
-use logistically_sim::{SiteRole, SiteView, Standing};
+use logistically_sim::{Grain, SiteRole, SiteView, Standing};
 use bevy::{
     input::{
         ButtonState, InputSystems,
@@ -107,6 +112,8 @@ pub struct Script {
     wait: u32,
     /// Frames since the last step was carried out and its wait was over.
     done_for: u32,
+    /// Nothing more is done until the country is founded.
+    awaits_country: bool,
     held_key: Option<KeyCode>,
     held_button: bool,
 }
@@ -133,7 +140,7 @@ impl Plugin for ScriptPlugin {
             steps.push_front("select-train".into());
         }
         app.init_resource::<ScriptedPointer>()
-            .insert_resource(Script { steps, wait: START, done_for: 0, held_key: None, held_button: false })
+            .insert_resource(Script { steps, wait: START, done_for: 0, awaits_country: false, held_key: None, held_button: false })
             .add_systems(crate::sim::Replaced, |mut pointer: ResMut<ScriptedPointer>| pointer.0 = None)
             .add_systems(PreUpdate, play.in_set(Played).after(InputSystems));
     }
@@ -201,7 +208,7 @@ fn play(
     mut typing: MessageWriter<KeyboardInput>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut panels: (ResMut<crate::shell::ScriptedHover>, MessageWriter<crate::shell::Wheel>),
-    mut pictures: ResMut<crate::shot::Asked>,
+    (mut pictures, mut founding): (ResMut<crate::shot::Asked>, ResMut<crate::founding::Founding>),
 ) {
     // Let go of whatever the last step pressed.
     if let Some(key) = script.held_key.take() {
@@ -210,8 +217,8 @@ fn play(
     if std::mem::take(&mut script.held_button) {
         buttons.release(MouseButton::Left);
     }
-    // What comes next is meant for the world that is on its way.
-    if launcher.is_busy() {
+    // What comes next is meant for the world, or the country, that is on its way.
+    if launcher.is_busy() || (script.awaits_country && founding.is_busy()) {
         script.done_for = 0;
         return;
     }
@@ -224,6 +231,7 @@ fn play(
         return;
     };
     script.wait = GAP;
+    script.awaits_country = false;
     let parts: Vec<&str> = step.split(':').collect();
     let number = |i: usize| parts.get(i).and_then(|p| p.parse::<f64>().ok());
     match parts[0] {
@@ -312,6 +320,13 @@ fn play(
         "shot" if parts.len() > 1 => pictures.0.push(parts[1..].join(":")),
         "save" if parts.len() > 1 => launcher.order(Order::Save(parts[1..].join(":"))),
         "load" if parts.len() > 1 => launcher.order(Order::Load(parts[1..].join(":"))),
+        // On the page for a new game it is the towns of the seed on show that are waited for.
+        "country" if launcher.at_title() => launcher.await_towns(),
+        "country" => {
+            let coarse = parts.contains(&"preview");
+            founding.ask(if coarse { Grain::Preview } else { Grain::Full });
+            script.awaits_country = !parts.contains(&"begin");
+        }
         "wait" => script.wait += number(1).unwrap_or(0.0) as u32,
         "days" => {
             let until = sim.seconds() + number(1).unwrap_or(0.0) * 86_400.0;

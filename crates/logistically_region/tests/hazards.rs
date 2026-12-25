@@ -351,7 +351,7 @@ fn over_a_thousand_years_what_befalls_is_what_was_advised() {
     let cases: [(&str, Line, &dyn Ground, &Climate, &dyn Waters); 4] = [
         ("snow", down(60.0), &steep_side, &SNOWY, &Dry),
         ("cut", in_cutting(40.0, &earthy_side, 8.0), &earthy_side, &WET, &Dry),
-        ("river", Line::along(&[DVec2::new(300.0, -3_000.0), DVec2::new(300.0, 500.0), DVec2::new(-900.0, 900.0)]), &river_valley, &WET, &river),
+        ("river", Line::along(&[DVec2::new(300.0, 1_000.0), DVec2::new(300.0, 6_500.0), DVec2::new(-900.0, 6_900.0)]), &river_valley, &WET, &river),
         ("drift", in_cutting(0.0, &plain, 3.0), &plain, &SNOWY, &Dry),
     ];
     for (name, line, ground, sky, waters) in cases {
@@ -374,6 +374,14 @@ fn over_a_thousand_years_what_befalls_is_what_was_advised() {
                 for m in 0..12 {
                     assert!(s[m] == 0.0 || h.months.0[m] > 0.0, "{kind:?} struck in month {}", m + 1);
                 }
+            }
+        }
+        // One flood has one day, however many places it takes.
+        let mut days: HashMap<i32, f64> = HashMap::new();
+        for year in 0..200 {
+            let ask = |spot: Spot, ago: u32| MonthWeather::draw(&sky.normals(0.0, 0.0, spot.elevation), (15 - ago) % 12 + 1, &Rules::default(), &mut Rng::new(year as u64 * 12 + 20 - ago as u64));
+            for e in befalls(&a, year, 4, &ask, 5, &Rules::default()).struck.iter().filter(|e| e.kind == Kind::Flood) {
+                assert_eq!(*days.entry(year).or_insert(e.when), e.when);
             }
         }
         // The same again is the same.
@@ -491,4 +499,18 @@ fn how_long_it_takes() {
     let sky = |_: Spot, _: u32| MonthWeather { precipitation: 125.0, temperature: -5.0 };
     time("a month's events", &mut || drop(befalls(&a, 1870, 1, &sky, 1, &Rules::default())));
     time("the whole map, 1,024 km at 4 km", &mut || drop(levels(&country, 512_000.0, 4_096.0, &Rules::default())));
+}
+
+#[test]
+#[ignore]
+fn floods_over_twenty_thousand_years() {
+    let river = River::spring();
+    let line = Line::along(&[DVec2::new(300.0, -3_000.0), DVec2::new(300.0, 500.0), DVec2::new(-900.0, 900.0)]);
+    let a = look(&line, &river_valley, &WET, &river);
+    let (struck, _) = live(&a, &WET, 20_000, 5);
+    for (h, s) in a.hazards.iter().zip(&struck).filter(|(h, _)| matches!(h.kind, Kind::Flood | Kind::Scour)) {
+        let (advised, befell) = (h.rate() * 20_000.0, s.iter().sum::<f64>());
+        println!("{:?}: advised {advised:.0}, befell {befell:.0}", h.kind);
+        assert!((befell / advised - 1.0).abs() < 0.1);
+    }
 }

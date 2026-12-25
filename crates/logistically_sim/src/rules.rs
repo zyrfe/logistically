@@ -228,6 +228,9 @@ pub struct Rules {
     /// metres.
     pub snow_dug_per_man_hour: f64,
     pub snow_cut_width: f64,
+    /// Metres of a drift that thaw in an hour for each degree above freezing. Recalled: some
+    /// 5 mm of water a day for each degree, from snow a third as dense as water.
+    pub drift_thaws: f64,
     /// Grip on a wet or frosty rail, and on an iced one, as a share of what it is dry.
     pub wet_adhesion: f64,
     pub ice_adhesion: f64,
@@ -470,6 +473,149 @@ pub struct Rules {
     pub stock: Vec<StockKind>,
     /// The train the company starts with, head first.
     pub first_train: &'static [&'static str],
+    /// The country at large, and what is asked of it.
+    pub country: CountryRules,
+    /// What hazards do to the open line, and putting it right.
+    pub strikes: StrikeRules,
+    /// Renewing what wears out.
+    pub upkeep: UpkeepRules,
+}
+
+/// How the open line is looked over for hazards, and what putting a strike right takes.
+/// How often things strike and what they do is in `logistically_region`. All judgement.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrikeRules {
+    /// Metres along the line of a section it is assessed by, and between looks at the
+    /// ground beside it within one.
+    pub section: f64,
+    pub look: f64,
+    /// Hazards of one kind nearer each other than this, in metres, are one in the record
+    /// when the line is assessed again.
+    pub same_place: f64,
+    /// Section men in the party whose round-the-clock work the quoted hours are, and
+    /// kilometres of line for each party after the first. They have the snow shovellers'
+    /// wage.
+    pub party_men: f64,
+    pub party_every_km: f64,
+    /// How many times faster than one party a place can be worked, however many come.
+    pub most_pace: f64,
+    /// Share of the price of new track that putting struck track right costs in materials.
+    pub track_share: f64,
+    /// Metres of bridge rebuilt at the least; metres from a strike to look for the crossing;
+    /// and the span and height in metres of a culvert, or height of a bridge, taken to have
+    /// been lost where the land has none.
+    pub least_bridge: f64,
+    pub crossing_within: f64,
+    pub plain_culvert: f64,
+    pub plain_height: f32,
+    /// The share of strikes a protection must stop to be recommended before a stronger one
+    /// that costs more, and to be offered at all.
+    pub enough: f64,
+    pub worth: f64,
+    /// Hours a day a party works at a protection beside the open line.
+    pub guard_hours: f64,
+}
+
+impl Default for StrikeRules {
+    fn default() -> Self {
+        Self {
+            section: 50.0,
+            look: 5.0,
+            same_place: 250.0,
+            party_men: 40.0,
+            party_every_km: 20.0,
+            most_pace: 2.0,
+            track_share: 0.5,
+            least_bridge: 10.0,
+            crossing_within: 60.0,
+            plain_culvert: 3.0,
+            plain_height: 4.0,
+            enough: 0.6,
+            worth: 0.15,
+            guard_hours: 10.0,
+        }
+    }
+}
+
+/// How structures are renewed. What each costs and how long it lasts is in
+/// `logistically_land`. All judgement.
+#[derive(Clone, PartialEq, Debug)]
+pub struct UpkeepRules {
+    /// Years before a structure is due that the company is told.
+    pub warned_before: f64,
+    /// Metres a second allowed over one that is overdue, and for how much more of its life
+    /// it is still let stand.
+    pub worn_speed: f64,
+    pub spent_after: f64,
+    /// Days the line is shut to renew each kind, and metres done in each day more: the new
+    /// work is framed beside the line and put in between trains as far as it can be.
+    pub timber_bridge_days: (f64, f64),
+    pub other_bridge_days: (f64, f64),
+    pub tunnel_days: (f64, f64),
+    pub shed_days: (f64, f64),
+    pub wall_days: (f64, f64),
+    pub culvert_days: f64,
+}
+
+impl Default for UpkeepRules {
+    fn default() -> Self {
+        Self {
+            warned_before: 0.5,
+            worn_speed: 4.5,
+            spent_after: 0.25,
+            timber_bridge_days: (1.0, 20.0),
+            other_bridge_days: (3.0, 15.0),
+            tunnel_days: (2.0, 25.0),
+            shed_days: (1.0, 100.0),
+            wall_days: (1.0, 20.0),
+            culvert_days: 2.0,
+        }
+    }
+}
+
+/// How the country at large is founded and asked about. Its rivers, towns, provinces,
+/// holdings, roads and hazards have rules of their own in `logistically_region`; these are
+/// what the simulation adds. All are judgement unless marked.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CountryRules {
+    /// Metres across a cell of the holdings' coarse field, and between the points roads are
+    /// found over, for a preview.
+    pub preview_holdings_cell: f64,
+    pub preview_roads_cell: f64,
+    /// Ids of the country's settlements begin here, clear of any town the simulation founds.
+    pub first_settlement: u32,
+    /// Metres to where one of the simulation's own towns no longer makes the country seem
+    /// better to live in.
+    pub home_radius: f64,
+    /// How strongly a terminal draws settlers, 0 to 1, and metres to where that is gone.
+    pub station_pull: f64,
+    pub station_radius: f64,
+    /// Metres across the strip a railway wants, if nothing else is said. Recalled: 100 feet
+    /// was usual.
+    pub right_of_way: f64,
+    /// Metres along a side of the largest rectangle whose lots are given one by one.
+    pub nearest_map: f64,
+    /// Metres across the squares by which the public land beside a line is measured.
+    pub grant_look: f64,
+    /// Squares of 8 km whose slopes are kept once read for hazards.
+    pub hazard_squares: usize,
+}
+
+impl Default for CountryRules {
+    fn default() -> Self {
+        Self {
+            preview_holdings_cell: 8_192.0,
+            preview_roads_cell: 4_096.0,
+            first_settlement: 1 << 24,
+            home_radius: 6_000.0,
+            station_pull: 0.8,
+            station_radius: 15_000.0,
+            right_of_way: 30.5,
+            nearest_map: 30_000.0,
+            grant_look: 2_048.0,
+            hazard_squares: 150,
+        }
+    }
 }
 
 /// The prices the generated businesses trade at, and how much a market takes. Lumber: the
@@ -603,6 +749,7 @@ impl Default for Rules {
             // Judgement: settled snow is light but must be thrown clear and often twice.
             snow_dug_per_man_hour: 3.0,
             snow_cut_width: 3.0,
+            drift_thaws: 0.0006,
             // Wellington 1887, par. 530: one fifth in frost or wet against one quarter dry,
             // and about a tenth where wheels slip and go on slipping.
             wet_adhesion: 0.8,
@@ -762,6 +909,9 @@ impl Default for Rules {
 
             stock: rolling_stock(),
             first_train: &["loco_4_4_0", "tender_4_4_0", "flatcar", "flatcar", "boxcar"],
+            country: CountryRules::default(),
+            strikes: StrikeRules::default(),
+            upkeep: UpkeepRules::default(),
         }
     }
 }

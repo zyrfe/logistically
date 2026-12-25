@@ -3,6 +3,7 @@
 //! in the corner what is being built; and along the foot what the tool in hand is doing.
 use crate::{
     camera::Rig,
+    launcher,
     palette,
     places::Places,
     reports::{self, Report},
@@ -57,6 +58,7 @@ enum When {
     Plots,
     Company,
     Open(Filling),
+    Never,
 }
 
 #[derive(Component)]
@@ -146,6 +148,8 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
     tool("Map", "M", Act::Open(Filling::Map), When::Open(Filling::Map), "The whole country, or the line");
     let keys = Filling::Report(Report::Keys);
     tool("Keys", "?", Act::Open(keys), When::Open(keys), Report::Keys.tip());
+    // The menu covers the bar, so its button is never seen lit.
+    tool("Menu", "Esc", Act::Launcher(launcher::Ask::Menu), When::Never, "Save, load, begin again or leave");
 
     commands.spawn((
         AtWork,
@@ -286,6 +290,7 @@ fn lights(
             When::Plots => places.as_ref().is_some_and(|places| places.show_plots),
             When::Company => matches!((press.0, selection.pick), (Act::Select(a), Some(b)) if a == b),
             When::Open(filling) => open.0 == Some(*filling),
+            When::Never => false,
         };
         let colour = if on { palette::LEVEL } else { Color::NONE };
         if outline.color != colour {
@@ -318,6 +323,7 @@ fn at_work(
 }
 
 fn hints(
+    founding: Res<crate::founding::Founding>,
     sim: Res<Sim>,
     tool: Res<Tool>,
     places: Option<Res<Places>>,
@@ -365,6 +371,9 @@ fn hints(
     };
     if let Some(plot) = places.as_ref().and_then(|places| places.plot_note()) {
         out = format!("{plot}\n{out}");
+    }
+    if let Some(stage) = founding.words() {
+        out = format!("The country is being surveyed. {stage}\n{out}");
     }
     let out = plain(&out);
     if ***hints != out {

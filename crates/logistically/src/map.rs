@@ -4,13 +4,14 @@
 //! stays in the corner of the screen while nothing else is over it.
 //!
 //! A map is painted in layers, one over another ([`LAYERS`]), each a function of what
-//! there is ([`Scene`]) to paint on a picture. To add one (rivers, roads, settlement) give
-//! [`Layer`] another name and put its function in the list: the button that shows and
+//! there is ([`Scene`]) to paint on a picture. Those that show the country at large are in
+//! `map/country.rs`. To add one give [`Layer`] another name and put its function in the list: the button that shows and
 //! hides it comes with it. The land itself takes longest to work out and never changes, so
 //! it is worked out on threads of its own ([`Ground`]) and painted from what is ready.
 use crate::{
     camera::Rig,
-    country, palette,
+    founding::Founding,
+    country as country_picture, palette,
     diagram::Canvas,
     shell::{self, Filling, Open, Shell},
     sim::Sim,
@@ -32,8 +33,12 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use logistically_land::{EdgeState, WORLD_HALF, noise::Generator};
+use country::Label;
 use logistically_sim::{SiteRole, SiteView, TownView};
 use std::sync::{Arc, Mutex, mpsc};
+
+mod country;
+pub mod portrait;
 
 // ---- Sizes and colours -----------------------------------------------------------------
 
@@ -79,7 +84,13 @@ const INK: [f32; 3] = [0.08, 0.07, 0.06];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layer {
     Relief,
+    /// How far the land is taken up, and near to, the lots and who has them.
+    Settled,
     Snow,
+    Water,
+    Provinces,
+    Roads,
+    Settlements,
     Line,
     Building,
     Places,
@@ -102,9 +113,17 @@ pub enum Ask {
 type Painter = fn(&Scene, &mut Canvas);
 
 /// Every layer from the lowest up, with the word on its button.
-const LAYERS: [(Layer, &str, Painter); 6] = [
+const LAYERS: [(Layer, &str, Painter); 11] = [
     (Layer::Relief, "Relief", paint_relief),
+    (Layer::Settled, "Land and lots", |scene, canvas| {
+        country::paint_settled(scene, canvas);
+        country::paint_lots(scene, canvas);
+    }),
     (Layer::Snow, "Snow", paint_snow),
+    (Layer::Water, "Water", country::paint_water),
+    (Layer::Provinces, "Provinces", country::paint_borders),
+    (Layer::Roads, "Roads", country::paint_roads),
+    (Layer::Settlements, "Country towns", country::paint_settlements),
     (Layer::Building, "Under construction", paint_building),
     (Layer::Line, "Track and trains", paint_line),
     (Layer::Places, "Towns and works", paint_places),
@@ -145,6 +164,9 @@ impl Frame {
 /// The large map's state.
 #[derive(Resource)]
 struct Atlas {
+    /// The country made ready for painting, and the lots round where the map is.
+    chart: Option<country::Chart>,
+    lots: Option<country::Lots>,
     /// None until it is first opened.
     frame: Option<Frame>,
     hidden: Vec<Layer>,
@@ -156,7 +178,7 @@ struct Atlas {
 
 impl Default for Atlas {
     fn default() -> Atlas {
-        Atlas { frame: None, hidden: Vec::new(), held: None, dragged: false }
+        Atlas { chart: None, lots: None, frame: None, hidden: Vec::new(), held: None, dragged: false }
     }
 }
 
@@ -195,14 +217,14 @@ impl Ground {
                 let (col, row) = (i % wide, i / wide);
                 let height = heights[i];
                 if height <= 0.0 {
-                    return shown(country::tint(height, &country::SEA));
+                    return shown(country_picture::tint(height, &country_picture::SEA));
                 }
                 // Lit from the north-west.
                 let west = heights[i - usize::from(col > 0)];
                 let north = heights[i - if row > 0 { wide } else { 0 }];
                 let slope = (2.0 * height - west - north) / step as f32 * stood;
                 let light = (LAND_LIT + slope * 0.9).clamp(0.45, 1.25);
-                shown(country::tint(height, &country::LAND) * light)
+                shown(country_picture::tint(height, &country_picture::LAND) * light)
             })
             .collect();
         Ground { corner, step, wide, high, heights, colours }
@@ -306,10 +328,13 @@ impl Pane {
 // ---- Painting --------------------------------------------------------------------------
 
 struct Scene<'a> {
-    sim: &'a Sim,
+    /// None for a country nobody has begun to play.
+    sim: Option<&'a Sim>,
     ground: Option<&'a Ground>,
     sites: &'a [SiteView],
     towns: &'a [TownView],
+    chart: Option<&'a country::Chart>,
+    lots: &'a [logistically_sim::LotLandView],
     frame: Frame,
     size: Vec2,
     /// Pixels to a point.
@@ -362,9 +387,9 @@ fn each_pixel(scene: &Scene, canvas: &mut Canvas, ground: &Ground, mut paint: im
 /// few points and drawn between them.
 fn paint_snow(scene: &Scene, canvas: &mut Canvas) {
     const POINTS: usize = 6;
-    let Some(ground) = scene.ground else { return };
-    let climate = scene.sim.climate();
-    let now = scene.sim.now();
+    let (Some(ground), Some(sim)) = (scene.ground, scene.sim) else { return };
+    let climate = sim.climate();
+    let now = sim.now();
     let lines: Vec<f32> = (0..(POINTS + 1) * (POINTS + 1))
         .map(|i| {
             let share = Vec2::new((i % (POINTS + 1)) as f32, (i / (POINTS + 1)) as f32) / POINTS as f32;
@@ -396,9 +421,8 @@ fn pieces(scene: &Scene, wanted: impl Fn(&EdgeState) -> bool) -> Vec<Vec<Vec2>> 
     let grain = scene.frame.grain(scene.size);
     scene
         .sim
-        .land
-        .track
-        .edges()
+        .into_iter()
+        .flat_map(|sim| sim.land.track.edges())
         .filter(|(_, edge)| wanted(&edge.state))
         .filter_map(|(_, edge)| {
             let length = edge.segment.length;
@@ -433,10 +457,11 @@ fn paint_line(scene: &Scene, canvas: &mut Canvas) {
     if scene.small {
         return;
     }
-    let railway = &scene.sim.line.railway;
+    let Some(sim) = scene.sim else { return };
+    let railway = &sim.line.railway;
     let heads: Vec<_> =
-        scene.sim.trains().iter().filter_map(|train| railway.train_vehicles(train.id)?.first().copied()).collect();
-    for (vehicle, at, _) in scene.sim.line.vehicles(&scene.sim.land) {
+        sim.trains().iter().filter_map(|train| railway.train_vehicles(train.id)?.first().copied()).collect();
+    for (vehicle, at, _) in sim.line.vehicles(&sim.land) {
         if heads.contains(&vehicle) {
             let at = scene.place(DVec2::new(f64::from(at.x), f64::from(at.z)));
             scene.dot(canvas, at, 11.0, INK);
@@ -497,6 +522,12 @@ struct Corner;
 #[derive(Component)]
 struct Controls;
 
+/// What is under the pointer, or what the colours mean.
+#[derive(Component)]
+struct Told;
+
+const LEGEND: &str = "Click to go there, drag to move, wheel to come nearer. Track is black where it is open, orange being built, blue planned. Red dots are the district's towns, purple squares works, white dots stations, yellow trains.";
+
 /// Holds the names written over the large map.
 #[derive(Component)]
 struct Names;
@@ -511,7 +542,7 @@ impl Plugin for MapPlugin {
             .add_systems(PostStartup, spawn_small.after(crate::notices::Hung))
             .add_systems(crate::sim::Replaced, forget)
             .add_systems(PreUpdate, by_wheel.after(PickingSystems::Hover).before(shell::wheel))
-            .add_systems(Update, (asked, show).chain().after(crate::sim::tick))
+            .add_systems(Update, (asked, show, read_out).chain().after(crate::sim::tick))
             .add_observer(click)
             .add_observer(take_hold)
             .add_observer(drag);
@@ -559,7 +590,8 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
                 ],
             ),
             (
-                Text::new("Click to go there. Drag to move the map, wheel to bring it nearer. Black track is open, orange is being built, blue dashes are planned; red dots are towns, purple squares works, white dots stations, yellow dots trains."),
+                Told,
+                Text::new(""),
                 TextFont::from_font_size(palette::TINY),
                 TextColor(palette::QUIET),
                 Node { flex_shrink: 0.0, ..default() },
@@ -736,6 +768,7 @@ fn show(
     sim: Res<Sim>,
     rig: Res<Rig>,
     open: Res<Open>,
+    founding: Res<Founding>,
     mut atlas: ResMut<Atlas>,
     mut images: ResMut<Assets<Image>>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Corner>)>,
@@ -753,6 +786,13 @@ fn show(
         corner.display = when(open.0.is_none());
     }
     let now = time.elapsed_secs();
+    match founding.drawn() {
+        None if atlas.chart.is_some() => atlas.chart = None,
+        Some(drawn) if !atlas.chart.as_ref().is_some_and(|chart| chart.is_of(drawn)) => {
+            atlas.chart = Some(country::Chart::of(drawn));
+        }
+        _ => {}
+    }
     for (mut pane, mut picture, node) in &mut panes {
         let shown = if pane.small { open.0.is_none() } else { large };
         // A map has no size until it has been laid out once.
@@ -774,11 +814,19 @@ fn show(
         pane.next = now + EVERY;
         pane.painted = Some((frame, size));
         let (sites, towns) = (sim.sites(), sim.towns());
+        let began = std::time::Instant::now();
+        // What is made ready here is not a change to the map that would have it painted again.
+        let atlas = atlas.bypass_change_detection();
+        if !pane.small {
+            country::keep_lots(&mut atlas.lots, &sim, sim.generation(), frame, size);
+        }
         let scene = Scene {
-            sim: &sim,
+            sim: Some(&sim),
             ground: pane.ground.as_deref(),
             sites: &sites,
             towns: &towns,
+            chart: atlas.chart.as_ref(),
+            lots: if pane.small { &[] } else { atlas.lots.as_ref().map_or(&[], |l| &l.lots) },
             frame,
             size,
             scale,
@@ -793,12 +841,13 @@ fn show(
         if !pane.small {
             commands.entity(*names).despawn_children();
             if !atlas.hidden.contains(&Layer::Names) {
-                name_places(&mut commands, *names, &scene);
+                name_places(&mut commands, *names, &scene, &atlas.hidden);
             }
             scale_bar(&mut commands, *names, &scene);
             let (row, held) = &mut *controls;
-            table::fill(&mut commands, *row, held, controls_for(&atlas));
+            table::fill(&mut commands, *row, held, controls_for(atlas));
         }
+        debug!("a map {:.0} km across painted in {:.1} ms", frame.across / 1000.0, began.elapsed().as_secs_f32() * 1000.0);
         let extent = Extent3d { width: canvas.width as u32, height: canvas.height as u32, depth_or_array_layers: 1 };
         let fresh = Image::new(
             extent,
@@ -832,49 +881,112 @@ fn controls_for(atlas: &Atlas) -> Vec<Part> {
     vec![Part::Title("Map".into(), buttons), Part::Buttons(layers)]
 }
 
-/// Writes the names there is room for: the largest towns first, then works and stations
-/// once the map is near enough for them to matter.
-fn name_places(commands: &mut Commands, names: Entity, scene: &Scene) {
-    const HIGH: f32 = 15.0;
+/// Writes the names there is room for: provinces, the company's own towns and the largest
+/// of the country's, then works and stations once the map is near enough for them to matter.
+fn name_places(commands: &mut Commands, names: Entity, scene: &Scene, hidden: &[Layer]) {
     /// Metres across past which only towns are named.
     const TOWNS_ONLY: f64 = 90_000.0;
-    let people = |site: &SiteView| match site.role {
-        SiteRole::Market(town) => scene.towns.iter().find(|t| t.id == town).map(|t| t.population),
-        SiteRole::Works if scene.frame.across < TOWNS_ONLY => Some(0.0),
-        _ => None,
-    };
-    let mut wanted: Vec<(f64, &SiteView)> = scene.sites.iter().filter_map(|site| Some((people(site)?, site))).collect();
-    wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+    /// The company's own towns come before the country's.
+    const OURS: f64 = 1e9;
+    let mut wanted = country::labels(scene, hidden);
+    if !hidden.contains(&Layer::Places) {
+        wanted.extend(scene.sites.iter().filter_map(|site| {
+            let people = match site.role {
+                SiteRole::Market(town) => scene.towns.iter().find(|t| t.id == town).map(|t| t.population)?,
+                SiteRole::Works if scene.frame.across < TOWNS_ONLY => 0.0,
+                _ => return None,
+            };
+            let weight = if people > 0.0 { OURS + people } else { 0.0 };
+            Some(Label { weight, at: site.at, beside: Some(town_size(people) / 2.0 + 4.0), words: site.name.clone() })
+        }));
+    }
+    for (spot, label) in placed(scene, wanted) {
+        let colour = match label.beside {
+            None => palette::DRAFT,
+            Some(_) if label.weight > 0.0 => palette::PAPER,
+            Some(_) => palette::QUIET,
+        };
+        write_name(commands, names, spot, label.words, colour);
+    }
+}
+
+/// The names there is room for, the weightiest first, and where each goes in points.
+fn placed(scene: &Scene, mut wanted: Vec<Label>) -> Vec<(Rect, Label)> {
+    const HIGH: f32 = 15.0;
+    wanted.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     let room = scene.size / scene.scale;
-    let mut taken: Vec<Rect> = Vec::new();
-    for (people, site) in wanted {
-        let at = scene.place(site.at) / scene.scale;
-        let name = plain(&site.name);
+    let mut out: Vec<(Rect, Label)> = Vec::new();
+    for label in wanted {
+        let at = scene.place(label.at) / scene.scale;
+        // Most of the country is off a map that is near.
+        if at.cmplt(Vec2::splat(-50.0)).any() || at.cmpgt(room + 50.0).any() {
+            continue;
+        }
+        let name = plain(&label.words);
         let wide = name.chars().count() as f32 * palette::TINY * palette::LETTER + 6.0;
-        let left = at.x + town_size(people) / 2.0 + 4.0;
+        let left = label.beside.map_or(at.x - wide / 2.0, |beside| at.x + beside);
         let mut spot = Rect::new(left, at.y - HIGH / 2.0, left + wide, at.y + HIGH / 2.0);
         if spot.max.x > room.x {
-            let moved = at.x - town_size(people) / 2.0 - 4.0 - wide;
+            let moved = at.x - label.beside.unwrap_or_default() - wide;
             spot = Rect::new(moved, spot.min.y, moved + wide, spot.max.y);
         }
         let inside = spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(room).all();
-        if !inside || taken.iter().any(|other| !other.intersect(spot).is_empty()) {
-            continue;
+        if inside && out.iter().all(|(other, _)| other.intersect(spot).is_empty()) {
+            out.push((spot, Label { words: name, ..label }));
         }
-        taken.push(spot);
-        commands.spawn((
-            Node { position_type: PositionType::Absolute, left: px(spot.min.x), top: px(spot.min.y), padding: UiRect::horizontal(px(3)), ..default() },
-            BackgroundColor(palette::SHADE),
+    }
+    out
+}
+
+/// Writes a name over a map. The launcher does so too.
+pub fn write_name(commands: &mut Commands, names: Entity, spot: Rect, name: String, colour: Color) {
+    commands.spawn((
+        Node { position_type: PositionType::Absolute, left: px(spot.min.x), top: px(spot.min.y), padding: UiRect::horizontal(px(3)), ..default() },
+        BackgroundColor(palette::SHADE),
+        Pickable::IGNORE,
+        ChildOf(names),
+        children![(
+            Text::new(name),
+            TextFont::from_font_size(palette::TINY),
+            TextColor(colour),
+            TextLayout::no_wrap(),
             Pickable::IGNORE,
-            ChildOf(names),
-            children![(
-                Text::new(name),
-                TextFont::from_font_size(palette::TINY),
-                TextColor(if people > 0.0 { palette::PAPER } else { palette::QUIET }),
-                TextLayout::no_wrap(),
-                Pickable::IGNORE,
-            )],
-        ));
+        )],
+    ));
+}
+
+/// Says along the foot of the map what is under the pointer, or what the colours mean.
+fn read_out(
+    open: Res<Open>,
+    atlas: Res<Atlas>,
+    founding: Res<Founding>,
+    sim: Res<Sim>,
+    panes: Query<(&Pane, &ComputedNode, &RelativeCursorPosition)>,
+    mut told: Single<&mut Text, With<Told>>,
+) {
+    if open.0 != Some(Filling::Map) {
+        return;
+    }
+    let mut words = None;
+    if let (Some(chart), Some(frame)) = (&atlas.chart, atlas.frame)
+        && let Some((_, node, cursor)) = panes.iter().find(|(pane, ..)| !pane.small)
+        && let Some(at) = cursor.normalized.filter(|_| cursor.cursor_over())
+    {
+        let scale = 1.0 / node.inverse_scale_factor.max(0.01);
+        let lots = atlas.lots.as_ref().map_or(&[][..], |l| &l.lots);
+        words = country::under(chart, lots, frame, node.size, scale, (at + 0.5) * node.size);
+    }
+    let words = words.unwrap_or_else(|| {
+        let more = match (founding.words(), sim.country().is_some()) {
+            (_, true) => country::key(atlas.frame.map_or(0.0, |frame| frame.across)).to_string(),
+            (Some(stage), _) => format!("The country is still being surveyed. {stage}"),
+            _ => "The country beyond the company's own district has not been surveyed.".to_string(),
+        };
+        format!("{LEGEND} {more}")
+    });
+    let words = plain(&words);
+    if ***told != words {
+        ***told = words;
     }
 }
 

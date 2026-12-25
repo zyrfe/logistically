@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use glam::DVec2;
 use logistically_core::Ground;
-use logistically_region::holdings::{self, Holder, Holdings};
+use logistically_region::holdings::{self, Holder, Holdings, When};
 use logistically_region::provinces::{BorderKind, LandSystem, Rules, Standing};
 use logistically_region::{Survey, Tenure};
 
@@ -187,6 +187,40 @@ fn main() {
     share(&land);
     whole_map(&country, &land, &format!("{directory}/map_{seed}_1900.png"));
     close_up(&country, &land, best.1, 40_000.0, &format!("{directory}/lots_{seed}_1900.png"));
+    along_a_line(&land, best.1);
+}
+
+/// Who a railway would have to deal with, and the longest history among them.
+fn along_a_line(land: &Holdings, at: DVec2) {
+    use logistically_region::owners;
+    let rules = owners::Rules::default();
+    let on = When { year: 1899, day: 300 };
+    let about = |t: &owners::Owner| match t {
+        owners::Owner::Person(p) => format!("{}, {}", p.name, p.age(on)),
+        owners::Owner::Estate { of, .. } => format!("the estate of {}", of.name),
+        other => format!("{other:?}"),
+    };
+    for reach in [5_000.0, 20_000.0, 100_000.0] {
+        let line = [at - DVec2::new(reach, 0.4 * reach), at, at + DVec2::new(reach, 0.1 * reach)];
+        let begun = Instant::now();
+        let claims = land.claims(&line, 30.0, on, &rules);
+        let first = begun.elapsed().as_secs_f64() * 1e3;
+        let cheapest: f64 = claims.claims.iter().filter_map(|c| c.offers.iter().map(|o| o.figure.as_dollars()).reduce(f64::min)).sum();
+        println!(
+            "a line of {:.0} km: {} owners in {first:.1} ms, {:.1} km unsurveyed; {} will not deal, the rest ask at least ${cheapest:.0}",
+            claims.length() / 1e3, claims.claims.len(), claims.unsurveyed / 1e3, claims.claims.iter().filter(|c| c.offers.is_empty()).count()
+        );
+        if reach == 5_000.0 {
+            for c in claims.claims.iter().take(14) {
+                let offers: Vec<String> = c.offers.iter().map(|o| format!("{:?} {:.0} (x{:.1}, {:.0} days)", o.right, o.figure.as_dollars(), o.multiple, o.days)).collect();
+                println!("  {:4.1} km {:36} {:?} {:4.1} of {:5.1} ha, worth {:.0}: {}", c.first / 1e3, about(&c.owner), c.disposition, c.area * 1e-4, c.holding.area() * 1e-4, c.worth.as_dollars(), offers.join(", "));
+            }
+            let titles = land.owned_within(at - 5_000.0, at + 5_000.0, on, &rules);
+            if let Some((_, title)) = titles.iter().max_by_key(|t| t.1.steps.len()) {
+                title.steps.iter().for_each(|s| println!("    {} {:?} {}", s.on.year, s.how, about(&s.to)));
+            }
+        }
+    }
 }
 
 /// The lots of a square of country, as they would look from the air.

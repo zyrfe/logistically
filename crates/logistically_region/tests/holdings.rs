@@ -132,14 +132,15 @@ fn no_two_holdings_overlap_where_the_river_bends() {
         for at in &points {
             let held = holders_of(&lots, *at);
             assert!(held.len() <= 1, "{at} is in {:?}", held.iter().map(|h| (h.id, h.kind)).collect::<Vec<_>>());
-            if land.survey(*at) != Survey::Open && from_line(&river, *at) > 500.0 {
+            // At the edge of the survey a lot goes by its middle, and so may a place in it not.
+            let well_in = (0..8).all(|k| land.survey(*at + DVec2::from_angle(f64::from(k) * 0.785) * 1_000.0) != Survey::Open);
+            if well_in && land.survey(*at) != Survey::Open && from_line(&river, *at) > 500.0 {
                 looked += 1;
                 bare += usize::from(held.is_empty());
             }
         }
-        // At the edge of the survey a lot goes by its middle, and so may a place in it not.
-        assert!(looked > 1_500, "{looked}");
-        assert!(bare * 100 < looked * 3, "{system:?}: {bare} of {looked} places away from the river are in no holding");
+        assert!(looked > 800, "{looked}");
+        assert!(bare * 200 < looked, "{system:?}: {bare} of {looked} places away from the river are in no holding");
     }
 }
 

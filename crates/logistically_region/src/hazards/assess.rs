@@ -7,8 +7,7 @@ use crate::waters::WaterKind;
 use std::collections::HashMap;
 
 /// Metres across the squares, and of height, over which one place's weather serves.
-const PLACE: f64 = 8_000.0;
-const BAND: f64 = 100.0;
+const PLACE: [f64; 2] = [8_000.0, 100.0];
 /// Stations from one look at the rivers near by to the next.
 const RIVER_STEP: usize = 2;
 
@@ -27,11 +26,11 @@ impl Places {
         self.within(sky, at, elevation, PLACE, rules)
     }
 
-    pub fn within(&mut self, sky: &dyn Sky, at: DVec2, elevation: f64, across: f64, rules: &Rules) -> usize {
-        let key = ((at.x / across).floor() as i32, (at.y / across).floor() as i32, (elevation / BAND).floor() as i32);
+    pub fn within(&mut self, sky: &dyn Sky, at: DVec2, elevation: f64, [across, band]: [f64; 2], rules: &Rules) -> usize {
+        let key = ((at.x / across).floor() as i32, (at.y / across).floor() as i32, (elevation / band).floor() as i32);
         *self.names.entry(key).or_insert_with(|| {
             let middle = |i: i32, size: f64| (i as f64 + 0.5) * size;
-            let spot = Spot { x: middle(key.0, across), z: middle(key.1, across), elevation: middle(key.2, BAND) };
+            let spot = Spot { x: middle(key.0, across), z: middle(key.1, across), elevation: middle(key.2, band) };
             self.all.push(Place::of(spot, &sky.normals(spot.x, spot.z, spot.elevation), rules));
             self.all.len() - 1
         })
@@ -155,16 +154,16 @@ impl Survey {
         let mut found = Vec::new();
         if wanted(&[Kind::Avalanche, Kind::Slide, Kind::Rockfall]) {
             self.prepare(&points, country);
-            self.from_slopes(&points, &stations, country, &mut found);
+            self.slopes_above(&points, &stations, country, &mut found);
         }
         if wanted(&[Kind::CuttingSlip, Kind::CuttingRockfall]) {
-            self.from_cuttings(&stations, country, &mut found);
+            self.own_cuttings(&stations, country, &mut found);
         }
         if wanted(&[Kind::Flood, Kind::Scour, Kind::Washout, Kind::SoftGround]) {
-            self.from_water(&points, &stations, country, &mut found);
+            self.waters_beside(&points, &stations, country, &mut found);
         }
         if wanted(&[Kind::Drift]) {
-            self.from_drifts(&stations, country, &mut found);
+            self.open_country(&stations, country, &mut found);
         }
         found.retain(|h: &Hazard| only.is_none_or(|k| h.kind == k) && h.bare_rate() >= self.rules.least_rate);
         found
@@ -204,7 +203,7 @@ impl Survey {
 
     // ---- Slopes above ------------------------------------------------------------------
 
-    fn from_slopes(&mut self, points: &[DVec2], stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
+    fn slopes_above(&mut self, points: &[DVec2], stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let mut hits: [Vec<Hit>; 3] = Default::default();
         // Where along the line each source was last met, so that a way that runs beside
         // the line counts once.
@@ -263,7 +262,7 @@ impl Survey {
 
     // ---- The line's own cuttings -------------------------------------------------------
 
-    fn from_cuttings(&mut self, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
+    fn own_cuttings(&mut self, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let (mut slips, mut falls) = (Vec::new(), Vec::new());
         for (station, s) in stations.iter().enumerate() {
             if s.cut < 1.5 || s.carried.is_some() {
@@ -293,27 +292,29 @@ impl Survey {
         rivers.entry((shape, place)).or_insert_with(|| Floods::of(shape, &places.all[place], rules))
     }
 
-    /// The top of a river's banks, metres above the sea.
-    fn bank_level(&self, at: DVec2, country: &Country) -> f64 {
+    /// The top of a river's banks, metres above the sea: if nobody has said, the lowest
+    /// ground within 120 m of the point, looking across the river and not along it.
+    fn bank_level(&self, at: DVec2, across: DVec2, country: &Country) -> f64 {
         if let Some(level) = country.banks.and_then(|banks| banks(at)) {
             return level as f64;
         }
         let mut lowest = country.ground.height(at.x, at.y);
-        for k in 0..16 {
-            let p = at + DVec2::from_angle(k as f64 * std::f64::consts::TAU / 8.0) * if k < 8 { 60.0 } else { 120.0 };
+        let across = across.normalize_or_zero();
+        for k in -4..=4 {
+            let p = at + across * (k as f64 * 30.0);
             lowest = lowest.min(country.ground.height(p.x, p.y));
         }
         lowest as f64
     }
 
-    fn from_water(&mut self, points: &[DVec2], stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
+    fn waters_beside(&mut self, points: &[DVec2], stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let mut bridges: Vec<(f64, f64)> = Vec::new();
         let mut start = 0.0;
         for leg in points.windows(2) {
             for crossing in country.waters.crossings(leg[0], leg[1]) {
                 bridges.push((start + crossing.along, crossing.width.most() as f64));
                 if crossing.kind == WaterKind::River && crossing.flow.most() > 0.0 {
-                    self.scour(start + crossing.along, &crossing, stations, country, found);
+                    self.scour(start + crossing.along, leg[1] - leg[0], &crossing, stations, country, found);
                 }
             }
             start += leg[0].distance(leg[1]);
@@ -332,7 +333,7 @@ impl Survey {
             let mut damp = false;
             for source in near.iter().take(4) {
                 let level = match source.kind {
-                    WaterKind::River if source.flow.most() > 0.0 => self.bank_level(source.at, country),
+                    WaterKind::River if source.flow.most() > 0.0 => self.bank_level(source.at, s.at - source.at, country),
                     _ => country.ground.height(source.at.x, source.at.y) as f64,
                 };
                 damp = damp || (source.distance < self.rules.marsh_reach && s.ground - level < self.rules.marsh_above as f64);
@@ -367,13 +368,13 @@ impl Survey {
         self.washes(stations, &bridges, country, found);
     }
 
-    fn scour(&mut self, along: f64, crossing: &crate::waters::Crossing, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
+    fn scour(&mut self, along: f64, way: DVec2, crossing: &crate::waters::Crossing, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let station = stations.partition_point(|s| s.along < along).min(stations.len() - 1);
         let s = stations[station];
         if s.carried == Some(Carried::Tunnel) {
             return;
         }
-        let bank = self.bank_level(crossing.at, country);
+        let bank = self.bank_level(crossing.at, way, country);
         let place = self.places.at(country.sky, crossing.at, bank + self.rules.catchment_above, &self.rules);
         let shape = shape(&crossing.flow);
         let rules = self.rules.clone();
@@ -433,7 +434,7 @@ impl Survey {
 
     // ---- Drifts ------------------------------------------------------------------------
 
-    fn from_drifts(&mut self, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
+    fn open_country(&mut self, stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let (mut cuttings, mut plains) = (Vec::new(), Vec::new());
         for (station, s) in stations.iter().enumerate() {
             let place = &self.places.all[s.place];
@@ -446,7 +447,7 @@ impl Survey {
                 Some(true) => 0.1,
                 Some(false) => 1.0,
                 None if place.warmest < 10.0 || place.yearly < 500.0 => 1.0,
-                None => 0.5,
+                None => 0.3,
             } * (1.5 - slope as f64 / self.rules.open_slope as f64).clamp(0.0, 1.0);
             let deep = ((s.cut - self.rules.drift_cut[0]) / (self.rules.drift_cut[1] - self.rules.drift_cut[0])).clamp(0.0, 1.0);
             if deep > 0.0 {
@@ -492,7 +493,8 @@ impl Survey {
     fn hazard(&mut self, kind: Kind, together: Together, hits: &[Hit], stations: &[Station], country: &Country, found: &mut Vec<Hazard>) {
         let half = self.rules.step / 2.0;
         let (first, last) = (stations[hits[0].station], stations[hits[hits.len() - 1].station]);
-        let (from, to) = (first.along - half, last.along + half);
+        let end = stations[stations.len() - 1].along + stations[0].along;
+        let (from, to) = ((first.along - half).max(0.0), (last.along + half).min(end));
         let place_of = |hit: &Hit, relief: &Relief| match hit.source {
             Met::Slope(id) => relief.sources[id as usize].place,
             Met::Here => stations[hit.station].place,
@@ -568,7 +570,12 @@ impl Survey {
                 let s = stations[worst.station];
                 Origin { at: [s.at.x, s.at.y, s.ground], ..Origin::default() }
             }
-            Met::River { at, .. } => {
+            Met::River { .. } => {
+                // The river abreast of the middle of the stretch.
+                let (at, across) = match hits[hits.len() / 2].source {
+                    Met::River { at, .. } => (at, stations[hits[hits.len() / 2].station].at - at),
+                    _ => (DVec2::ZERO, DVec2::ZERO),
+                };
                 let line = hits.iter().map(|h| stations[h.station].at);
                 let river = hits.iter().rev().filter_map(|h| match h.source {
                     Met::River { at, .. } => Some(at),
@@ -576,7 +583,7 @@ impl Survey {
                 });
                 let mut outline: Vec<[f64; 2]> = line.chain(river).map(plain).collect();
                 outline.dedup();
-                Origin { at: [at.x, at.y, self.bank_level(at, country)], outline, path: Vec::new() }
+                Origin { at: [at.x, at.y, self.bank_level(at, across, country)], outline, path: Vec::new() }
             }
             Met::Slope(id) => {
                 let source = self.relief.sources[id as usize];

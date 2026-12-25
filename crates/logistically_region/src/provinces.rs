@@ -190,7 +190,7 @@ pub struct Provinces {
 const MIXED: u8 = u8::MAX;
 
 const NAME_STARTS: &[&str] = &[
-    "Ash", "Bram", "Cal", "Dun", "Elm", "Fen", "Glen", "Hart", "Iver", "Kes", "Lark", "Marl", "Nor", "Oak", "Pell", "Quarr",
+    "Ash", "Bram", "Cal", "Dun", "Elm", "Fen", "Glen", "Hart", "Iver", "Kes", "Lark", "Marl", "Nor", "Oak", "Pell", "Quill",
     "Rook", "Sedge", "Thorn", "Wil", "Yew", "Brack", "Hollin",
 ];
 const NAME_ENDS: &[&str] = &["land", "shire", "mark", "more", "reach", "vale", "wold", "mere"];
@@ -207,7 +207,7 @@ impl Provinces {
         half: f64,
         rules: &Rules,
     ) -> Provinces {
-        let mut rng = Rng::new(seed ^ 0x70_726F_7669_6E63);
+        let mut rng = Rng::new(seed ^ 0x0070_726F_7669_6E63);
         let towns: Vec<Town> = settlements.iter().map(|s| Town { at: s.at, people: s.people }).collect();
         let chart = carve::Chart::new(ground, waters, courses, &towns, half, rules);
         let square = vec![DVec2::new(-half, -half), DVec2::new(half, -half), DVec2::new(half, half), DVec2::new(-half, half)];

@@ -38,6 +38,7 @@ mod country;
 mod cover_view;
 mod diagram;
 mod format;
+mod founding;
 mod ground;
 mod ground_cover;
 mod hud;
@@ -55,6 +56,7 @@ mod saves;
 mod scenery;
 mod script;
 mod sheet;
+mod served;
 mod shell;
 mod shot;
 mod signals;
@@ -67,6 +69,7 @@ mod tool;
 mod track_view;
 mod trains;
 mod ui;
+mod ways;
 
 use bevy::prelude::*;
 
@@ -302,7 +305,7 @@ fn main() -> AppExit {
         .add_plugins((
             logistically_assets::ModelsPlugin::default(),
             ui::UiPlugin,
-            (sim::SimPlugin, launcher::LauncherPlugin),
+            (sim::SimPlugin, launcher::LauncherPlugin, founding::FoundingPlugin),
             script::ScriptPlugin,
             camera::CameraPlugin,
             (ground::GroundPlugin, terrain_view::TerrainViewPlugin),

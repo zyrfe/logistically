@@ -4,7 +4,7 @@
 #
 #   cargo run -- --speed paused --play plays/opening.txt --play plays/timetable.txt --shot shots/timetable.png
 #
-# It stops on 7 Sep 1870 at 13:30, the second turn of the day being out. Add
+# It stops on 9 Jun 1870 at 13:30, the second turn of the day being out. Add
 # `--do "press:Show a week"` for the week, or `--do "press:A day back"` for the day before.
 # Steps are explained in crates/logistically/src/script.rs.
 

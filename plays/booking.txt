@@ -3,7 +3,7 @@
 #
 #   cargo run -- --speed paused --play plays/opening.txt --play plays/booking.txt --shot shots/booking.png
 #
-# It stops on 13 Sep 1870 at 13:30, with the line diagram open and both trains out. Add
+# It stops on 15 Jun 1870 at 13:30, with the line diagram open and both trains out. Add
 # `--do "press:3 a day"` to see times that would be in the camp train's way, and
 # `press:Insist` after it to set them all the same. `loop` stands in for the track tool,
 # as `survey` does. Steps are explained in crates/logistically/src/script.rs.

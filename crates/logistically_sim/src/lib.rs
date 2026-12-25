@@ -31,6 +31,7 @@
 //! - `money`: the player's one account, and deals with businesses and public bodies.
 //! - `rating`: what an engine can take over each leg of its service, and how long that
 //!   leg should take it.
+//! - `upkeep`: what the banks and structures cost to keep, and renewing them.
 //! - `weather`: the climate, and what snow, wet and frost do to the line.
 //! - `finance`: running costs by kind, credit and loans, solvency and receivership,
 //!   statements and the accounts of trains, sites and the line.
@@ -45,9 +46,12 @@
 //!   journey costs a traveller; the mail kept or missed.
 //! - `records`: what each works did with its time, month by month.
 //! - `plant`: what the owners of works do about the service they get.
+//! - [`country`]: the country at large, founded only when asked for, and what a line across
+//!   it would meet.
 //! - [`views`]: plain data for the map and its panels.
 mod aid;
 mod bookings;
+pub mod country;
 mod finance;
 mod graph;
 mod land;
@@ -70,6 +74,7 @@ mod stations;
 pub mod timetable;
 mod trains;
 mod turns;
+mod upkeep;
 mod ventures;
 pub mod views;
 mod weather;
@@ -78,6 +83,20 @@ pub use aid::{AidState, AidView};
 pub use finance::{
     AccountLine, AccountView, BondView, CreditView, LoanView, Standing, StatementLine, StatementView, category_label,
 };
+pub use country::{
+    ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent,
+    BorderView, ClaimView, CoastView, Commission, Country, CountryView, FoundingStage, Grain, Groundwork, HazardView, HazardsView, HolderKind,
+    HomeTown, LakeView, LineLandView, LineProvinceView, LotLandView, ProjectAnswer, ProjectLine, ProvinceView, RemedyView, RightView, RiverView,
+    RoadCrossingView, RoadView, SettledLandView, SettlementView, found_country, prepare_country,
+    preview_country,
+};
+pub use logistically_region::hazards::{Damage as HazardDamage, Kind as HazardKind, Protection, Sureness};
+pub use logistically_region::hydrology::LakeKind;
+pub use logistically_region::owners::{Disposition, Right as LandRight};
+pub use logistically_region::provinces::Standing as ProvinceStanding;
+pub use logistically_region::roads::CrossingKind as RoadCrossingKind;
+pub use logistically_region::RoadClass;
+pub use logistically_region::viability::Rank as SettlementRank;
 pub use bookings::{BookingView, ConflictView, CrossingView, SectionView, TrainBookingsView};
 pub use sections::SectionKind;
 pub use graph::{GraphBooking, GraphCall, GraphConflict, GraphPath, GraphPoint, GraphStation, PathKind, TrainGraphView};
@@ -104,6 +123,7 @@ pub use logistically_rail::CutId;
 pub use logistically_core::{CommodityId, GameTime, Money, SiteId, TownId, TrainId, VehicleId};
 pub use logistically_economy::{Category, DealId, LoanId, ProposalId};
 pub use logistically_towns::PlotId;
+pub use upkeep::{StructureUpkeepView, UpkeepView, Wear};
 pub use views::*;
 
 use glam::DVec2;
@@ -227,6 +247,10 @@ pub struct Simulation {
     pub(crate) depot: SiteId,
     pub(crate) climate: Climate,
     pub(crate) weather: weather::LineWeather,
+    /// What threatens the open line, and what has struck it.
+    pub(crate) strikes: country::Strikes,
+    /// What of the line is worn out or being renewed.
+    pub(crate) upkeep: upkeep::Upkeep,
     pub(crate) finance: finance::Finance,
     pub(crate) aid: Vec<aid::AidOffer>,
     /// Money from each sale of the company's town lots (positive) and paid for lots it
@@ -238,6 +262,12 @@ pub struct Simulation {
     pub(crate) markets: markets::Markets,
     /// Calls made and goods left standing, lately.
     pub(crate) service: service::ServiceLog,
+    /// The country at large, once it has been surveyed. It is founded again from the
+    /// record, and not saved.
+    #[serde(skip)]
+    pub(crate) country: Option<std::sync::Arc<Country>>,
+    /// What has happened to the country, if it was ever surveyed.
+    pub(crate) country_record: Option<country::CountryRecord>,
     log: Vec<LogLine>,
     seconds: f64,
     next_hour: GameTime,
@@ -354,12 +384,16 @@ impl Simulation {
             depot: SiteId(0),
             climate: Climate::new(seed, calendar, latitude),
             weather: weather::LineWeather::default(),
+            strikes: Default::default(),
+            upkeep: Default::default(),
             finance: finance::Finance { metered_to: now.0 as f64, ..finance::Finance::default() },
             aid: Vec::new(),
             land_sales: Vec::new(),
             books: reports::Books::default(),
             markets: markets::Markets::default(),
             service: service::ServiceLog::default(),
+            country: None,
+            country_record: None,
             log: Vec::new(),
             seconds: now.0 as f64,
             next_hour: GameTime(now.0 - now.0.rem_euclid(3600)) + Span::HOUR,
@@ -467,6 +501,12 @@ impl Simulation {
             self.book_people(month);
             self.check_solvency(month);
             self.expire_aid();
+            let date = self.calendar().date(month);
+            if date.month == 1 {
+                self.country_new_year(date.year);
+            }
+            self.look_over_structures(month);
+            self.strikes_new_month(month);
             self.next_month = self.calendar().next_month_start(month);
         }
     }
@@ -517,6 +557,7 @@ impl Simulation {
         for event in &events {
             match *event {
                 logistically_land::Event::Opened(edge) => {
+                    self.strikes.line_changed();
                     if let Some(e) = self.land.track.edge(edge) {
                         let length = e.segment.length;
                         self.note(format!("Track opened: {length:.0} m more of line."));
@@ -525,6 +566,8 @@ impl Simulation {
                 }
                 logistically_land::Event::Split { edge, at, second, node, .. } => {
                     self.line.split(edge, at, second, node);
+                    self.strikes.follow_split(edge, at, second);
+                    self.upkeep.follow_split(edge, at, second);
                     if let (Some(first), Some(second)) = (self.line.rail_edge(edge), self.line.rail_edge(second)) {
                         self.weather.follow_split(first, second);
                         split = true;
@@ -555,6 +598,7 @@ impl Simulation {
             self.work_out_all_legs();
             self.redraw_and_tell(&[]);
         }
+        self.look_over_line();
     }
 
     /// How the track on order is expected to go: when each piece starts and opens, which

@@ -174,6 +174,12 @@ impl WorkKind {
         }
     }
 
+    /// Whether it can be added once the line is open. What lies under the bank, or holds a
+    /// cutting to another slope than it was dug to, has to be built with it.
+    pub fn fits_open_track(self) -> bool {
+        !matches!(self, WorkKind::Mattress | WorkKind::RetainingWall | WorkKind::FlatterSlopes | WorkKind::Benching)
+    }
+
     /// Whether it is one thing at one place, and not so much a metre.
     pub fn is_single(self) -> bool {
         matches!(self, WorkKind::TimberCulvert | WorkKind::StoneCulvert | WorkKind::LargerWaterway)

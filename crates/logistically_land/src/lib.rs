@@ -28,16 +28,20 @@
 //! - [`linework`]: culverts, walls, drains, sheds and the rest that is built along a line.
 //! - [`practice`]: the engineering practice of the time in numbers: what can be built when,
 //!   what it takes and what it costs to keep.
+//! - [`appraisal`]: a planned line laid out for a decision: works, other ways of building
+//!   them, upkeep, time, and what its shape costs the trains.
 //! - [`choices`]: the different ways of carrying a line over, through and along the ground,
 //!   and which was chosen.
 //! - [`rules`]: every other tunable number.
 pub mod alignment;
+pub mod appraisal;
 pub mod choices;
 pub mod clearing;
 pub mod cover;
 pub mod earthworks;
 pub mod gangs;
 pub mod geology;
+pub mod lie;
 pub mod linework;
 pub mod materials;
 pub mod noise;
@@ -53,7 +57,10 @@ pub mod track;
 pub mod world;
 
 pub use alignment::Segment;
-pub use choices::{Build, CannotChoose, Country, Crossing, Site, SiteKind, WhyNot};
+pub use appraisal::{
+    Appraisal, Critical, Keeping, Kept, OverYears, Shape, Stretch, Terms, Way, Weighed, by_category,
+};
+pub use choices::{Build, CannotChoose, Country, Crossing, Offer, Site, SiteKind, WhyNot};
 pub use clearing::Clearing;
 pub use cover::{
     ClearingRules, Cover, CoverRules, Equipment, Form, Kind, Patch, RockStage, SizeClass, Species, Stage, Thing, ThingId,
@@ -62,11 +69,12 @@ pub use cover::{
 pub use earthworks::{Existing, Formation, Profile, Strip, Survey, Volumes};
 pub use gangs::{Forecast, Gang, GangId, GangStatus, HeldUp, JobForecast, ManHours, Stint, WorkPattern};
 pub use geology::{Dug, Geology, GeologyRules, Strata};
+pub use lie::{Earth, Section};
 pub use linework::{Category, Danger, LineWork, WorkKind};
 pub use materials::{Material, Materials};
 pub use practice::{Bill, Limit, Placed, Practice, Quantity, Upkeep};
 pub use project::{
-    Estimate, MassBalance, OtherWork, PieceEstimate, Planned, Project, ProjectId, ProjectNews, ProjectState, Refusal,
+    Brought, Estimate, MassBalance, OtherWork, PieceEstimate, Planned, Project, ProjectId, ProjectNews, ProjectState, Refusal,
     Warning,
 };
 pub use rules::{Labour, Outfit, OutfitId, Rules, StructureRates};

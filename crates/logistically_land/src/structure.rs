@@ -82,7 +82,8 @@ pub struct Structure {
 }
 
 impl Structure {
-    pub(crate) fn new(kind: StructureKind, (from, to): (f64, f64), water: bool) -> Self {
+    /// One with no heights yet; a bridge is a timber trestle.
+    pub fn new(kind: StructureKind, (from, to): (f64, f64), water: bool) -> Self {
         Self {
             kind,
             from,

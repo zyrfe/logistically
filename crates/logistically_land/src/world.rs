@@ -274,7 +274,8 @@ pub enum JobStatus {
     RestDay,
     /// A shift is on, but the sun is down and the gang has no lamps.
     Dark,
-    /// The ground is frozen too hard to dig, and there is no graded ground to lay track on.
+    /// The ground is frozen too hard to dig, there is no graded ground to lay track on, and
+    /// all that can be felled or blasted in frost has been.
     Frozen,
     /// The snow lies too deep to work in.
     SnowedIn,
@@ -283,6 +284,9 @@ pub enum JobStatus {
     /// It is part of a project that has not been started: planned, but nobody has been
     /// told to build it.
     NotOrdered,
+    /// What is left of it lies on or beyond ground that the company has no right to work
+    /// on: see [`World::set_closed`].
+    NoRight,
 }
 
 /// An ordered piece of construction: one edge, from plan to open track.
@@ -309,6 +313,10 @@ pub struct Job {
     /// The stretches graded by gangs, from the edge's A end, in order and apart. Empty
     /// when there are no gangs: `graded` says it all.
     pub(crate) spans: Vec<(f64, f64)>,
+    /// The stretches cleared in frost ahead of the digging, and those looked over for rock
+    /// that could be cut then, kept as `spans` is.
+    pub(crate) cleared: Vec<(f64, f64)>,
+    pub(crate) sounded: Vec<(f64, f64)>,
     /// When ground was first broken.
     pub(crate) began: Option<GameTime>,
     /// The hours worked on this job, if not its project's or the company's.
@@ -317,6 +325,8 @@ pub struct Job {
     pub(crate) project: Option<ProjectId>,
     /// Whether it waits for its project to be started.
     pub(crate) held: bool,
+    /// The stretches nobody may work on, kept as `spans` is.
+    pub(crate) closed: Vec<(f64, f64)>,
 }
 
 impl Job {
@@ -325,6 +335,7 @@ impl Job {
             edge,
             project: None,
             held: false,
+            closed: Vec::new(),
             status: JobStatus::NoAccess,
             has_crew: false,
             owed_hours: 0.0,
@@ -335,6 +346,8 @@ impl Job {
             stalled: false,
             wants: None,
             spans: Vec::new(),
+            cleared: Vec::new(),
+            sounded: Vec::new(),
             began: None,
             pattern: None,
         }
@@ -376,6 +389,12 @@ impl Job {
     /// not, and nobody works on it.
     pub fn is_ordered(&self) -> bool {
         !self.held
+    }
+
+    /// The stretches that nobody may work on, as distances from the edge's A end, in order.
+    /// Set with [`World::set_closed`].
+    pub fn closed(&self) -> &[(f64, f64)] {
+        &self.closed
     }
 
     /// The hours worked on this job, if it has hours of its own. Set with
@@ -1374,6 +1393,7 @@ impl World {
         }
         let old_state = old.state;
         let spans = self.jobs.iter().find(|j| j.edge == edge).map(|j| j.spans.clone()).unwrap_or_default();
+        let closed = self.jobs.iter().find(|j| j.edge == edge).map(|j| j.closed.clone()).unwrap_or_default();
         let (second, node) = self.track.split(edge, at)?;
         self.events.push(Event::Split { edge, at, first: edge, second, node });
         self.split_piece(edge, second);
@@ -1425,6 +1445,10 @@ impl World {
                 }
             }
             self.share_gangs(edge, second, working, &spans, (at, length));
+            for (part, from, to) in [(edge, 0.0, at), (second, at, length)] {
+                let here = closed.iter().map(|&(a, b)| (a.max(from) - from, b.min(to) - from));
+                self.set_closed(part, here.filter(|s| s.1 > s.0).collect());
+            }
         }
         Some((edge, second, node))
     }

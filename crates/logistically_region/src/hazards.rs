@@ -198,7 +198,7 @@ pub struct Country<'a> {
     /// and the climate, and the advice is less sure.
     pub earth: Option<&'a dyn Fn(DVec2) -> Earth>,
     /// Metres above the sea of the top of the banks of the river at a point of its course:
-    /// see [`banks`]. Without it, the lowest ground close to that point.
+    /// see [`banks`]. Without it, the lowest ground within 120 m across the river there.
     pub banks: Option<&'a dyn Fn(DVec2) -> Option<f32>>,
 }
 
@@ -317,6 +317,8 @@ pub struct Assessment {
 
 impl Assessment {
     /// Hours a year the whole line may expect to be shut, leaving out snow on the rails.
+    /// Each hazard's hours are added, so places one flood shuts together count apart: an
+    /// upper bound.
     pub fn hours(&self) -> f64 {
         self.hazards.iter().map(|h| h.rate() * h.damage.hours).sum()
     }

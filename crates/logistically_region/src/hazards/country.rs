@@ -1,7 +1,7 @@
 //! The hazards of the whole country at a coarse grain, for a map.
 use super::assess::Places;
 use super::relief::{guess, snow_lies};
-use super::river::{shape, Floods};
+use super::river::{rough_shape, Floods};
 use super::*;
 use crate::field::Field;
 use crate::waters::WaterKind;
@@ -28,15 +28,15 @@ impl Levels {
 }
 
 /// Places looked at along each side of a square, and metres across which slope is taken.
-const LOOKS: usize = 4;
-const SPAN: f64 = 80.0;
+const LOOKS: usize = 3;
+const SPAN: f64 = 160.0;
 /// Metres on the ground that snow, earth and rock usually run: what turns so many starts a
 /// square kilometre into so many crossings of a kilometre of line.
-const RUN: [f64; 3] = [600.0, 200.0, 120.0];
-/// Metres of country over which one place's weather serves here.
-const PLACE: f64 = 32_000.0;
+const RUN: [f64; 3] = [300.0, 300.0, 120.0];
+/// Metres across the squares, and of height, over which one place's weather serves here.
+const PLACE: [f64; 2] = [64_000.0, 200.0];
 
-/// Looks at the country in squares about so many metres across: about 80 heights and one
+/// Looks at the country in squares about so many metres across: about 30 heights and one
 /// question to the waters for each. A square says what is in it somewhere, not where; for
 /// that, assess a line.
 pub fn levels(country: &Country, half: f64, cell: f64, rules: &Rules) -> Field<Levels> {
@@ -52,7 +52,8 @@ pub fn levels(country: &Country, half: f64, cell: f64, rules: &Rules) -> Field<L
             if height < 0.0 {
                 continue;
             }
-            let slope = country.ground.slope(at.x, at.y, SPAN);
+            let rise = |dx: f64, dz: f64| (country.ground.height(at.x + dx, at.y + dz) as f64 - height) / SPAN;
+            let slope = rise(SPAN, 0.0).hypot(rise(0.0, SPAN)) as f32;
             let angle = (slope as f64).atan().to_degrees();
             let id = places.within(country.sky, at, height, PLACE, rules);
             let place = &places.all[id];
@@ -84,7 +85,7 @@ pub fn levels(country: &Country, half: f64, cell: f64, rules: &Rules) -> Field<L
                 continue;
             }
             let hills = places.within(country.sky, river.at, bank + rules.catchment_above, PLACE, rules);
-            let shape = shape(&river.flow);
+            let shape = rough_shape(&river.flow);
             let floods = rivers.entry((shape, hills)).or_insert_with(|| Floods::of(shape, &places.all[hills], rules));
             let times = floods.reaching(height - bank, floods.full_depth(river.flow.most() as f64, rules), rules);
             per_km[Kind::Flood as usize] += floods.rate(times).mean() as f64 * 12.0 / looks;

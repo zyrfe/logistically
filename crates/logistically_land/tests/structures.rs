@@ -532,12 +532,9 @@ fn where_trestle_edges_meet_there_is_one_bent_at_the_node() {
     let o = world.home + DVec2::new(0.0, 3000.0);
     let x = |d: f64| o + DVec2::new(d, 0.0);
     let trestle = |length: f64| Structure {
-        kind: StructureKind::Trestle,
-        from: 0.0,
-        to: length,
         height: 12.0,
         mean_height: 12.0,
-        water: false,
+        ..Structure::new(StructureKind::Trestle, (0.0, length), false)
     };
     // Lays a 100 m trestle edge between two points, leaving `from` on `side`.
     let lay = |track: &mut TrackGraph, from: NodeId, side: Side, to: DVec2| -> (EdgeId, NodeId) {

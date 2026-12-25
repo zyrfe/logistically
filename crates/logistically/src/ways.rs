@@ -1,0 +1,616 @@
+//! The "Ways to build" tab of a project's panel: what a planned line would cost to build
+//! and to keep, the other ways each bank, cutting and crossing on it could be built, side
+//! by side, what could be added to guard it, whose land it takes and what threatens it. All
+//! of it is the simulation's one answer (`Simulation::inquire_project`), put into words here
+//! and, for the lots and the hazard looked at, drawn on the ground. The land and the hazards
+//! are in `ways/country.rs`.
+//!
+//! An appraisal takes an estimate for every way of building every site, so it is made on
+//! another thread when the tab is opened or the plan changes. While one is being made the
+//! last is still shown, without the buttons that would act on it.
+use crate::{
+    projects::{Ask, ask, day, metres, plural, refused_words},
+    sheet::{Block, Choice, Tone, Words},
+    sim::Sim,
+    tool::thousands,
+};
+use bevy::{math::DVec2, prelude::*};
+use logistically_core::{GameTime, Money, Span};
+use logistically_land::{
+    Appraisal, CannotChoose, Category, Danger, EdgeId, Keeping, Offer, Project, ProjectId, SiteKind, Stretch, Terms,
+    Upkeep, Way, Weighed, World,
+};
+use logistically_sim::{CountryView, ProjectAnswer};
+use std::{thread::JoinHandle, time::Instant};
+
+mod country;
+
+pub use country::Marks;
+
+/// How stale the dates in an appraisal may grow by the clock before it is made again, and
+/// the least real seconds between two of the same plan.
+const FRESH: Span = Span::days(7);
+const REST: f32 = 5.0;
+/// Stretches of the line shown at once.
+const STRETCHES: usize = 6;
+/// Dollars and tonnes under this are not worth a line.
+const LEAST: Money = Money(50);
+
+type Work = JoinHandle<(Option<ProjectAnswer>, f32, f32)>;
+
+/// One being made: for which plan, and at what time by the clock.
+struct Making {
+    project: ProjectId,
+    plan: u64,
+    at: GameTime,
+    work: Work,
+}
+
+/// The last one made.
+struct Made {
+    project: ProjectId,
+    plan: u64,
+    at: GameTime,
+    /// None if it could not be worked out.
+    said: Option<ProjectAnswer>,
+}
+
+/// A site as the player picked it: its place in the land's list may move as the plan is
+/// changed, so it is found again by what it is and where along the line.
+#[derive(Clone, Copy)]
+struct Picked {
+    kind: SiteKind,
+    starts: f64,
+}
+
+/// The parts of the tab under its summary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Section {
+    /// What is built, how, and what it costs.
+    #[default]
+    Works,
+    /// Whose land it takes.
+    Land,
+    Hazards,
+}
+
+/// What is known of the country round the plan apart from the answer.
+pub struct Around<'a> {
+    pub country: Option<&'a CountryView>,
+    /// What the surveyors are doing, while the country is being founded.
+    pub founding: Option<String>,
+}
+
+/// What the tab is showing.
+#[derive(Default)]
+pub struct Ways {
+    section: Section,
+    /// The owner and the hazard looked at, and whether every owner is listed.
+    owner: Option<u64>,
+    all_owners: bool,
+    threat: Option<country::Struck>,
+    /// Goes up whenever what is drawn on the ground may have changed.
+    changes: u64,
+    making: Option<Making>,
+    made: Option<Made>,
+    again: f32,
+    site: Option<Picked>,
+    /// The stretch to be guarded, by its middle, in metres from the start of the project.
+    stretch: Option<f64>,
+    from: usize,
+    /// What could be built along that stretch: for which plan and stretch it was asked.
+    offers: Option<(u64, EdgeId, f64, Vec<Offer>)>,
+}
+
+impl Ways {
+    /// Keeps an appraisal of a planned project, while the tab is open.
+    pub fn reckon(&mut self, now: f32, sim: &Sim, project: &Project, plan: u64) {
+        let plan = with_country(sim, plan);
+        if self.making.as_ref().is_some_and(|m| m.work.is_finished())
+            && let Some(making) = self.making.take()
+        {
+            let (said, copied, took) = making.work.join().unwrap_or_default();
+            let sites = said.as_ref().map_or(0, |a| a.appraisal.sites.len());
+            let ways: usize = said.iter().flat_map(|a| &a.appraisal.sites).map(|s| s.ways.len()).sum();
+            let lines = || said.iter().flat_map(|a| &a.lines);
+            info!(
+                "appraised {} with {}, {} and {} in {took:.3} s, after {copied:.4} s to copy the plan",
+                plural(sites, "site"),
+                plural(ways, "way"),
+                plural(lines().map(|l| l.land.claims.len()).sum(), "owner"),
+                plural(lines().map(|l| l.hazards.hazards.len()).sum(), "hazard"),
+            );
+            self.changes += 1;
+            self.made = Some(Made { project: making.project, plan: making.plan, at: making.at, said });
+            self.again = now + REST;
+        }
+        let id = project.id();
+        if self.made.as_ref().is_some_and(|m| m.project != id) {
+            *self = Ways { making: self.making.take(), section: self.section, changes: self.changes + 1, ..default() };
+        }
+        let asked_for = self.making.is_some();
+        let stale = match &self.made {
+            Some(made) if made.plan == plan => now >= self.again && sim.land.now - made.at > FRESH,
+            _ => true,
+        };
+        if stale && !asked_for {
+            let began = Instant::now();
+            let work = sim.inquire_project(id, &Terms::default());
+            let copied = began.elapsed().as_secs_f32();
+            let work = std::thread::spawn(move || {
+                let began = Instant::now();
+                let said = work();
+                (said, copied, began.elapsed().as_secs_f32())
+            });
+            self.making = Some(Making { project: id, plan, at: sim.land.now, work });
+        }
+        self.price(sim, plan);
+    }
+
+    /// Asks what could guard the stretch that is picked, if it has not been asked.
+    fn price(&mut self, sim: &Sim, plan: u64) {
+        let Some(made) = self.made.as_ref().filter(|m| m.plan == plan) else { return };
+        let Some(stretch) = made.said.as_ref().and_then(|a| self.guarded(&a.appraisal)) else { return };
+        let same = |o: &(u64, EdgeId, f64, Vec<Offer>)| o.0 == plan && o.1 == stretch.edge && o.2 == stretch.from;
+        if !self.offers.as_ref().is_some_and(same) {
+            let offers = sim.land.protections(stretch.edge, stretch.from, stretch.to);
+            self.offers = Some((plan, stretch.edge, stretch.from, offers));
+        }
+    }
+
+    fn answer(&self) -> Option<&ProjectAnswer> {
+        self.made.as_ref()?.said.as_ref()
+    }
+
+    fn appraisal(&self) -> Option<&Appraisal> {
+        Some(&self.answer()?.appraisal)
+    }
+
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
+    pub fn show_section(&mut self, section: Section) {
+        self.section = section;
+        self.changes += 1;
+    }
+
+    /// The site that is open, by its place in the appraisal.
+    fn open(&self, a: &Appraisal) -> Option<usize> {
+        let picked = self.site?;
+        let away = |s: &Weighed| (s.starts - picked.starts).abs();
+        let sites = a.sites.iter().enumerate().filter(|(_, s)| s.kind == picked.kind);
+        sites.min_by(|x, y| away(x.1).total_cmp(&away(y.1))).map(|(i, _)| i)
+    }
+
+    /// The stretch that is picked.
+    fn guarded<'a>(&self, a: &'a Appraisal) -> Option<&'a Stretch> {
+        let at = self.stretch?;
+        a.stretches.iter().find(|s| s.starts <= at && at < s.ends)
+    }
+
+    /// Opens a site, or shuts the one that is. Gives the place to look at.
+    pub fn pick_site(&mut self, land: &World, site: Option<usize>) -> Option<DVec2> {
+        self.site = None;
+        let weighed = self.appraisal()?.sites.get(site?)?;
+        let picked = Picked { kind: weighed.kind, starts: weighed.starts };
+        let edge = land.track.edge(weighed.edge)?;
+        let at = edge.sites.get(weighed.site).map(|s| edge.segment.point(0.5 * (s.from + s.to)));
+        self.site = Some(picked);
+        at
+    }
+
+    /// Picks a stretch to guard, or lets go of it. Gives the place to look at.
+    pub fn pick_stretch(&mut self, land: &World, stretch: Option<usize>) -> Option<DVec2> {
+        self.stretch = None;
+        let stretch = self.appraisal()?.stretches.get(stretch?)?;
+        let middle = 0.5 * (stretch.starts + stretch.ends);
+        let at = land.track.edge(stretch.edge).map(|e| e.segment.point(0.5 * (stretch.from + stretch.to)));
+        self.stretch = Some(middle);
+        at
+    }
+
+    pub fn turn(&mut self, from: usize) {
+        self.from = from;
+    }
+
+    /// Everything on the tab.
+    pub fn tab(&self, sim: &Sim, project: &Project, plan: u64, around: &Around) -> Vec<Block> {
+        let plan = with_country(sim, plan);
+        if sim.land.rules.labour.is_none() {
+            return vec![quiet("Ways of building are weighed only where the work is done by gangs.")];
+        }
+        let made = self.made.as_ref().filter(|m| m.project == project.id());
+        let Some(made) = made else { return vec![working()] };
+        let fresh = made.plan == plan;
+        let Some(answer) = &made.said else {
+            return vec![if fresh { warn("This plan could not be worked out.") } else { working() }];
+        };
+        let a = &answer.appraisal;
+        let mut out = vec![if fresh { quiet(BASIS) } else { working() }];
+        out.extend(summary(sim, a));
+        let part = |label: String, section: Section| ask(label, Ask::Section(section)).chosen(self.section == section);
+        let (owners, threats) = country::counts(answer);
+        out.push(Block::Buttons(vec![
+            part("Works".into(), Section::Works),
+            part(if answer.lines.is_empty() { "Land".into() } else { format!("Land: {}", plural(owners, "owner")) }, Section::Land),
+            part(if answer.lines.is_empty() { "Hazards".into() } else { format!("Hazards: {threats}") }, Section::Hazards),
+        ]));
+        match self.section {
+            Section::Works => {
+                out.extend(over_years(a));
+                out.extend(self.sites(a, fresh));
+                out.extend(costs(a));
+                out.extend(self.guards(sim, a, fresh));
+                if !a.warnings.is_empty() {
+                    out.push(heading("WORTH KNOWING"));
+                    out.extend(a.warnings.iter().map(|w| warn(w)));
+                }
+            }
+            _ if sim.country().is_none() => out.extend(country::unsurveyed(around)),
+            _ if answer.lines.is_empty() => out.push(working()),
+            Section::Land => out.extend(self.land(answer, around)),
+            Section::Hazards => out.extend(self.hazards(sim, answer, fresh)),
+        }
+        out
+    }
+
+    fn sites(&self, a: &Appraisal, fresh: bool) -> Vec<Block> {
+        let mut out = vec![heading("BANKS, CUTTINGS AND CROSSINGS")];
+        if a.sites.is_empty() {
+            out.push(quiet("The line keeps to the ground: nothing on it could be built another way."));
+        }
+        let open = self.open(a);
+        for (i, site) in a.sites.iter().enumerate() {
+            let shown = open == Some(i);
+            let button = ask(format!("{} {}", if shown { "Shut" } else { "Weigh" }, i + 1), Ask::Site((!shown).then_some(i)));
+            out.push(Block::Row(site_words(site), offered(fresh, button.chosen(shown))));
+            if shown {
+                out.extend(ways_of(site, fresh));
+            }
+        }
+        out
+    }
+
+    fn guards(&self, sim: &Sim, a: &Appraisal, fresh: bool) -> Vec<Block> {
+        let mut out = vec![Block::Text(
+            Words::toned("GUARDING THE LINE", Tone::Heading)
+                .then("  Pick a stretch to see what could be built along it.", Tone::Quiet),
+        )];
+        let picked = self.guarded(a);
+        let from = self.from.min(a.stretches.len().saturating_sub(1) / STRETCHES * STRETCHES);
+        let to = (from + STRETCHES).min(a.stretches.len());
+        for (i, stretch) in a.stretches.iter().enumerate().take(to).skip(from) {
+            let shown = picked == Some(stretch);
+            let label = if shown { "Leave" } else { "Guard" };
+            let button = ask(format!("{label} {}", i + 1), Ask::Stretch((!shown).then_some(i)));
+            out.push(Block::Row(stretch_words(stretch), offered(fresh, button.chosen(shown))));
+        }
+        let mut turn = Vec::new();
+        if from > 0 {
+            turn.push(ask("Earlier stretches", Ask::Stretches(from.saturating_sub(STRETCHES))));
+        }
+        if to < a.stretches.len() {
+            turn.push(ask(format!("{} further on", a.stretches.len() - to), Ask::Stretches(to)));
+        }
+        if !turn.is_empty() {
+            out.push(Block::Buttons(turn));
+        }
+        let Some(stretch) = picked else { return out };
+        out.push(Block::Text(
+            Words::toned(format!("FROM {} TO {}", metres(stretch.starts), metres(stretch.ends)), Tone::Heading)
+                .then(format!("  {}", rests_on(stretch)), Tone::Quiet),
+        ));
+        let offers = match &self.offers {
+            Some((_, edge, at, offers)) if *edge == stretch.edge && *at == stretch.from => offers.as_slice(),
+            _ => &[],
+        };
+        for offer in offers {
+            let there = stretch.works.iter().find(|w| w.asked && w.kind == offer.kind);
+            let upkeep = sim.land.rules.practice.upkeep_of_work(offer.kind);
+            let (label, act) = match there {
+                Some(w) => ("Take away", Ask::Unprotect(stretch.edge, offer.kind, w.from, w.to)),
+                None => ("Add it", Ask::Protect(stretch.edge, offer.kind, stretch.from, stretch.to)),
+            };
+            let mut words = Words::new(offer.kind.name());
+            if there.is_some() {
+                words = words.then("  in the plan", Tone::Good);
+            }
+            words = words.then(format!("\n  {}", offer_words(offer, &upkeep)), Tone::Plain);
+            let against: Vec<&str> = offer.kind.good_against().iter().map(|d| danger_words(*d)).collect();
+            if !against.is_empty() {
+                words = words.then(format!("\n  Against {}", against.join(", ")), Tone::Quiet);
+            }
+            out.push(Block::Row(words, offered(fresh, ask(label, act))));
+        }
+        out
+    }
+}
+
+/// What the figures suppose, once, at the top.
+const BASIS: &str = "At list prices, with no interest. A crew-day is 100 experienced men for ten hours with the tools of 1870.";
+
+fn working() -> Block {
+    Block::Text(Words::toned("Working it out...", Tone::Good))
+}
+
+fn heading(text: &str) -> Block {
+    Block::Text(Words::toned(text, Tone::Heading))
+}
+
+fn quiet(text: &str) -> Block {
+    Block::Text(Words::toned(text, Tone::Quiet))
+}
+
+fn warn(text: &str) -> Block {
+    Block::Text(Words::toned(text, Tone::Warn))
+}
+
+/// A button, unless what it would act on is out of date.
+fn offered(fresh: bool, choice: Choice) -> Vec<Choice> {
+    if fresh { vec![choice] } else { Vec::new() }
+}
+
+/// A plan's number with what else its answer hangs on: whether the country is there to be
+/// asked, and who had the land this year.
+fn with_country(sim: &Sim, plan: u64) -> u64 {
+    plan.wrapping_add(sim.country().map_or(0, |country| 1 + country.year() as u64))
+}
+
+fn summary(sim: &Sim, a: &Appraisal) -> Vec<Block> {
+    let opens = match a.estimate.finishes {
+        Some(at) => format!("open {}", day(sim, at)),
+        None => "no telling when it opens".into(),
+    };
+    let gangs = if a.estimate.starts.is_some() { ", with the gangs assigned" } else { "" };
+    let mut out = vec![Block::Text(
+        Words::new(format!("{} to build, {} a year to keep\n", a.estimate.cost(), a.upkeep_a_year()))
+            .then(format!("{} crew-days of work, {opens}", thousands(a.crew_days.ceil())), Tone::Plain)
+            .then(gangs, Tone::Quiet),
+    )];
+    out.extend(longest(a));
+    out
+}
+
+/// What holds the work up, if one thing does.
+fn longest(a: &Appraisal) -> Option<Block> {
+    let c = a.critical.as_ref()?;
+    let (sets, tone) = if c.sets_the_date() {
+        ("It sets the opening day.", Tone::Warn)
+    } else {
+        ("It does not hold up the rest.", Tone::Quiet)
+    };
+    let job = format!("Longest job: {}, at {}, {:.0} working days. ", lower_first(&c.what), metres(c.starts), c.days.ceil());
+    Some(Block::Text(Words::new(job).then(sets, tone)))
+}
+
+/// What it comes to in the long run.
+fn over_years(a: &Appraisal) -> Vec<Block> {
+    let mut table = format!("{:<8}{:>10}{:>10}{:>10}{:>9}{:>10}", "Over", "building", "upkeep", "renewals", "trains", "in all");
+    for o in &a.over_years {
+        table += &format!(
+            "\n{:<8}{:>10}{:>10}{:>10}{:>9}{:>10}",
+            format!("{} years", o.years),
+            o.building.to_string(),
+            o.upkeep.to_string(),
+            o.renewals.to_string(),
+            o.trains.to_string(),
+            o.total().to_string()
+        );
+    }
+    vec![
+        Block::Text(Words::new(table)),
+        quiet("Trains: what its length, curves and climbs cost two trains a day each way."),
+    ]
+}
+
+/// "the 204 m timber trestle", from the same with a capital.
+fn lower_first(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or(String::new(), |c| c.to_lowercase().chain(letters).collect())
+}
+
+/// What each kind of work costs to build and to keep.
+fn costs(a: &Appraisal) -> Vec<Block> {
+    let mut table = format!("{:<33}{:>12}{:>12}", "", "To build", "A year");
+    let mut row = |label: &str, build: Money, keep: Money| {
+        if build >= LEAST || keep >= LEAST {
+            let keep = if keep >= LEAST { keep.to_string() } else { "-".into() };
+            table += &format!("\n{label:<33}{:>12}{keep:>12}", build.to_string());
+        }
+    };
+    for category in Category::ALL {
+        let of = |list: &[(Category, Money)]| list.iter().find(|c| c.0 == category).map_or(Money::ZERO, |c| c.1);
+        row(category.name(), of(&a.costs), of(&a.upkeep));
+    }
+    row("Extra pay, and board for idle men", a.extra_pay, Money::ZERO);
+    row("In all", a.estimate.cost(), a.upkeep_a_year());
+    let mut out = vec![heading("COST BY KIND"), Block::Text(Words::new(table))];
+    if a.supplies >= LEAST {
+        out.push(quiet(&format!("Not in it: {} of rail, sleepers, timber, stone and iron, which come by train.", a.supplies)));
+    }
+    out
+}
+
+fn site_words(site: &Weighed) -> Words {
+    let chosen = site.ways.iter().find(|w| w.chosen);
+    let size = match site.kind {
+        SiteKind::Stream => format!("bank {:.0} m high", site.height),
+        SiteKind::Ridge | SiteKind::WeakCutting => format!("{} long, {:.0} m deep", metres(site.length), site.height),
+        _ => format!("{} long, {:.0} m high", metres(site.length), site.height),
+    };
+    let others = match site.ways.iter().filter(|w| !w.chosen).count() {
+        0 => "no other way".to_string(),
+        n => plural(n, "other way"),
+    };
+    let words = Words::new(format!("{} at {}, {size}", site.name, metres(site.starts)));
+    match chosen {
+        Some(way) => words.then(format!("\n  {}, {}; {others}", way.name, way.cost), Tone::Quiet),
+        None => words.then(format!("\n  {others}"), Tone::Quiet),
+    }
+}
+
+fn way_figures(cells: [&str; 5]) -> String {
+    let [build, year, ten, thirty, opens] = cells;
+    format!("  {build:>9}{year:>8}{ten:>10}{thirty:>10}{opens:>9}")
+}
+
+/// The rival ways of building a site, with what cannot be done and why.
+fn ways_of(site: &Weighed, fresh: bool) -> Vec<Block> {
+    let mut out = vec![Block::Text(Words::toned(
+        way_figures(["to build", "a year", "10 years", "30 years", "opens"]),
+        Tone::Heading,
+    ))];
+    for way in &site.ways {
+        let mut words = Words::new(way.name.clone());
+        if way.chosen {
+            words = words.then("  chosen", Tone::Good);
+        }
+        let figures = way_figures([
+            &way.cost.to_string(),
+            &way.a_year.to_string(),
+            &way.totals.first().map_or(String::new(), Money::to_string),
+            &way.totals.get(1).map_or(String::new(), Money::to_string),
+            &sooner_or_later(way),
+        ]);
+        words = words.then(format!("\n{figures}"), Tone::Plain);
+        let choose = ask("Choose", Ask::Choose(site.edge, site.site, way.build));
+        out.push(Block::Row(words, if way.chosen { Vec::new() } else { offered(fresh, choose) }));
+    }
+    if !site.refused.is_empty() {
+        let lines: Vec<String> = site.refused.iter().map(|(name, why)| format!("{name}: {why}")).collect();
+        out.push(quiet(&lines.join("\n")));
+    }
+    out.push(Block::Row(
+        Words::toned(site.why.clone(), Tone::Quiet),
+        if site.why == BY_COMPANY { offered(fresh, ask("Leave to the engineer", Ask::Unchoose(site.edge, site.site))) } else { Vec::new() },
+    ));
+    out
+}
+
+/// How the land's appraisal says that the player chose a way.
+const BY_COMPANY: &str = "Chosen by the company.";
+
+/// How the opening day would move: "+40 d", "-3 d", "same".
+fn sooner_or_later(way: &Way) -> String {
+    if way.chosen {
+        return "-".into();
+    }
+    match way.days.map(f64::round) {
+        None => "never".into(),
+        Some(0.0) => "same day".into(),
+        Some(days) => format!("{days:+.0} d"),
+    }
+}
+
+fn rests_on(stretch: &Stretch) -> String {
+    match stretch.rests_on {
+        Keeping::Level => "level ground".into(),
+        kind => format!("{}, {:.0} m", lower_first(kind.name()), stretch.height),
+    }
+}
+
+fn stretch_words(stretch: &Stretch) -> Words {
+    let place = format!("{:>6} to {:>7}  {}", thousands(stretch.starts), metres(stretch.ends), rests_on(stretch));
+    let mut words = Words::new(place);
+    let works: Vec<&str> = stretch.works.iter().filter(|w| w.asked).map(|w| w.kind.name()).collect();
+    if !works.is_empty() {
+        words = words.then(format!("\n  {}", works.join(", ")), Tone::Good);
+    }
+    words
+}
+
+/// "$1,240, $37 a year, renewed every 12 years for $600".
+fn offer_words(offer: &Offer, upkeep: &Upkeep) -> String {
+    let mut out = format!("{} to build, {} a year", offer.cost, offer.cost.scaled(upkeep.a_year));
+    if upkeep.lasts > 0.0 {
+        out += &format!(", {} every {:.0} years", offer.cost.scaled(upkeep.renewal), upkeep.lasts);
+    }
+    out
+}
+
+fn danger_words(danger: Danger) -> &'static str {
+    match danger {
+        Danger::Avalanche => "avalanches",
+        Danger::Slide => "landslides",
+        Danger::Rockfall => "rockfall",
+        Danger::CuttingSlip => "slips in the cutting",
+        Danger::CuttingRockfall => "rock off the cutting",
+        Danger::Flood => "floods",
+        Danger::Scour => "scour",
+        Danger::Washout => "washouts",
+        Danger::Drift => "drifting snow",
+        Danger::SoftGround => "soft ground",
+    }
+}
+
+/// Why a choice was not taken up.
+pub fn cannot(land: &World, why: &CannotChoose) -> String {
+    match why {
+        CannotChoose::NotPlanned => "That is fixed: it is not part of a plan, or work on it has been ordered.".into(),
+        CannotChoose::NoSuchPlace => "There is nothing of the kind there now.".into(),
+        CannotChoose::Impossible(Some(why)) => format!("It cannot be built that way: {}.", why.words()),
+        CannotChoose::Impossible(None) => "It cannot be built that way there.".into(),
+        CannotChoose::Problems(problems) => refused_words(land, problems),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use logistically_land::Build;
+
+    fn way(chosen: bool, days: Option<f64>) -> Way {
+        Way {
+            build: Build::Ground,
+            name: "Embankment".into(),
+            chosen,
+            cost: Money::dollars(1_028_833.0),
+            difference: Money::ZERO,
+            a_year: Money::dollars(12_027.0),
+            renewals: Vec::new(),
+            totals: vec![Money::dollars(1_031_258.0), Money::dollars(1_031_807.0)],
+            crew_days: 0.0,
+            days,
+        }
+    }
+
+    #[test]
+    fn a_way_says_how_it_moves_the_opening_day() {
+        assert_eq!(sooner_or_later(&way(true, Some(0.0))), "-");
+        assert_eq!(sooner_or_later(&way(false, Some(39.6))), "+40 d");
+        assert_eq!(sooner_or_later(&way(false, Some(-3.0))), "-3 d");
+        assert_eq!(sooner_or_later(&way(false, Some(-0.2))), "same day");
+        assert_eq!(sooner_or_later(&way(false, None)), "never");
+    }
+
+    #[test]
+    fn a_site_lists_its_rivals_with_a_button_for_each_but_the_one_chosen() {
+        let site = Weighed {
+            edge: EdgeId(1),
+            site: 0,
+            kind: SiteKind::Valley,
+            name: "Valley".into(),
+            starts: 1513.0,
+            length: 204.0,
+            height: 10.0,
+            ways: vec![way(true, Some(0.0)), way(false, Some(12.0))],
+            refused: vec![("Steel bridge".into(), "not to be had before 1885".into())],
+            why: "The cheapest to build.".into(),
+        };
+        let buttons = |fresh: bool| {
+            let rows = ways_of(&site, fresh);
+            rows.iter().filter(|b| matches!(b, Block::Row(_, choices) if !choices.is_empty())).count()
+        };
+        assert_eq!(buttons(true), 1);
+        // Nothing can be pressed on an appraisal that the plan has left behind.
+        assert_eq!(buttons(false), 0);
+        for block in ways_of(&site, true) {
+            if let Block::Row(words, _) = block {
+                // Room must be left for the button at the end of the line.
+                assert!(words.text().lines().all(|line| line.len() <= 50), "{}", words.text());
+            }
+        }
+        assert_eq!(site_words(&site).text(), "Valley at 1,513 m, 204 m long, 10 m high\n  Embankment, $1,028,833; 1 other way");
+    }
+}

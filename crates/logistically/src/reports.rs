@@ -9,11 +9,13 @@ mod money;
 mod news;
 
 pub use lists::at_work;
+pub use lists::held_by;
 pub use news::{go_to, tone};
 
 use crate::{
     inspect::Selection,
     palette,
+    served::Served,
     shell::{Filling, Open, Shell, scrolling},
     sim::Sim,
     table::{self, Button, Cell, Column, Line, Part, Sorted, Stack, Wide},
@@ -159,6 +161,7 @@ impl Desk {
 /// What a page is made from.
 struct View<'a> {
     sim: &'a Sim,
+    served: &'a Served,
     desk: &'a Desk,
     selection: &'a Selection,
     report: Report,
@@ -181,6 +184,7 @@ pub struct ReportsPlugin;
 impl Plugin for ReportsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Desk>()
+            .init_resource::<Served>()
             .add_systems(Startup, spawn)
             .add_systems(crate::sim::Replaced, |mut desk: ResMut<Desk>| *desk = Desk::default())
             .add_systems(Update, (act, show).chain().after(crate::sim::tick));
@@ -260,6 +264,7 @@ fn show(
     open: Res<Open>,
     mut desk: ResMut<Desk>,
     selection: Res<Selection>,
+    served: Res<Served>,
     shell: Res<Shell>,
     room: Query<&ComputedNode>,
     mut panel: Single<&mut Node, With<Panel>>,
@@ -284,7 +289,7 @@ fn show(
     panel.display = Display::Flex;
     let wide = room.get(shell.left).map_or(WIDEST, |node| node.size.x * node.inverse_scale_factor).min(WIDEST);
     let tab = desk.tab(report);
-    let view = View { sim: &sim, desk: &desk, selection: &selection, report, tab, wide: wide - 60.0 };
+    let view = View { sim: &sim, served: &served, desk: &desk, selection: &selection, report, tab, wide: wide - 60.0 };
     let (parts, sorted) = page(&view);
     let mut buttons: Vec<Button> = report
         .tabs()
@@ -414,7 +419,7 @@ mod tests {
         let (desk, selection) = (Desk::default(), Selection::default());
         for report in Report::ALL {
             for tab in 0..report.tabs().len().max(1) {
-                let view = View { sim: &sim, desk: &desk, selection: &selection, report, tab, wide: 800.0 };
+                let view = View { sim: &sim, served: &Served::default(), desk: &desk, selection: &selection, report, tab, wide: 800.0 };
                 let (parts, _) = page(&view);
                 assert!(!parts.is_empty(), "{report:?} {tab}");
                 for part in parts {
@@ -437,10 +442,10 @@ mod tests {
     fn a_list_sorts_both_ways_with_the_unknown_last() {
         let sim = Sim::new(Simulation::new(7, 1870), Speed::Paused);
         let selection = Selection::default();
-        let mut desk = Desk::default();
+        let (mut desk, served) = (Desk::default(), Served::default());
         for (down, wanted) in [(true, ["3", "1", "?"]), (false, ["1", "3", "?"])] {
             desk.sorts.insert((Report::Trains, 0), (0, down));
-            let view = View { sim: &sim, desk: &desk, selection: &selection, report: Report::Trains, tab: 0, wide: 800.0 };
+            let view = View { sim: &sim, served: &served, desk: &desk, selection: &selection, report: Report::Trains, tab: 0, wide: 800.0 };
             let mut list = List::new(vec![Column::figure("n", 4)], (0, true));
             for (key, text) in [(Key::None, "?"), (number(1.0), "1"), (number(3.0), "3")] {
                 list.row(vec![(key, cell(text))], None, false);

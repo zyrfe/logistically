@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::sync::{Mutex, PoisonError};
 
 /// The version of the format this build writes, and the only one it reads.
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 3;
 
 /// What every saved game begins with.
 const MARK: [u8; 8] = *b"LOGISTIC";
@@ -299,6 +299,8 @@ impl Simulation {
             part("weather", &self.weather),
             part("finance", &self.finance),
             part("reports", &self.books),
+            part("country", &(&self.country_record, &self.strikes)),
+            part("upkeep", &self.upkeep),
             part("random numbers", &self.rng),
             part("log", &self.log),
         ]
