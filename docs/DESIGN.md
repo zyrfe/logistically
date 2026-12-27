@@ -355,6 +355,11 @@ owner; each stands until confirmed or changed.
   a window, keeps the window hidden and does not take the keyboard; `--show` opens the
   window as usual. The `notes` step of `--do` prints the company's whole log and the
   state of every works and train, which a picture cannot show.
+- **The screen** (`logistically::screen`): as the owner asked, the game starts full-screen on
+  the screen it was last on, kept in `screen.txt` beside the saves folder. A screen is known
+  by its name, then its place among the others, then its size, since two of one make have the
+  same name; if it is not there the main one is used and the memory is kept. `--windowed`,
+  `--size` and scripted runs stay in a window.
 - **The clock in the game** (`logistically`): the one clock runs at eight speeds, on keys 1
   to 8 with - and = to step: real time, 10 seconds, 1 minute, 10 minutes, 1 hour,
   4 hours, 1 day and 5 days a second. The HUD shows the weekday and the time to the

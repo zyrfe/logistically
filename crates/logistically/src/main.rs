@@ -14,7 +14,10 @@
 //!   --saves DIR       keep saved games in this folder and not the player's own. A
 //!                     scripted run without it saves to a folder of its own that nobody
 //!                     looks in, and does not save by itself
-//!   --size W,H        the size of the window, or of the picture (default 1600,900)
+//!   --size W,H        the size of the window, or of the picture (default 1600,900); keeps
+//!                     the game in a window
+//!   --windowed        stay in a window. Without this the game fills the screen it was last
+//!                     played on, unless a script plays it
 //!   --demo            order a few kilometres of track and run the clock forward first
 //!   --days N          with --demo, how many days to run before showing anything
 //!   --shot PATH       save a screenshot once the view has settled, then quit
@@ -46,6 +49,7 @@ mod founding;
 mod ground;
 mod ground_cover;
 mod hud;
+mod icon;
 mod inspect;
 mod launcher;
 mod lineside;
@@ -58,6 +62,7 @@ mod planting;
 mod projects;
 mod reports;
 mod saves;
+mod screen;
 mod scenery;
 mod script;
 mod sheet;
@@ -109,6 +114,8 @@ pub struct Launch {
     pub saves: Option<std::path::PathBuf>,
     /// The size of the window, in points.
     pub size: (u32, u32),
+    /// Whether to stay in a window and not fill the screen.
+    pub windowed: bool,
 }
 
 impl Launch {
@@ -119,6 +126,11 @@ impl Launch {
     /// Whether the run is played, or watched, by a script.
     pub fn scripted(&self) -> bool {
         self.shot.is_some() || !self.acts.is_empty()
+    }
+
+    /// Whether the game fills the screen: not when a script plays it.
+    pub fn full_screen(&self) -> bool {
+        !self.windowed && !self.scripted()
     }
 
     /// A run that only takes a screenshot and quits has nobody watching it: it keeps
@@ -141,7 +153,7 @@ pub enum LookAt {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: logistically [--seed N] [--country full|preview] [--menu] [--saves DIR] [--size W,H] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
+    let usage = "usage: logistically [--seed N] [--country full|preview] [--menu] [--saves DIR] [--size W,H] [--windowed] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -158,6 +170,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
         country: None,
         saves: None,
         size: WINDOW,
+        windowed: false,
     };
     // Whether anything was asked for that only means something in a game.
     let mut straight_in = false;
@@ -166,9 +179,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
             args.next()
                 .ok_or_else(|| format!("{name} needs a value\n{usage}"))
         };
-        straight_in |= !["--menu", "--saves", "--size", "--fps", "--without", "--speed", "--show"].contains(&arg.as_str());
+        straight_in |= !["--menu", "--saves", "--size", "--windowed", "--fps", "--without", "--speed", "--show"].contains(&arg.as_str());
         match arg.as_str() {
             "--menu" => launch.menu = true,
+            "--windowed" => launch.windowed = true,
             "--saves" => launch.saves = Some(value("--saves")?.into()),
             "--size" => {
                 let text = value("--size")?;
@@ -177,6 +191,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                     return Err(format!("--size takes W,H, from 640,480 to 8192,8192\n{usage}"));
                 };
                 launch.size = (width, height);
+                launch.windowed = true;
             }
             "--seed" => {
                 launch.seed = value("--seed")?
@@ -343,6 +358,7 @@ fn main() -> AppExit {
             shot::ShotPlugin,
         ))
         .add_plugins((signals::SignalsPlugin, steady::SteadyPlugin))
+        .add_plugins((screen::ScreenPlugin, icon::IconPlugin))
         .add_plugins(timetable::TimetablePlugin)
         .add_plugins(diagram::DiagramPlugin)
         .add_plugins(projects::ProjectsPlugin);
@@ -407,6 +423,17 @@ mod tests {
         assert!(launch.menu && launch.scripted());
         assert_eq!(launch.saves.as_deref(), Some(std::path::Path::new("there")));
         assert!(args(&["--size", "12"]).is_err());
+    }
+
+    #[test]
+    fn the_game_fills_the_screen_unless_a_script_plays_it() {
+        for full in [&[][..], &["--seed", "4"], &["--demo"], &["--menu", "--saves", "there"]] {
+            assert!(args(full).unwrap().full_screen(), "{full:?}");
+        }
+        for not in [&["--windowed"][..], &["--size", "1280,720"], &["--shot", "a.png", "--show"], &["--do", "key:c"]] {
+            assert!(!args(not).unwrap().full_screen(), "{not:?}");
+        }
+        assert!(args(&["--windowed"]).unwrap().menu);
     }
 
     #[test]

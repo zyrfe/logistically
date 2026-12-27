@@ -61,7 +61,10 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   straight into a game unless `--menu` is given. `--saves DIR` keeps saved games in DIR:
   test runs that save or load must use it, so that the player's own saves are never
   touched (a scripted run without it uses a temporary folder and does not autosave).
-  `--size W,H` sets the window's size.
+  `--size W,H` sets the window's size. A game with somebody at it fills the screen it was
+  last played on (`screen.rs`); `--windowed` or `--size` keeps it in a window, and
+  scripted runs always are.
+- `swift tools/icon/make_icon.swift` makes `assets/icon.icns` from `tools/icon/artwork.png`.
 - More script steps: `type:WORDS` types into the open field, `save:NAME` and `load:NAME`
   save and load without the menu (`load:autosave` for an autosave), `shot:NAME` takes a
   picture in mid-run beside the final one, and `key:` also takes `up`, `down`, `left` and

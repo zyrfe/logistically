@@ -151,7 +151,8 @@ pub fn write(path: &Path, game: &Simulation, view: Option<View>) -> Result<Writt
     Ok(Written { took: began.elapsed(), bytes: bytes.len() as u64 })
 }
 
-fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Writes a file whole or not at all, making its folder if need be.
+pub fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }

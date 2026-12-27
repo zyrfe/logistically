@@ -14,10 +14,12 @@ logistically_land.workspace = true
 logistically_rail.workspace = true
 logistically_sim.workspace = true
 
-# Already built for the engine's own windowing. Used once, to stop macOS slowing a run
-# whose window is hidden (see `stay_awake` in `main.rs`).
+# Already built for the engine's own windowing. Used to stop macOS slowing a run whose
+# window is hidden (see `stay_awake` in `main.rs`) and to set the Dock icon (`icon.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSProcessInfo", "NSString"] }
 
 [lints]
 workspace = true
