@@ -5,7 +5,7 @@
 //! are; where two of them want the same bed the earlier in the survey has it and the other
 //! looks again, so the result does not hang on the number of threads.
 use super::{River, RiverMouth, RiverPoint, SurveyedRiver, lakes::Lake, plain, tuning::*};
-use crate::{noise::perlin, terrain::TileHasher};
+use crate::{noise::{perlin, smoothstep}, terrain::TileHasher};
 use glam::DVec2;
 use logistically_core::SEA_LEVEL;
 use std::{
@@ -27,12 +27,30 @@ const BLOCK: i32 = 16;
 /// Metres the banks stand above the sea or a lake where a river meets it.
 const LOW_BANK: f32 = 0.5;
 
-fn cell_of(at: DVec2) -> Cell {
-    ((at.x / STEP).floor() as i32, (at.y / STEP).floor() as i32)
+/// The squares a river finds its way over, bent so that their lines run every way: a way
+/// over straight ones goes by preference along the compass points.
+#[derive(Clone, Copy)]
+struct Cells {
+    seed: u32,
 }
 
-fn middle(cell: Cell) -> DVec2 {
-    DVec2::new((f64::from(cell.0) + 0.5) * STEP, (f64::from(cell.1) + 0.5) * STEP)
+impl Cells {
+    fn bend(&self, n: usize, at: DVec2) -> DVec2 {
+        let (size, by) = CELL_BENDS[n];
+        let noise = |what: usize| f64::from(perlin(at.x / size, at.y / size, self.seed ^ (0x7C0 + 2 * n + what) as u32));
+        DVec2::new(noise(0), noise(1)) * by
+    }
+
+    fn middle(&self, cell: Cell) -> DVec2 {
+        let at = DVec2::new((f64::from(cell.0) + 0.5) * STEP, (f64::from(cell.1) + 0.5) * STEP);
+        (0..CELL_BENDS.len()).fold(at, |at, n| at + self.bend(n, at))
+    }
+
+    fn of(&self, at: DVec2) -> Cell {
+        let undo = |to: DVec2, n: usize| (0..8).fold(to, |at, _| 0.2 * at + 0.8 * (to - self.bend(n, at)));
+        let at = (0..CELL_BENDS.len()).rev().fold(at, undo) / STEP;
+        (at.x.floor() as i32, at.y.floor() as i32)
+    }
 }
 
 pub(super) fn fit(height: Height, seed: u32, half: f64, surveyed: &[SurveyedRiver], lakes: &[Lake]) -> Vec<River> {
@@ -76,12 +94,15 @@ pub(super) fn fit(height: Height, seed: u32, half: f64, surveyed: &[SurveyedRive
     let mut beds: CellMap<u32> = CellMap::default();
     for mut waiting in orders {
         while !waiting.is_empty() {
-            let finder = Finder { height, seed, half, surveyed, lakes, joined: &joined, done: &done, beds: &beds };
-            let found = side_by_side(&waiting, |n| finder.river(n));
+            let finder = Finder { height, seed, cells: Cells { seed }, half, surveyed, lakes, joined: &joined, done: &done, beds: &beds };
+            let found = side_by_side(&waiting, |n| {
+                let river = finder.river(n);
+                let cells = bed_cells(finder.cells, &river);
+                (river, cells)
+            });
             let mut again = Vec::new();
             let mut settled: Vec<u32> = Vec::new();
-            for (n, river) in waiting.into_iter().zip(found) {
-                let cells = bed_cells(&river);
+            for (n, (river, cells)) in waiting.into_iter().zip(found) {
                 if cells.iter().any(|c| beds.get(c).is_some_and(|other| settled.contains(other))) {
                     again.push(n);
                     continue;
@@ -119,7 +140,7 @@ fn side_by_side<T: Send>(items: &[usize], work: impl Fn(usize) -> T + Sync) -> V
 }
 
 /// The cells a river's own bed is in.
-fn bed_cells(river: &River) -> Vec<Cell> {
+fn bed_cells(of: Cells, river: &River) -> Vec<Cell> {
     let mut cells = Vec::new();
     for pair in river.points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -130,7 +151,7 @@ fn bed_cells(river: &River) -> Vec<Cell> {
         for i in 0..=parts {
             let at = a.at.lerp(b.at, i as f64 / parts as f64);
             for j in -over..=over {
-                cells.push(cell_of(at + across * (wide * f64::from(j) / f64::from(over.max(1)))));
+                cells.push(of.of(at + across * (wide * f64::from(j) / f64::from(over.max(1)))));
             }
         }
     }
@@ -153,6 +174,7 @@ struct Block {
 
 /// Which stretch of the surveyed line is near each block, and the blocks looked at so far.
 struct Corridor<'a> {
+    cells: Cells,
     line: &'a [(DVec2, f64)],
     near: CellMap<Vec<u32>>,
     blocks: CellMap<usize>,
@@ -165,11 +187,13 @@ fn place(cell: Cell) -> (Cell, usize) {
 }
 
 impl<'a> Corridor<'a> {
-    fn new(line: &'a [(DVec2, f64)]) -> Self {
+    fn new(cells: Cells, line: &'a [(DVec2, f64)]) -> Self {
         let mut near: CellMap<Vec<u32>> = CellMap::default();
         let size = STEP * f64::from(BLOCK);
         for (k, pair) in line.windows(2).enumerate() {
-            let reach = if k + 2 == line.len() { STRAY_AT_END } else { STRAY };
+            // The bends move a square by no more than all of them together.
+            let bent: f64 = CELL_BENDS.iter().map(|b| b.1).sum();
+            let reach = bent + if k + 2 == line.len() { STRAY_AT_END } else { STRAY };
             let (low, high) = (pair[0].0.min(pair[1].0) - reach, pair[0].0.max(pair[1].0) + reach);
             for z in (low.y / size).floor() as i32..=(high.y / size).floor() as i32 {
                 for x in (low.x / size).floor() as i32..=(high.x / size).floor() as i32 {
@@ -177,7 +201,7 @@ impl<'a> Corridor<'a> {
                 }
             }
         }
-        Self { line, near, blocks: CellMap::default(), made: Vec::new() }
+        Self { cells, line, near, blocks: CellMap::default(), made: Vec::new() }
     }
 
     fn block(&mut self, key: Cell) -> Option<usize> {
@@ -190,7 +214,7 @@ impl<'a> Corridor<'a> {
             Block { along: [f32::NAN; ALL], height: [f32::NAN; ALL], wind: [1.0; ALL], cost: [f32::INFINITY; ALL], from: [(0, 0); ALL] };
         let end = self.line[self.line.len() - 1];
         for (n, along) in block.along.iter_mut().enumerate() {
-            let at = middle((key.0 * BLOCK + n as i32 % BLOCK, key.1 * BLOCK + n as i32 / BLOCK));
+            let at = self.cells.middle((key.0 * BLOCK + n as i32 % BLOCK, key.1 * BLOCK + n as i32 / BLOCK));
             let mut best = f64::INFINITY;
             for k in near {
                 let (a, b) = (self.line[*k as usize], self.line[*k as usize + 1]);
@@ -235,6 +259,7 @@ impl Falling {
 struct Finder<'a> {
     height: Height<'a>,
     seed: u32,
+    cells: Cells,
     half: f64,
     surveyed: &'a [SurveyedRiver],
     lakes: &'a [Lake],
@@ -250,6 +275,8 @@ struct End {
     bank: f32,
     surface: f32,
     bed: f32,
+    /// Half its width.
+    half: f32,
 }
 
 impl Finder<'_> {
@@ -263,7 +290,7 @@ impl Finder<'_> {
             }
             line.push((point.at, along));
         }
-        let mut corridor = Corridor::new(&line);
+        let mut corridor = Corridor::new(self.cells, &line);
         let mut levels = Falling(surveyed.points.iter().zip(&line).map(|(p, l)| (l.1 as f32, p.bank)).collect());
         let mut path: Vec<Cell> = Vec::new();
         for _ in 0..ROUNDS {
@@ -271,12 +298,12 @@ impl Finder<'_> {
                 .way(n, &mut corridor, &levels, surveyed.mouth)
                 // Nothing of the kind it runs into is near: make for the end of its line.
                 .or_else(|| self.way(n, &mut corridor, &levels, RiverMouth::Nowhere))
-                .unwrap_or_else(|| line.iter().map(|p| cell_of(p.0)).collect());
+                .unwrap_or_else(|| line.iter().map(|p| self.cells.of(p.0)).collect());
             if found == path {
                 break;
             }
             path = found;
-            let ground: Vec<f32> = path.iter().map(|c| (self.height)(middle(*c))).collect();
+            let ground: Vec<f32> = path.iter().map(|c| (self.height)(self.cells.middle(*c))).collect();
             let mut far = 0.0f32;
             levels = Falling(
                 path.iter()
@@ -298,7 +325,7 @@ impl Finder<'_> {
         let line = corridor.line;
         let end = line[line.len() - 1];
         let source = self.surveyed[n].from.map_or(line[0].0, |lake| self.lakes[lake].landing(line[0].0));
-        let (start, last) = (cell_of(source), cell_of(end.0));
+        let (start, last) = (self.cells.of(source), self.cells.of(end.0));
         corridor.forget_costs();
         let widths = self.surveyed[n].points.iter().map(|p| f64::from(p.width));
         let winds_over = WINDS_OVER + WINDS_WIDTHS * widths.sum::<f64>() / self.surveyed[n].points.len() as f64;
@@ -314,11 +341,14 @@ impl Finder<'_> {
             if cost > corridor.made[own].cost[at] {
                 continue;
             }
-            let place_of = middle(cell);
+            let place_of = self.cells.middle(cell);
             let near_end = place_of.distance(end.0) <= STRAY_AT_END;
             let there = match mouth {
                 RiverMouth::Sea => near_end && corridor.made[own].height[at] < SEA_LEVEL,
-                RiverMouth::River(parent) => near_end && self.beds.get(&cell) == Some(&(parent as u32)),
+                // The one it joins may have come to the sea already.
+                RiverMouth::River(parent) => {
+                    near_end && (self.beds.get(&cell) == Some(&(parent as u32)) || corridor.made[own].height[at] < SEA_LEVEL)
+                }
                 RiverMouth::Lake(lake) => near_end && self.lakes[lake].holds(place_of),
                 RiverMouth::Nowhere => cell == last,
             };
@@ -341,15 +371,15 @@ impl Finder<'_> {
                 if block.along[at].is_nan() || block.cost[at] <= cost {
                     continue;
                 }
+                let there = self.cells.middle(next);
                 if block.height[at].is_nan() {
-                    let there = middle(next);
                     block.height[at] = (self.height)(there);
                     let chance = perlin(there.x / winds_over, there.y / winds_over, self.seed ^ 0x71DE);
                     block.wind[at] = 1.0 + WINDS * (0.5 + chance).clamp(0.0, 1.0);
                 }
                 let above = block.height[at] - levels.at(block.along[at]);
                 let bad = above.max(0.0) / CLIMB + (-above).max(0.0) / DIP;
-                let run = STEP as f32 * if dx != 0 && dz != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
+                let run = there.distance(place_of) as f32;
                 let taken = self.beds.contains_key(&next);
                 let sum = cost + run * (1.0 + bad) * block.wind[at] + if taken { ANOTHERS_BED } else { 0.0 };
                 if sum < block.cost[at] {
@@ -457,6 +487,41 @@ impl Finder<'_> {
         line.iter().zip(moves).zip(share).map(|(((at, along, _), by), share)| (*at + by * share, *along)).collect()
     }
 
+    /// Lets a river widen and grow shallow as it comes to the sea, and go on over the sea's
+    /// bed until that is the deeper, so that no channel is left to end in open water.
+    fn open_out(&self, points: &mut Vec<RiverPoint>) {
+        let mouth = points[points.len() - 1];
+        let width = f64::from(mouth.width);
+        let before = points[points.len() - 2].at;
+        let mut heading = (mouth.at - before).normalize_or(DVec2::X);
+        let step = (0.4 * width).clamp(40.0, 160.0);
+        let most = MOUTH_OUT.0 + MOUTH_OUT.1 * width;
+        let mut out = 0.0;
+        while out < most {
+            let last = points[points.len() - 1];
+            // Toward the deepest water ahead, turning little by little.
+            let ahead = |turn: f64| last.at + DVec2::from_angle(turn).rotate(heading) * (2.0 * step);
+            let turn = [0.0, 0.25, -0.25].into_iter().min_by(|a, b| (self.height)(ahead(*a)).total_cmp(&(self.height)(ahead(*b))));
+            heading = DVec2::from_angle(turn.unwrap_or(0.0)).rotate(heading);
+            let at = last.at + heading * step;
+            out += step;
+            let ground = (self.height)(at);
+            points.push(RiverPoint { at, along: last.along + step, ground, ..mouth });
+            if ground < SEA_LEVEL - 2.0 * MOUTH_DEPTH && out > 0.5 * width {
+                break;
+            }
+        }
+        let end = points[points.len() - 1].along;
+        let over = out + MOUTH_OVER * width;
+        for p in points.iter_mut().rev().take_while(|p| end - p.along < over) {
+            let near = smoothstep(0.0, 1.0, (1.0 - (end - p.along) / over) as f32);
+            p.width *= 1.0 + (MOUTH_WIDENS - 1.0) * near * near;
+            let shallow = (p.surface - MOUTH_DEPTH).max(p.bed);
+            p.bed += (shallow - p.bed) * near;
+            p.plain = p.plain.max(0.5 * p.width + PLAIN_LEAST);
+        }
+    }
+
     /// The finished river along a way.
     fn finish(&self, n: usize, survey: &[(DVec2, f64)], path: &[Cell], corridor: &mut Corridor) -> River {
         let surveyed = &self.surveyed[n];
@@ -468,27 +533,34 @@ impl Finder<'_> {
                 let (key, at) = place(*cell);
                 let along = corridor.block(key).map_or(f32::NAN, |b| corridor.made[b].along[at]);
                 far = far.max(f64::from(along).min(whole));
-                (middle(*cell), far)
+                (self.cells.middle(*cell), far)
             })
             .collect();
+        // The survey may know nothing of a bay that the line comes to first: it ends there.
+        let dry = line.iter().rposition(|p| (self.height)(p.0) >= SEA_LEVEL).map_or(0, |k| k + 1);
+        let drowned = dry + 1 < line.len() || (dry < line.len() && surveyed.mouth == RiverMouth::Sea);
+        let mouth = if drowned { RiverMouth::Sea } else { surveyed.mouth };
+        if drowned {
+            line.truncate((dry + 1).max(2));
+        }
         // Its true ends.
         match surveyed.from {
             Some(lake) => line.insert(0, (self.lakes[lake].landing(survey[0].0), 0.0)),
             None => line[0].1 = 0.0,
         }
         let mut into = None;
-        match surveyed.mouth {
+        match mouth {
             RiverMouth::River(parent) => {
                 if let Some(parent) = &self.done[parent] {
                     let point = nearest_on(parent, line[line.len() - 1].0);
-                    into = Some(End { bank: point.bank, surface: point.surface, bed: point.bed });
+                    into = Some(End { bank: point.bank, surface: point.surface, bed: point.bed, half: 0.5 * point.width });
                     line.push((point.at, whole));
                 }
             }
-            RiverMouth::Sea => into = Some(End { bank: SEA_LEVEL + LOW_BANK, surface: SEA_LEVEL, bed: f32::NEG_INFINITY }),
+            RiverMouth::Sea => into = Some(End { bank: SEA_LEVEL + LOW_BANK, surface: SEA_LEVEL, bed: f32::NEG_INFINITY, half: 0.0 }),
             RiverMouth::Lake(lake) => {
                 let level = self.lakes[lake].level;
-                into = Some(End { bank: level + LOW_BANK, surface: level, bed: f32::NEG_INFINITY });
+                into = Some(End { bank: level + LOW_BANK, surface: level, bed: f32::NEG_INFINITY, half: 0.0 });
             }
             RiverMouth::Nowhere => line.push((survey[survey.len() - 1].0, whole)),
         }
@@ -566,10 +638,29 @@ impl Finder<'_> {
             })
             .collect();
         let mut banks = falling(&ground);
-        let length = points[points.len() - 1].along;
+        let not_proud = |banks: &mut [f32]| {
+            let mut low = f32::INFINITY;
+            for (bank, ground) in banks.iter_mut().zip(&ground) {
+                low = low.min(*bank).min(ground + PROUD);
+                *bank = low;
+            }
+        };
+        not_proud(&mut banks);
+        // Without the steps where one level stretch gives way to the next, which would each
+        // leave a mark on the valley's sides. A mean of what never rises never rises.
+        for _ in 0..EVEN_OUT {
+            let old = banks.clone();
+            for k in 1..old.len() - 1 {
+                banks[k] = 0.5 * old[k] + 0.25 * (old[k - 1] + old[k + 1]);
+            }
+        }
+        // That leaves them in the air below a fall.
+        not_proud(&mut banks);
+        // A river is down at the level of a greater one by the time it reaches its bank.
+        let length = points[points.len() - 1].along - f64::from(into.map_or(0.0, |end: End| end.half));
         if let Some(end) = into {
             for (bank, point) in banks.iter_mut().zip(&points) {
-                let away = (length - point.along) as f32;
+                let away = (length - point.along).max(0.0) as f32;
                 *bank = bank.min(end.bank + away * (JOINS_AT + away / JOINS_STEEPER)).max(end.bank);
             }
         }
@@ -586,7 +677,7 @@ impl Finder<'_> {
             surface = surface.min(bed + usual);
             if let Some(end) = into {
                 // It comes down to the water it runs into, and not over a step.
-                let away = (length - point.along) as f32;
+                let away = (length - point.along).max(0.0) as f32;
                 let above = end.surface + away * (JOINS_AT + away / JOINS_STEEPER);
                 surface = surface.min(above);
                 bed = bed.min(above - usual.max(0.05));
@@ -608,8 +699,11 @@ impl Finder<'_> {
         for (point, cut) in points.iter_mut().zip(cuts) {
             point.plain = plain(point.width, cut);
         }
+        if mouth == RiverMouth::Sea {
+            self.open_out(&mut points);
+        }
         debug_assert!(points.iter().all(|p| p.at.abs().max_element() <= self.half * 1.1));
-        River { points, from: surveyed.from, mouth: surveyed.mouth, seasonal: surveyed.seasonal }
+        River { points, from: surveyed.from, mouth, seasonal: surveyed.seasonal }
     }
 }
 

@@ -23,6 +23,8 @@ mod thread;
 pub mod tuning {
     /// Side of the squares a river finds its way over.
     pub const STEP: f64 = 64.0;
+    /// The lines of the squares are bent: the size of each bend and how far it moves them.
+    pub const CELL_BENDS: [(f64, f64); 3] = [(2_600.0, 600.0), (1_000.0, 230.0), (420.0, 95.0)];
     /// How far it may leave its surveyed line, and how far from the surveyed end of the
     /// line it may meet the sea, a lake or a greater river.
     pub const STRAY: f64 = 900.0;
@@ -54,6 +56,18 @@ pub mod tuning {
     /// down along it: hollows are silted up and rises cut through. Low, so that most of
     /// the work is cutting.
     pub const SILTED: f32 = 0.2;
+    /// Banks are silted up no higher than this above the ground: rather than cross a deeper
+    /// hollow on a dam of its own a river is cut lower from there down.
+    pub const PROUD: f32 = 3.0;
+    /// Times the fall of the banks is evened out between each point and its neighbours.
+    pub const EVEN_OUT: usize = 24;
+    /// A river's last reach before the sea, this many widths long, grows this many times as
+    /// wide and as shallow as this; and it goes on over the sea's bed, no farther than so
+    /// many metres and widths, until that is well below its own.
+    pub const MOUTH_OVER: f64 = 5.0;
+    pub const MOUTH_WIDENS: f32 = 2.2;
+    pub const MOUTH_DEPTH: f32 = 1.5;
+    pub const MOUTH_OUT: (f64, f64) = (300.0, 4.0);
     /// How steeply a river comes down to whatever it runs into, rise over run, and over how
     /// many metres that grows by one in one: gently where they meet, but a mountain stream
     /// may tumble a little way above.
@@ -85,22 +99,40 @@ pub mod tuning {
     /// How far the plain may stand above and below the banks, and how fast it gets there.
     pub const PLAIN_ROUGH: f32 = 0.5;
     pub const PLAIN_SLOPE: f32 = 0.02;
-    /// Past the plain the ground is held under a valley side of this slope, which steepens
-    /// without end toward `REACH`; and over a bank of silt that falls away likewise.
+    /// Past the plain the ground is held under a valley side of this slope, eased in over
+    /// about `EASE` and a share of the plain's width, which steepens without end toward `REACH`; and over a bank of silt that
+    /// falls away likewise. Both reach this many metres farther for each metre the river
+    /// is cut or silted up, to `REACH_MOST`, and are steep enough to be done in about the
+    /// share `REACH_USED` of that.
     pub const SIDE: f32 = 0.3;
     pub const SIDE_STEEPENS: f32 = 50.0;
     pub const SILT: f32 = 0.04;
     pub const SILT_STEEPENS: f32 = 15.0;
+    pub const EASE: f32 = 30.0;
+    pub const EASE_PLAIN: f32 = 0.15;
     pub const REACH: f32 = 320.0;
+    pub const REACH_MORE: f32 = 4.0;
+    pub const REACH_MOST: f32 = 1_000.0;
+    pub const REACH_USED: f32 = 0.7;
+    /// Parts of a river's line up to this much farther off than the nearest, and this share
+    /// more, have a say in its valley's section at a place.
+    pub const BLEND: (f32, f32) = (12.0, 0.25);
     /// Ground is silted up only where it stands above the sea, wholly from this height.
     pub const SILT_ABOVE_SEA: f32 = 2.0;
 
-    /// How far a lake's surveyed shore may be moved to where the ground meets its level,
-    /// and how finely it is redrawn.
-    pub const SHORE_MOVES: f64 = 450.0;
-    pub const SHORE_SPACING: f64 = 100.0;
+    /// How finely the ground is looked at to draw a lake's shore, and at how many places at
+    /// the most.
+    pub const SHORE_CELL: f64 = 64.0;
+    pub const SHORE_CELLS: f64 = 1_000_000.0;
     /// How far out from its shore the ground is held above a lake.
     pub const LAKE_BANK: f32 = 40.0;
+    /// A lake that the fine ground would let out stands behind a bar no higher than this
+    /// above where the ground lets it out; it is lowered if it was surveyed higher. The bar
+    /// lies about so far outside the surveyed shore, give or take the second, wandering
+    /// over the third; and falls away outward by this slope.
+    pub const BAR: f32 = 10.0;
+    pub const BAR_OUT: (f64, f64, f64) = (60.0, 420.0, 1_100.0);
+    pub const BAR_SLOPE: f32 = 0.06;
     /// How steeply a lake's bed goes down from the shore at least, and to what depth that
     /// is insisted on. The ground may lie deeper.
     pub const LAKE_BED: f32 = 0.03;
@@ -178,7 +210,7 @@ pub struct RiverPoint {
     /// Metres from the source down the surveyed line, at the like place on it.
     pub surveyed: f64,
     /// Heights above the sea: the top of the banks, the water as it usually stands, the bed.
-    /// None of them ever rises downstream.
+    /// None of them ever rises downstream, but for the bed as a river comes to the sea.
     pub bank: f32,
     pub surface: f32,
     pub bed: f32,
@@ -233,7 +265,26 @@ struct Reach {
     bed: (f32, f32),
     half: (f32, f32),
     plain: (f32, f32),
+    /// How far past the plain its valley reaches, and the slopes of its sides and of silt.
+    far: (f32, f32),
+    side: (f32, f32),
+    silt: (f32, f32),
+    long: f32,
+    /// It is listed for every place this near it, and has no say beyond.
+    says: f32,
     river: u32,
+}
+
+/// What a river's valley is like across.
+#[derive(Clone, Copy, Default)]
+struct Section {
+    bank: f32,
+    bed: f32,
+    half: f32,
+    plain: f32,
+    far: f32,
+    side: f32,
+    silt: f32,
 }
 
 /// How far a point is from a stretch, and how far down it the nearest place is, 0 to 1.
@@ -249,14 +300,22 @@ fn part(range: (f32, f32), t: f32) -> f32 {
 }
 
 /// How far above its foot a valley side may stand so many metres past the plain; and how
-/// far below it silt may lie. Both grow without end toward `REACH`, so the ground beyond is
+/// far below it silt may lie. Both grow without end toward `far`, so the ground beyond is
 /// met without a step whatever its height.
-fn side(past: f32) -> f32 {
-    if past >= REACH { f32::INFINITY } else { past * (SIDE + SIDE_STEEPENS / (REACH - past)) }
+fn side(past: f32, slope: f32, far: f32, ease: f32) -> f32 {
+    away(past, slope, far, ease, SIDE_STEEPENS)
 }
 
-fn silt(past: f32) -> f32 {
-    if past >= REACH { f32::INFINITY } else { past * (SILT + SILT_STEEPENS / (REACH - past)) }
+fn silt(past: f32, slope: f32, far: f32, ease: f32) -> f32 {
+    away(past, slope, far, ease, SILT_STEEPENS)
+}
+
+fn away(past: f32, slope: f32, far: f32, ease: f32, steepens: f32) -> f32 {
+    if past >= far {
+        return f32::INFINITY;
+    }
+    let share = past / far;
+    slope * past * past / (past + ease) + steepens * share * share * share / (1.0 - share)
 }
 
 /// Square by square over the whole map, which stretches and shores can matter there.
@@ -349,14 +408,17 @@ impl Watercourses {
         rivers: &[SurveyedRiver],
         lakes: &[SurveyedLake],
     ) -> Watercourses {
-        let lakes: Vec<Lake> = lakes.iter().map(|lake| Lake::fit(height, lake)).collect();
+        let lakes: Vec<Lake> = lakes.iter().map(|lake| Lake::fit(height, seed, lake)).collect();
         let rivers = thread::fit(height, seed, half, rivers, &lakes);
 
         let mut reaches = Vec::with_capacity(rivers.iter().map(|r| r.points.len()).sum());
         for (n, river) in rivers.iter().enumerate() {
-            for pair in river.points.windows(2) {
+            let worked = worked(river);
+            for (k, pair) in river.points.windows(2).enumerate() {
                 let (a, b) = (&pair[0], &pair[1]);
                 let run = b.at - a.at;
+                let far = |k: usize| (REACH + REACH_MORE * worked[k]).min(REACH_MOST);
+                let slope = |k: usize, own: f32| own.max(worked[k] / (REACH_USED * far(k)));
                 let half_width = |p: &RiverPoint| 0.5 * p.width.max(NARROWEST);
                 reaches.push(Reach {
                     from: a.at,
@@ -367,6 +429,11 @@ impl Watercourses {
                     bed: (a.bed, b.bed),
                     half: (half_width(a), half_width(b)),
                     plain: (a.plain, b.plain),
+                    far: (far(k), far(k + 1)),
+                    side: (slope(k, SIDE), slope(k + 1, SIDE)),
+                    silt: (slope(k, SILT), slope(k + 1, SILT)),
+                    long: run.length() as f32,
+                    says: a.plain.max(b.plain) + far(k).max(far(k + 1)),
                     river: n as u32,
                 });
             }
@@ -375,7 +442,7 @@ impl Watercourses {
             .iter()
             .map(|r| {
                 let to = r.from + DVec2::new(f64::from(r.run.0), f64::from(r.run.1));
-                (r.from, to, f64::from(r.plain.0.max(r.plain.1) + REACH))
+                (r.from, to, f64::from(r.says))
             })
             .collect();
         let lookup = Lookup::new(half, &boxes);
@@ -424,25 +491,21 @@ impl Watercourses {
         let at = DVec2::new(x, z);
         if !reaches.is_empty() {
             let (mut floor, mut roof) = (f32::NEG_INFINITY, f32::INFINITY);
-            for reach in reaches {
-                let reach = &self.reaches[*reach as usize];
-                let (off, t) = nearest(at, reach.from, reach.run, reach.over);
-                let plain = part(reach.plain, t);
-                if off >= plain + REACH {
-                    continue;
-                }
-                let bank = part(reach.bank, t);
-                let half = part(reach.half, t);
-                let past = (off - plain).max(0.0);
-                let rough = ((off - half).max(0.0) * PLAIN_SLOPE).min(PLAIN_ROUGH);
-                roof = roof.min(bank + rough + side(past));
-                floor = floor.max(bank - rough - silt(past));
-                if off < half + REACH {
-                    let bed = part(reach.bed, t);
-                    let slope = ((bank - bed) / (BANK_SHARE * half)).max(BANK);
-                    let past = off - half;
+            // The list goes river by river. Each has one cross-section here.
+            for reaches in reaches.chunk_by(|a, b| self.reaches[*a as usize].river == self.reaches[*b as usize].river) {
+                let Some((off, round, here)) = self.section(at, reaches) else { continue };
+                // The corners come back where the valley's reach ends, or it would end in a step.
+                let share = ((off - here.plain) / here.far).clamp(0.0, 1.0);
+                let past = (round + (off - round) * share * share - here.plain).max(0.0);
+                let ease = EASE + EASE_PLAIN * here.plain;
+                let rough = ((off - here.half).max(0.0) * PLAIN_SLOPE).min(PLAIN_ROUGH);
+                roof = roof.min(here.bank + rough + side(past, here.side, here.far, ease));
+                floor = floor.max(here.bank - rough - silt(past, here.silt, here.far, ease));
+                if off < here.half + REACH {
+                    let slope = ((here.bank - here.bed) / (BANK_SHARE * here.half)).max(BANK);
+                    let past = off - here.half;
                     let steeper = if past > 0.0 { past * SIDE_STEEPENS / (REACH - past) } else { 0.0 };
-                    channel = channel.min((bank + past * slope + steeper).max(bed));
+                    channel = channel.min((here.bank + past * slope + steeper).max(here.bed));
                 }
             }
             // Cutting wins over silt where two rivers want different things.
@@ -457,15 +520,98 @@ impl Watercourses {
         height.min(channel)
     }
 
+    /// A river's cross-section at a place, from those of its stretches that are listed there;
+    /// how far off its line is; and the same without the corners of the line. The section is
+    /// a mean along the line, the nearest of it counting the most and what is farther off
+    /// than [`BLEND`] allows not at all, so that a valley's sides sweep along the river: they
+    /// neither leap from one part's section to another's within a bend nor show its points.
+    fn section(&self, at: DVec2, reaches: &[u32]) -> Option<(f32, f32, Section)> {
+        // The square of how far off a stretch is, with the foot of the place on its line.
+        let look = |reach: &Reach| {
+            let (x, z) = ((at.x - reach.from.x) as f32, (at.y - reach.from.y) as f32);
+            let foot = (x * reach.run.0 + z * reach.run.1) * reach.over;
+            let t = foot.clamp(0.0, 1.0);
+            let (dx, dz) = (x - reach.run.0 * t, z - reach.run.1 * t);
+            (dx * dx + dz * dz, t, foot, (x, z))
+        };
+        let mut best = (f32::INFINITY, 0.0, &self.reaches[*reaches.first()? as usize]);
+        for n in reaches {
+            let reach = &self.reaches[*n as usize];
+            let (off, t, ..) = look(reach);
+            if off < best.0 {
+                best = (off, t, reach);
+            }
+        }
+        let (off, t, reach) = (best.0.sqrt(), best.1, best.2);
+        if off >= part(reach.plain, t) + REACH_MOST {
+            return None;
+        }
+        let within = off + BLEND.0 + BLEND.1 * off;
+        let (mut sum, mut all, mut toward) = (Section::default(), 0.0, (0.0, 0.0));
+        for reach in reaches.iter().map(|n| &self.reaches[*n as usize]) {
+            let (away, _, foot, (x, z)) = look(reach);
+            let within = within.min(reach.says);
+            if away >= within * within {
+                continue;
+            }
+            // How far to either side of the foot the stretch's line is within reach.
+            let (dx, dz) = (x - reach.run.0 * foot, z - reach.run.1 * foot);
+            let half = (within * within - dx * dx - dz * dz).max(1e-3).sqrt();
+            let ends = |t: f32| ((t - foot) * reach.long / half).clamp(-1.0, 1.0);
+            let (a, b) = (ends(0.0), ends(1.0));
+            // A part `v` of the way from the foot to where the reach ends counts as
+            // `(1 - v^2)^2`. These are the whole of that from `a` to `b`, and of it times `v`.
+            let whole = |v: f32| v * (1.0 + v * v * (0.2 * v * v - 2.0 / 3.0));
+            let moment = |v: f32| v * v * (0.5 + v * v * (v * v / 6.0 - 0.5));
+            let share = whole(b) - whole(a);
+            if share <= 1e-6 {
+                continue;
+            }
+            let t = (foot + (moment(b) - moment(a)) / share * half / reach.long).clamp(0.0, 1.0);
+            // As it counts over metres, and the less the nearer the place is to being out
+            // of reach.
+            let share = share * half * (half * half).powi(2);
+            all += share;
+            toward.0 += share * (reach.run.0 * t - x);
+            toward.1 += share * (reach.run.1 * t - z);
+            sum.bank += share * part(reach.bank, t);
+            sum.bed += share * part(reach.bed, t);
+            sum.half += share * part(reach.half, t);
+            sum.plain += share * part(reach.plain, t);
+            sum.far += share * part(reach.far, t);
+            sum.side += share * part(reach.side, t);
+            sum.silt += share * part(reach.silt, t);
+        }
+        if all <= 0.0 {
+            return None;
+        }
+        let over = 1.0 / all;
+        let round = (toward.0 * toward.0 + toward.1 * toward.1).sqrt() * over;
+        Some((off, round, Section {
+            bank: sum.bank * over,
+            bed: sum.bed * over,
+            half: sum.half * over,
+            plain: sum.plain * over,
+            far: sum.far * over,
+            side: sum.side * over,
+            silt: sum.silt * over,
+        }))
+    }
+
     /// The water that usually stands or runs over a place where the ground now has this
     /// height. The sea is over any other ground below [`SEA_LEVEL`].
     pub fn water_at(&self, x: f64, z: f64, ground: f32) -> Option<Water> {
         let square = self.lookup.square(self.half, x, z)?;
         let at = DVec2::new(x, z);
         let mut found: Option<Water> = None;
-        for reach in self.lookup.list(square) {
-            let reach = &self.reaches[*reach as usize];
-            let (off, t) = nearest(at, reach.from, reach.run, reach.over);
+        let river = |n: &u32| self.reaches[*n as usize].river;
+        for reaches in self.lookup.list(square).chunk_by(|a, b| river(a) == river(b)) {
+            // Each river's own water is that of the nearest place on it.
+            let near = reaches.iter().map(|n| {
+                let reach = &self.reaches[*n as usize];
+                (reach, nearest(at, reach.from, reach.run, reach.over))
+            });
+            let Some((reach, (off, t))) = near.min_by(|a, b| a.1.0.total_cmp(&b.1.0)) else { continue };
             let half = part(reach.half, t);
             let surface = part(reach.surface, t);
             // Where a river runs out into a greater one, the lower water is the one that is there.
@@ -542,7 +688,8 @@ impl Watercourses {
     }
 
     /// Where the straight line from one place to another crosses the centre line of a river,
-    /// in the order it is met. Its start counts as on it and its end does not.
+    /// in the order it is met. Where one line ends and another starts on a river just one of
+    /// the two meets it.
     pub fn crossings(&self, from: DVec2, to: DVec2) -> Vec<Met> {
         let run = to - from;
         let length = run.length();
@@ -568,16 +715,20 @@ impl Watercourses {
             if (a >= 0.0) == (b >= 0.0) {
                 continue;
             }
-            let u = a / (a - b);
-            let t = (reach.from + down * u - from).dot(run) / (length * length);
-            if (0.0..1.0).contains(&t) {
-                out.push(Met {
-                    river: reach.river as usize,
-                    point: self.on_reach(n as usize, u as f32),
-                    along: t * length,
-                    square: (run.perp_dot(down) / (length * down.length())).abs(),
-                });
+            // By the side of the stretch that each end is on, which comes out the same for
+            // every line with that end; how far along it is met is rounded.
+            let side = |end: DVec2| down.perp_dot(end - reach.from) >= 0.0;
+            if side(from) == side(to) {
+                continue;
             }
+            let u = a / (a - b);
+            let t = ((reach.from + down * u - from).dot(run) / (length * length)).clamp(0.0, 1.0);
+            out.push(Met {
+                river: reach.river as usize,
+                point: self.on_reach(n as usize, u as f32),
+                along: t * length,
+                square: (run.perp_dot(down) / (length * down.length())).abs(),
+            });
         }
         out.sort_by(|a, b| a.along.total_cmp(&b.along));
         out
@@ -625,6 +776,19 @@ impl RiverPoint {
     pub fn cut(&self) -> f32 {
         self.ground - self.surface
     }
+}
+
+/// How deep a river is cut or silted up at each of its points, more or less: what its
+/// valley's sides have to make good.
+fn worked(river: &River) -> Vec<f32> {
+    let mut worked: Vec<f32> = river.points.iter().map(|p| (p.ground - p.bank).abs()).collect();
+    for _ in 0..12 {
+        let old = worked.clone();
+        for k in 0..old.len() {
+            worked[k] = 0.5 * old[k] + 0.25 * (old[k.saturating_sub(1)] + old[(k + 1).min(old.len() - 1)]);
+        }
+    }
+    worked
 }
 
 /// How far a river's flood plain reaches from its centre line.

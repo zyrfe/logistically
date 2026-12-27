@@ -85,10 +85,11 @@ pub use finance::{
 };
 pub use country::{
     CharterView, CharterWanted, DealingView, GrantsView, LandState, LineDealt, LotStateView, ProjectLandView, RightHeldView,
+    WaterNeed, WaterSourceKind, WaterSourceView, WaterUseView, WaterUser, WaterView,
     ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent,
     BorderView, ClaimView, CoastView, Commission, Country, CountryView, FoundingStage, Grain, Groundwork, HazardView, HazardsView, HolderKind,
     HomeChoice, HomeTown, HomeView, LakeView, LineLandView, LineProvinceView, LotLandView, ProjectAnswer, ProjectLine, ProvinceView, RemedyView, RightView, RiverView,
-    RoadCrossingView, RoadView, SettledLandView, SettlementView, found_country, prepare_country,
+    RoadCrossingView, RoadView, SettledLandView, SettlementView, WaterMonths, found_country, prepare_country,
     preview_country,
 };
 pub use logistically_region::hazards::{Damage as HazardDamage, Kind as HazardKind, Protection, Sureness};
@@ -252,6 +253,8 @@ pub struct Simulation {
     pub(crate) strikes: country::Strikes,
     /// What of the line is worn out or being renewed.
     pub(crate) upkeep: upkeep::Upkeep,
+    /// Who draws water in a country, and what tanks and tenders hold.
+    pub(crate) water: country::Water,
     pub(crate) finance: finance::Finance,
     pub(crate) aid: Vec<aid::AidOffer>,
     /// Money from each sale of the company's town lots (positive) and paid for lots it
@@ -405,6 +408,7 @@ impl Simulation {
             weather: weather::LineWeather::default(),
             strikes: Default::default(),
             upkeep: Default::default(),
+            water: Default::default(),
             finance: finance::Finance { metered_to: now.0 as f64, ..finance::Finance::default() },
             aid: Vec::new(),
             land_sales: Vec::new(),
@@ -491,6 +495,7 @@ impl Simulation {
     /// Everything that is worked out by the hour rather than by the step.
     fn hourly(&mut self, now: GameTime) {
         self.run_weather(now);
+        self.run_water(now);
         self.run_ventures(now);
         self.run_markets(now);
         self.watch_goods();
@@ -526,6 +531,7 @@ impl Simulation {
             self.land_office_month(month);
             self.look_over_structures(month);
             self.strikes_new_month(month);
+            self.water_new_month(month);
             self.next_month = self.calendar().next_month_start(month);
         }
         self.run_land_office(now);

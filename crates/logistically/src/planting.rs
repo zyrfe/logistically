@@ -175,9 +175,9 @@ impl Clear {
         round(at, radius).all(|p| !self.tall.contains(&clear_cell(p)) && !is_worked(terrain, p))
     }
 
-    /// The same for grass, bushes and stones.
+    /// The same for grass, bushes and stones, which are not drawn in the bed of a river either.
     pub fn low_may_stand(&self, terrain: &Terrain, at: DVec2, radius: f64) -> bool {
-        round(at, radius).all(|p| !self.low.contains(&clear_cell(p)) && !is_worked(terrain, p))
+        round(at, radius).all(|p| !self.low.contains(&clear_cell(p)) && !is_worked(terrain, p) && terrain.water_at(p.x, p.y).is_none())
     }
 }
 

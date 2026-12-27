@@ -5,6 +5,10 @@
 //!
 //! Command line:
 //!   --seed N          the world to generate (default 1870)
+//!   --country GRAIN   play in a country, at the game's own grain (full) or a coarse one that
+//!                     is founded sooner (preview), and is another country. A game with
+//!                     somebody at it always has one; a scripted run or a demo is played on
+//!                     bare land unless this is given, and then waits for it
 //!   --menu            begin at the title screen whatever else is asked for, with this
 //!                     seed behind it and first on offer for a new game
 //!   --saves DIR       keep saved games in this folder and not the player's own. A
@@ -71,6 +75,7 @@ mod tool;
 mod track_view;
 mod trains;
 mod ui;
+mod water;
 mod ways;
 
 use bevy::prelude::*;
@@ -98,6 +103,8 @@ pub struct Launch {
     pub show: bool,
     /// Whether to begin at the title screen.
     pub menu: bool,
+    /// The grain of the country a new game is played in; none for one on bare land.
+    pub country: Option<logistically_sim::Grain>,
     /// Where saved games are kept, if not in the player's own folder.
     pub saves: Option<std::path::PathBuf>,
     /// The size of the window, in points.
@@ -134,7 +141,7 @@ pub enum LookAt {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
-    let usage = "usage: logistically [--seed N] [--menu] [--saves DIR] [--size W,H] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
+    let usage = "usage: logistically [--seed N] [--country full|preview] [--menu] [--saves DIR] [--size W,H] [--demo] [--days N] [--shot PATH] [--view DIST,YAW,PITCH] [--at X,Z|railhead|end|train|line:A:S] [--preview AHEAD,ASIDE] [--speed paused|real|watch|minute|ten-minutes|hour|slow|normal|fast] [--do ACT,ACT...] [--play FILE] [--fps] [--without woods|groundcover|places|shadows|lineside,...] [--show]";
     let mut launch = Launch {
         seed: 1870,
         demo: false,
@@ -148,6 +155,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
         without: Vec::new(),
         show: false,
         menu: false,
+        country: None,
         saves: None,
         size: WINDOW,
     };
@@ -174,6 +182,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
                 launch.seed = value("--seed")?
                     .parse()
                     .map_err(|_| format!("--seed takes a whole number\n{usage}"))?;
+            }
+            "--country" => {
+                launch.country = Some(match value("--country")?.as_str() {
+                    "full" => logistically_sim::Grain::Full,
+                    "preview" => logistically_sim::Grain::Preview,
+                    _ => return Err(format!("--country takes full or preview\n{usage}")),
+                });
             }
             "--demo" => launch.demo = true,
             "--fps" => launch.fps = true,
@@ -240,6 +255,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Launch, String> 
         }
     }
     launch.menu |= !straight_in;
+    if launch.demo && launch.country.is_some() {
+        return Err(format!("--demo lays its track on bare land, not in a --country\n{usage}"));
+    }
+    if !launch.menu && !launch.demo && !launch.scripted() {
+        launch.country.get_or_insert(logistically_sim::Grain::Full);
+    }
     Ok(launch)
 }
 
@@ -386,6 +407,18 @@ mod tests {
         assert!(launch.menu && launch.scripted());
         assert_eq!(launch.saves.as_deref(), Some(std::path::Path::new("there")));
         assert!(args(&["--size", "12"]).is_err());
+    }
+
+    #[test]
+    fn a_game_with_somebody_at_it_is_played_in_a_country() {
+        use logistically_sim::Grain;
+        let country = |list: &[&str]| args(list).unwrap().country;
+        assert_eq!(country(&["--seed", "4"]), Some(Grain::Full));
+        for bare in [&["--demo"][..], &["--shot", "a.png"], &["--do", "key:c"]] {
+            assert_eq!(country(bare), None, "{bare:?}");
+        }
+        assert_eq!(country(&["--shot", "a.png", "--country", "preview"]), Some(Grain::Preview));
+        assert!(args(&["--country", "large"]).is_err() && args(&["--demo", "--country", "full"]).is_err());
     }
 
     #[test]

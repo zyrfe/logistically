@@ -211,7 +211,7 @@ fn figures(
             () if weather.frozen => ", frozen ground",
             () => "",
         };
-        *slow = Some((now, format!("{:.0} C{sky}", weather.temperature), plain(&weather.words), sim.statement_this_month().trading_profit));
+        *slow = Some((now, format!("{:.0} C{sky}", weather.temperature.round() + 0.0), plain(&weather.words), sim.statement_this_month().trading_profit));
     }
     let Some((_, weather, weather_tip, month)) = &*slow else { return };
     for (figure, mut text, mut colour, parent) in &mut texts {
@@ -335,10 +335,13 @@ fn hints(
         (Mode::Look, _) => {
             "Click a train, a place or its name to see it.   WASD move   Q E turn   wheel zoom   middle-drag tilt   Space pause   ? every key".to_string()
         }
-        (Mode::Terminal, _) => format!(
-            "TERMINAL: click open track to build a terminal there for {}. It serves towns and works inside the wide ring.   Esc done",
-            Money::dollars(sim.rules.terminal_cost)
-        ),
+        (Mode::Terminal, _) => {
+            let water = tool.hover.and(tool.water.as_ref()).map_or(String::new(), |(_, water)| format!("\n{}", water.words()));
+            format!(
+                "TERMINAL: click open track to build a terminal there for {}. It serves towns and works inside the wide ring.   Esc done{water}",
+                Money::dollars(sim.rules.terminal_cost)
+            )
+        }
         (Mode::Route, _) => {
             let names: Vec<String> = tool
                 .route

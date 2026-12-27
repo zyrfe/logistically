@@ -4,7 +4,7 @@ use crate::rules::CountryRules;
 use glam::DVec2;
 use logistically_core::{Ground, TownId};
 use logistically_land::{Terrain, WORLD_HALF};
-use logistically_region::hydrology::LakeKind;
+use logistically_region::hydrology::{LakeKind, Watercourse};
 use logistically_region::provinces::Standing;
 use logistically_region::roads::CrossingKind;
 use logistically_region::viability::Rank;
@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 
 /// Everything in the country that a map shows whole. The land and its owners are asked for
 /// apart: [`Country::settled_land`] from far off and [`Country::lots_within`] from near.
+/// The rivers and borders are drawn with fewer points than they have, each within
+/// [`CountryRules::map_line_off`] of its place: [`Country::rivers_within`] has them all.
 #[derive(Clone, PartialEq, Debug)]
 pub struct CountryView {
     pub grain: Grain,
@@ -159,11 +161,10 @@ struct Known<'a> {
 
 impl Known<'_> {
     fn view(&self) -> CountryView {
-        let rivers = self.waters.rivers().iter().map(|r| RiverView {
-            points: r.points.iter().map(|p| p.at).collect(),
-            widths: r.points.iter().map(|p| p.width).collect(),
-            flow: r.points.last().map_or(0.0, |p| p.flow.mean()),
-            seasonal: r.seasonal(),
+        let off = CountryRules::default().map_line_off;
+        let rivers = self.waters.rivers().iter().map(|r| {
+            let line: Vec<DVec2> = r.points.iter().map(|p| p.at).collect();
+            river_view(r, &thinned(&line, off))
         });
         let lakes = self.waters.lakes().iter().map(|l| LakeView {
             kind: l.kind,
@@ -205,7 +206,10 @@ impl Known<'_> {
             title: words::title(p),
             capital: p.capital.map(|i| (self.places[i].name.clone(), self.places[i].settlement.at)),
             organised: p.organised,
-            outline: governments.outline(p.id).to_vec(),
+            outline: {
+                let ring = governments.outline(p.id);
+                thinned(ring, off).into_iter().map(|i| ring[i]).collect()
+            },
             land_system: p.system.name(),
             policies: if p.standing == Standing::Unorganised { Vec::new() } else { words::policies(&p.policies, &CountryRules::default()) },
             land: p.land * 1e-6,
@@ -218,7 +222,10 @@ impl Known<'_> {
                 provinces::BorderKind::Ruled => "a ruled line",
             };
             let dry = ashore(self.ground, &b.line).into_iter();
-            dry.map(move |line| BorderView { between: b.between.map(|p| p.0), line, follows })
+            dry.map(move |line| {
+                let line = thinned(&line, off).into_iter().map(|i| line[i]).collect();
+                BorderView { between: b.between.map(|p| p.0), line, follows }
+            })
         });
         CountryView {
             grain: self.grain,
@@ -237,6 +244,47 @@ impl Known<'_> {
     }
 }
 
+/// Which points of a line to keep for it to pass within `off` metres of all the others. The
+/// two ends are kept always.
+fn thinned(line: &[DVec2], off: f64) -> Vec<usize> {
+    let mut keep = vec![false; line.len()];
+    let Some(last) = line.len().checked_sub(1) else { return Vec::new() };
+    (keep[0], keep[last]) = (true, true);
+    // A ring has its ends together: it is parted at the point farthest from them.
+    let mut spans = vec![(0, last)];
+    while let Some((a, b)) = spans.pop() {
+        let run = line[b] - line[a];
+        let away = |p: DVec2| {
+            let t = ((p - line[a]).dot(run) / run.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            p.distance(line[a] + run * t)
+        };
+        let far = (a + 1..b).map(|i| (away(line[i]), i)).max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, i)) = far.filter(|f| f.0 > off) {
+            keep[i] = true;
+            spans.extend([(a, i), (i, b)]);
+        }
+    }
+    (0..line.len()).filter(|i| keep[*i]).collect()
+}
+
+/// When there is water in the rivers and lakes: a bit for each month, January the lowest.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct WaterMonths {
+    /// For each river, each of its points.
+    pub rivers: Vec<Vec<u16>>,
+    pub lakes: Vec<u16>,
+}
+
+/// A river drawn through some of its points.
+fn river_view(river: &Watercourse, through: &[usize]) -> RiverView {
+    RiverView {
+        points: through.iter().map(|i| river.points[*i].at).collect(),
+        widths: through.iter().map(|i| river.points[*i].width).collect(),
+        flow: river.points.last().map_or(0.0, |p| p.flow.mean()),
+        seasonal: river.seasonal(),
+    }
+}
+
 impl Groundwork {
     /// The country for a map, without its roads: see [`CountryView::whole`].
     pub fn view(&self) -> CountryView {
@@ -252,6 +300,43 @@ impl Country {
         let Country { grain, ground, waters, places, holdings, roads, .. } = self;
         let governments = holdings.provinces();
         Known { grain: *grain, year: self.year(), ground, waters, places, governments, roads: Some(roads) }.view()
+    }
+
+    /// The rivers in a rectangle with every point they have, for a map seen from near: the
+    /// stretches of each that come into it, with the point before and the point after.
+    pub fn rivers_within(&self, low: DVec2, high: DVec2) -> Vec<RiverView> {
+        let mut found = Vec::new();
+        for river in self.waters.rivers() {
+            let points = &river.points;
+            let meets = |i: usize| {
+                let (a, b) = (points[i].at, points[i + 1].at);
+                a.min(b).cmple(high).all() && a.max(b).cmpge(low).all()
+            };
+            let mut i = 0;
+            while i + 1 < points.len() {
+                let from = i;
+                while i + 1 < points.len() && meets(i) {
+                    i += 1;
+                }
+                if i > from {
+                    found.push(river_view(river, &(from..=i).collect::<Vec<_>>()));
+                }
+                i += 1;
+            }
+        }
+        found
+    }
+
+    /// The months in which there is water at each point of each river and in each lake, as
+    /// they are cut into the ground ([`Country::watercourses`]): nothing if none are.
+    pub fn water_months(&self) -> WaterMonths {
+        let Some(cut) = self.cut.watercourses() else { return WaterMonths::default() };
+        let bits = |by: logistically_region::ByMonth| (0..12).filter(|m| by.0[*m] > 0.0).fold(0u16, |bits, m| bits | 1 << m);
+        let rivers = cut.rivers().iter().zip(self.waters.rivers());
+        WaterMonths {
+            rivers: rivers.map(|(cut, river)| cut.points.iter().map(|p| bits(river.at(p.along).flow)).collect()).collect(),
+            lakes: self.waters.lakes().iter().map(|lake| bits(lake.depth)).collect(),
+        }
     }
 
     /// How far the land is surveyed and taken up, looked at in the middle of squares about

@@ -5,17 +5,17 @@
 #   cargo run -- --speed paused --play plays/opening.txt --shot shots/opening.png
 #
 # With `--speed paused` the clock moves only when the play moves it, and the dates below
-# come out the same each time. Add `--do "until:1871-4-1,notes"` to run the year out and
+# come out the same each time. Add `--do "until:1871-1-1,notes"` to run the year out and
 # print the company's log, which is where these come from:
 #
-#   13 Jun 1870  The line to the camp is open, laid by the company's own gang ($82,687).
-#   21 Jul 1870  The camp and the sawmill are both working, and the first logs are carried.
-#    8 Aug 1870  The line to Ashmoor is open, with three contract gangs helping ($90,987).
-#   10 Aug 1870  The second train starts, and the play ends.
-#    1 Sep 1870  August is the first month to trade at a profit: $2,284, helped by the
-#                lumber the mill had piled up. Later months make $600 to $1,000.
-#    1 Apr 1871  $65,618 in hand, of the $219,013 there was after the first month.
-#                Nothing was borrowed.
+#   16 Mar 1870  The line to the camp is open, laid by the company's own gang ($82,681).
+#   21 Apr 1870  The camp and the sawmill are both working, and the first logs are carried.
+#   10 May 1870  The line to Ashmoor is open, with three contract gangs helping ($90,803).
+#   12 May 1870  The second train starts, and the play ends.
+#    1 Jun 1870  May is the first month to trade at a profit: $1,883, helped by the
+#                lumber the mill had piled up. Later months make $600 to $800, and
+#                December $1,479.
+#    1 Jan 1871  $65,327 in hand, of the $220,338 there was after the first month.
 #
 # Two steps are not a player's own: `survey` lays out each line in place of the clicks of
 # the track tool, and `finish` runs the clock until the track is open, tipping spoil out

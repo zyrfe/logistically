@@ -39,6 +39,27 @@ fn a_works_with_no_workers_in_reach_does_not_produce() {
 }
 
 #[test]
+fn a_rate_agreed_is_no_transport_until_a_line_joins_both_ends() {
+    let mut sim = new_game();
+    let camp = sim.works_sites("logging_camp")[0];
+    let camp_at = site_at(&sim, camp);
+    build_line_to(&mut sim, camp_at);
+    terminal_near(&mut sim, camp_at);
+    agree_rate(&mut sim, camp, 0);
+    // The camp has a terminal and its rate, but there is nowhere at home to unload.
+    run_days(&mut sim, 70);
+    let site = sim.site_view(camp).unwrap();
+    assert_eq!(site.state, "Prospect", "{:?}", site.why);
+    assert!(site.needs[0].contract.is_some());
+    assert!(site.why.iter().any(|w| w.starts_with("a rate is agreed") && w.contains("a terminal at each end")), "{:?}", site.why);
+    let home = sim.land.home;
+    terminal_near(&mut sim, home);
+    run_days(&mut sim, 35);
+    let site = sim.site_view(camp).unwrap();
+    assert_ne!(site.state, "Prospect", "{:?}", site.why);
+}
+
+#[test]
 fn the_first_line_carries_logs_to_market_and_is_paid() {
     let mut sim = new_game();
     let camp = sim.works_sites("logging_camp")[0];

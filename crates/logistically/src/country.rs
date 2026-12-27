@@ -2,13 +2,12 @@
 //! and a few words about it, for choosing between seeds.
 //!
 //! The picture is drawn in layers, one over another ([`LAYERS`]), each from what
-//! [`Survey`] knows of the land. Rivers, roads and towns are to be more of them: put what
-//! they need in the survey, where it is worked out off the main thread, and add a layer.
+//! [`Survey`] knows of the land. The rivers, the towns and the place the company begins take
+//! far longer to find, and are painted over it when they are (`map/portrait.rs`).
 use crate::{palette, tool::thousands};
-use bevy::math::{DVec2, Vec3};
+use bevy::math::Vec3;
 use logistically_core::Rng;
 use logistically_land::{WORLD_HALF, noise::Generator};
-use logistically_sim::Simulation;
 
 /// Points across the picture, and heights looked at across each of them.
 pub const SIDE: usize = 512;
@@ -24,8 +23,6 @@ const STOOD_UP: f32 = 7.0;
 pub struct Survey {
     /// Heights in metres, [`SIDE`] by [`SIDE`], from the north-west corner eastward.
     heights: Vec<f32>,
-    /// Where the company begins.
-    home: DVec2,
 }
 
 /// The picture being drawn: linear colours, brought to bytes at the end.
@@ -33,7 +30,7 @@ struct Canvas(Vec<Vec3>);
 
 type Layer = fn(&Survey, &mut Canvas);
 /// What the picture is made of, lowest first.
-const LAYERS: [Layer; 3] = [relief, coast, home];
+const LAYERS: [Layer; 2] = [relief, coast];
 
 /// A country ready to be shown.
 #[derive(Clone, Debug)]
@@ -43,22 +40,17 @@ pub struct Country {
     pub facts: Vec<String>,
     /// [`SIDE`] by [`SIDE`] points of red, green, blue and alpha, as sRGB.
     pub pixels: std::sync::Arc<Vec<u8>>,
-    /// Where the company begins.
-    pub home: DVec2,
 }
 
 /// Works out a country from its seed. It takes a while: not for the thread that draws.
-pub fn look_at(seed: u32, year: i32) -> Country {
+pub fn look_at(seed: u32) -> Country {
     let began = std::time::Instant::now();
-    let survey = Survey {
-        heights: heights(&Generator { seed }),
-        home: Simulation::opening_land(seed, year).home,
-    };
+    let survey = Survey { heights: heights(&Generator { seed }) };
     let mut canvas = Canvas(vec![Vec3::ZERO; SIDE * SIDE]);
     for layer in LAYERS {
         layer(&survey, &mut canvas);
     }
-    let country = Country { seed, home: survey.home, facts: facts(&survey), pixels: canvas.bytes().into() };
+    let country = Country { seed, facts: facts(&survey), pixels: canvas.bytes().into() };
     bevy::log::info!("The map of seed {seed} was drawn in {:.0} ms", began.elapsed().as_secs_f64() * 1000.0);
     country
 }
@@ -68,7 +60,7 @@ fn grain() -> f64 {
     2.0 * WORLD_HALF / SIDE as f64
 }
 
-/// Heights all over the map, each the mean of several, on every thread there is.
+/// Heights all over the open land a game is played on, each the mean of several, on every thread there is.
 fn heights(land: &Generator) -> Vec<f32> {
     let mut heights = vec![0.0; SIDE * SIDE];
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -81,7 +73,7 @@ fn heights(land: &Generator) -> Vec<f32> {
                     let (col, row) = (i % SIDE, part * rows + i / SIDE);
                     let at = |n: usize, k: usize| -WORLD_HALF + ((n * FINER + k) as f64 + 0.5) * step;
                     let sum: f32 =
-                        (0..FINER * FINER).map(|k| land.height(at(col, k % FINER), at(row, k / FINER))).sum();
+                        (0..FINER * FINER).map(|k| land.open_height(at(col, k % FINER), at(row, k / FINER))).sum();
                     *height = sum / (FINER * FINER) as f32;
                 }
             });
@@ -152,24 +144,9 @@ fn coast(survey: &Survey, canvas: &mut Canvas) {
     }
 }
 
-/// A ring round the place the company begins.
-fn home(survey: &Survey, canvas: &mut Canvas) {
-    let (x, y) = survey.place(survey.home);
-    let (ink, paper) = (colour([0.55, 0.05, 0.05]), colour([1.0, 0.97, 0.90]));
-    canvas.ring(x, y, 0.0, 3.0, ink);
-    canvas.ring(x, y, 8.0, 13.0, paper);
-    canvas.ring(x, y, 9.0, 12.0, ink);
-}
-
 impl Survey {
     fn height(&self, col: usize, row: usize) -> f32 {
         self.heights[row * SIDE + col]
-    }
-
-    /// Where a place on the map comes in the picture, in points from its corner.
-    fn place(&self, at: DVec2) -> (f32, f32) {
-        let along = |metres: f64| ((metres + WORLD_HALF) / grain()) as f32;
-        (along(at.x), along(at.y))
     }
 
     /// The share of the map that is so high or higher.
@@ -179,23 +156,6 @@ impl Survey {
 }
 
 impl Canvas {
-    /// Paints what lies between two distances of a point, with soft edges.
-    fn ring(&mut self, x: f32, y: f32, inner: f32, outer: f32, ink: Vec3) {
-        let reach = |middle: f32| {
-            let from = (middle - outer - 1.0).max(0.0) as usize;
-            from..((middle + outer + 2.0).max(0.0) as usize).min(SIDE)
-        };
-        for row in reach(y) {
-            for col in reach(x) {
-                let away = (col as f32 + 0.5 - x).hypot(row as f32 + 0.5 - y);
-                let within = |edge: f32| (edge - away + 0.5).clamp(0.0, 1.0);
-                let share = within(outer) - if inner > 0.0 { within(inner) } else { 0.0 };
-                let point = &mut self.0[row * SIDE + col];
-                *point = point.lerp(ink, share);
-            }
-        }
-    }
-
     fn bytes(self) -> Vec<u8> {
         let byte = |linear: f32| {
             let linear = linear.clamp(0.0, 1.0);
@@ -206,8 +166,7 @@ impl Canvas {
     }
 }
 
-/// What a glance at the map tells: how much is sea, how the land lies, and where the
-/// company begins.
+/// What a glance at the map tells: how much is sea, and how the land lies.
 fn facts(survey: &Survey) -> Vec<String> {
     let land = survey.above(0.0);
     let sea = match ((1.0 - land) * 100.0).round() as u32 {
@@ -228,16 +187,11 @@ fn facts(survey: &Survey) -> Vec<String> {
         "Mostly low and open"
     };
     let highest = survey.heights.iter().copied().fold(0.0, f32::max);
-    let (x, y) = (survey.home.x / WORLD_HALF, survey.home.y / WORLD_HALF);
-    let side = |v: f64, less: &'static str, more: &'static str| if v < -0.2 { less } else if v > 0.2 { more } else { "" };
-    let quarter = format!("{}{}", side(y, "north", "south"), side(x, "west", "east"));
-    let begins = if quarter.is_empty() { "near the middle".to_string() } else { format!("in the {quarter}") };
     vec![
         format!("{} km from edge to edge", thousands(2.0 * WORLD_HALF / 1000.0)),
         sea,
         lie.to_string(),
         format!("Its highest ground is about {} m", thousands(f64::from(highest / 10.0).round() * 10.0)),
-        format!("The company begins {begins}, at the ring"),
     ]
 }
 
@@ -269,11 +223,11 @@ mod tests {
 
     #[test]
     fn a_seed_always_makes_the_same_country() {
-        let (one, again) = (look_at(7, 1870), look_at(7, 1870));
+        let (one, again) = (look_at(7), look_at(7));
         assert_eq!(one.facts, again.facts);
         assert_eq!(one.pixels, again.pixels);
         assert_eq!(one.pixels.len(), SIDE * SIDE * 4);
-        assert_ne!(one.pixels, look_at(8, 1870).pixels);
+        assert_ne!(one.pixels, look_at(8).pixels);
     }
 
     #[test]
@@ -284,23 +238,12 @@ mod tests {
 
     #[test]
     fn the_words_follow_the_land() {
-        let mut survey = Survey { heights: vec![30.0; SIDE * SIDE], home: DVec2::new(WORLD_HALF * 0.5, -WORLD_HALF * 0.5) };
+        let mut survey = Survey { heights: vec![30.0; SIDE * SIDE] };
         let words = facts(&survey).join("; ");
-        assert!(words.contains("No sea at all") && words.contains("low and open") && words.contains("northeast"), "{words}");
+        assert!(words.contains("No sea at all") && words.contains("low and open"), "{words}");
         survey.heights[..SIDE * SIDE / 2].fill(-20.0);
         survey.heights[SIDE * SIDE / 2..].fill(700.0);
         let words = facts(&survey).join("; ");
         assert!(words.contains("50% sea") && words.contains("Mountainous"), "{words}");
-    }
-
-    #[test]
-    fn the_ring_goes_where_home_is() {
-        let survey = Survey { heights: vec![30.0; SIDE * SIDE], home: DVec2::new(-WORLD_HALF, WORLD_HALF) };
-        assert_eq!(survey.place(survey.home), (0.0, SIDE as f32));
-        // At the very corner, so that nothing is painted outside the picture.
-        let mut canvas = Canvas(vec![Vec3::ONE; SIDE * SIDE]);
-        home(&survey, &mut canvas);
-        assert!(canvas.0[(SIDE - 1) * SIDE].x < 0.5);
-        assert_eq!(canvas.0[0], Vec3::ONE);
     }
 }

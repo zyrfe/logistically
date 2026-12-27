@@ -2,7 +2,7 @@
 //! ledger; the land crate keeps a purse of its own for construction, which is squared
 //! with the ledger every step. Deals with businesses and the post office are struck
 //! through the economy's proposal model.
-use crate::ventures::NoOtherTransport;
+use crate::ventures::OurRails;
 use crate::{Outcome, PLAYER, Refusal, Simulation};
 use logistically_core::{GameTime, Money, SiteId};
 use logistically_economy::{
@@ -100,13 +100,23 @@ impl Simulation {
 
     /// The economy's hour: site reports are in; months close; prospects are judged.
     pub(crate) fn run_economy(&mut self, now: GameTime) {
-        let events = self.economy.advance(now, &NoOtherTransport);
+        // Prospects are judged at the month's end, and only they ask.
+        let rails = if self.next_month <= now { self.our_rails() } else { OurRails::default() };
+        let events = self.economy.advance(now, &rails);
         self.sync_land_funds();
         for event in events {
             let text = match event {
                 Event::BusinessFounded(b) => Some(format!("{} has the capital, hands and transport it needs.", self.business_name(b))),
                 Event::BusinessFailed(b) => Some(format!("{} has failed.", self.business_name(b))),
-                Event::BusinessStruggling(b) => Some(format!("{} is struggling.", self.business_name(b))),
+                Event::BusinessStruggling(b) => {
+                    let name = self.business_name(b);
+                    let v = self.ventures.iter().position(|v| v.business == b);
+                    let hands = v.filter(|v| self.ventures[*v].staffing < 1.0).and_then(|v| {
+                        let short = f64::from(self.workers_wanted(v)) * (1.0 - self.ventures[v].staffing);
+                        Some(format!("{name} is struggling, short of {short:.0} workers: {}.", self.remedy_for_hands(v)?))
+                    });
+                    Some(hands.unwrap_or_else(|| format!("{name} is struggling.")))
+                }
                 Event::BusinessRecovered(b) => Some(format!("{} has recovered.", self.business_name(b))),
                 Event::ProposalPosted(p) => self.economy.proposal(p).and_then(|p| match p.counterparty {
                     Counterparty::Business(b) if p.from_counterparty && p.railway.is_none() => {
@@ -122,13 +132,25 @@ impl Simulation {
                     self.aid_condition_lapsed(deal);
                     None
                 }
-                Event::DealBreached { deal, .. } => Some(format!("Deal {} was broken.", deal.0 + 1)),
-                Event::DealCompleted(deal) => Some(format!("Deal {} has run its term.", deal.0 + 1)),
+                Event::DealBreached { deal, .. } => Some(format!("{} was broken.", self.deal_name(deal))),
+                Event::DealCompleted(deal) => Some(format!("{} has run its term.", self.deal_name(deal))),
                 _ => None,
             };
             if let Some(text) = text {
                 self.note(text);
             }
+        }
+    }
+
+    /// "The deal with Iverbridge Timber Company", to begin a sentence.
+    fn deal_name(&self, deal: logistically_economy::DealId) -> String {
+        match self.economy.deal(deal).map(|d| d.counterparty) {
+            Some(Counterparty::Business(b)) => format!("The deal with {}", self.business_name(b)),
+            Some(Counterparty::Public(p)) => {
+                let body = self.economy.public_body(p);
+                body.map_or_else(|| "A deal".into(), |b| format!("The deal with the {}", b.name))
+            }
+            _ => format!("Deal {}", deal.0 + 1),
         }
     }
 
@@ -324,7 +346,10 @@ pub(crate) fn describe(terms: &Terms, sim: &Simulation) -> String {
             Clause::TownLots { lots, on, .. } => format!("{lots} town lots deeded to the railway{}", condition_words(on, sim)),
             Clause::RevenueShare { share, .. } => format!("{:.0}% of profit to the railway", share * 100.0),
             Clause::Subsidy { per_month, .. } => format!("{per_month} a month"),
-            Clause::ServiceLevel { per_month, .. } => format!("at least {per_month:.1} a month carried"),
+            Clause::ServiceLevel { flow, per_month, .. } => {
+                let goods = sim.catalog.get(flow.commodity);
+                format!("at least {} carried a month", crate::trains::quantity_words(*per_month, goods))
+            }
             other => format!("{other:?}"),
         };
         parts.push(text);

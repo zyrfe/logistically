@@ -15,6 +15,10 @@
 //!    sea are given shores ([`shores`]).
 //! 5. An index over the shores and courses answers questions about places ([`index`]).
 //!
+//! Whoever knows the ground more finely may lead the rivers through it and hand back their
+//! lines with [`Hydrology::refit`], and fill the lakes on it and hand back their shores with
+//! [`Hydrology::refit_lakes`].
+//!
 //! It is all long-run averages: the same twelve months every year. No year is wetter than
 //! another and there are no floods.
 mod budget;
@@ -22,7 +26,10 @@ mod courses;
 mod drainage;
 mod flow;
 mod index;
+mod refit;
 mod shores;
+
+pub use refit::{Fitted, FittedLake, FittedMouth, FittedPoint};
 
 use crate::field::Field;
 use crate::waters::{ByMonth, WaterKind};
@@ -142,6 +149,11 @@ pub struct Rules {
     /// Depth over a riffle at low water as a share of the river's mean depth. Pools and
     /// riffles even out as the river rises to its banks. Judgement.
     pub riffle: f32,
+    /// How steeply a lake given a new shore deepens from it at least, rise over run, and to
+    /// how many metres: its depth at the survey's grain may come to nothing where the lake
+    /// is narrow. As the land crate grades the beds of its lakes.
+    pub lake_shelf: f32,
+    pub lake_shelf_depth: f32,
     /// Centimetres of ice for the square root of each degree-day of frost (Stefan's law).
     /// Recalled: about 1.4 to 1.7 for a river under snow and 1.7 to 2.4 for a lake.
     pub ice_growth: f64,
@@ -198,6 +210,8 @@ impl Default for Rules {
             width_at_station: 0.26,
             depth_at_station: 0.40,
             riffle: 0.4,
+            lake_shelf: 0.03,
+            lake_shelf_depth: 3.0,
             ice_growth: 1.7,
             ice_bears: 25.0,
             smoothing: 3,
@@ -287,6 +301,8 @@ pub struct Watercourse {
     pub points: Vec<CoursePoint>,
     /// Rivers that join this one and how far down it, source first.
     pub joined_by: Vec<(RiverId, f64)>,
+    /// Whether it runs dry for at least a month along half of the course it was surveyed on.
+    dry: bool,
 }
 
 impl Watercourse {
@@ -315,9 +331,10 @@ impl Watercourse {
         }
     }
 
-    /// Whether it runs dry for at least a month along half of its course or more.
+    /// Whether it runs dry for at least a month along half of its course or more, as
+    /// surveyed.
     pub fn seasonal(&self) -> bool {
-        self.points.iter().filter(|p| p.flow.least() <= 0.0).count() * 2 >= self.points.len()
+        self.dry
     }
 }
 

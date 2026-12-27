@@ -9,6 +9,7 @@ mod line;
 mod lists;
 mod money;
 mod news;
+pub mod water;
 
 pub use lists::at_work;
 pub use lists::held_by;
@@ -25,7 +26,7 @@ use crate::{
     ui::{Act, panel_node},
 };
 use bevy::{platform::collections::HashMap, prelude::*};
-use logistically_sim::{NewsKind, Reckoning};
+use logistically_sim::{NewsKind, Reckoning, WaterUser};
 
 /// Real seconds between looks at the simulation while a report is open.
 const EVERY: f32 = 1.0;
@@ -93,7 +94,7 @@ impl Report {
         match self {
             Report::Money => "Income, balance sheet, cash flow, what each train and route earns, charters and land",
             Report::Trains => "Every train: where it is, what it does and what it earns",
-            Report::Stations => "Every station: what waits there and how often a train calls",
+            Report::Stations => "Every station: what waits there and how often a train calls; and who draws water, and from where",
             Report::Industry => "Every business: what it makes, and what holds it back",
             Report::Towns => "Every town: its people, its growth and what it lacks",
             Report::Building => "Construction projects and gangs, the upkeep of structures, and what has struck the line",
@@ -107,6 +108,7 @@ impl Report {
     fn tabs(self) -> &'static [&'static str] {
         match self {
             Report::Money => &["Overview", "Income statement", "Balance sheet", "Cash flow", "By train", "By route", "Charters and land"],
+            Report::Stations => &["Stations", "Water"],
             Report::Building => &["Projects and gangs", "Structures", "Hazards"],
             _ => &[],
         }
@@ -129,6 +131,8 @@ pub enum Ask {
     Structure(Structure),
     /// Show a stretch of the hazard record by its number, and go there.
     Stretch(usize, (f32, f32)),
+    /// Show the year of one who draws water, and go there.
+    Water(WaterUser, (f32, f32)),
     /// Ask whether an order is meant, or take the question back.
     Weigh(Option<Order>),
     Give(Order),
@@ -148,7 +152,7 @@ pub struct Structure {
 /// Where the camera goes when this is asked, if anywhere.
 pub fn place_of(ask: Ask) -> Option<bevy::math::DVec2> {
     match ask {
-        Ask::Structure(Structure { at: (east, south), .. }) | Ask::Stretch(_, (east, south)) => {
+        Ask::Structure(Structure { at: (east, south), .. }) | Ask::Stretch(_, (east, south)) | Ask::Water(_, (east, south)) => {
             Some(bevy::math::DVec2::new(f64::from(east), f64::from(south)))
         }
         _ => None,
@@ -170,6 +174,7 @@ struct Desk {
     lines: usize,
     structure: Option<Structure>,
     stretch: Option<usize>,
+    water: Option<WaterUser>,
     /// An order the player has been asked about.
     weighing: Option<Order>,
 }
@@ -186,6 +191,7 @@ impl Default for Desk {
             lines: LINES,
             structure: None,
             stretch: None,
+            water: None,
             weighing: None,
         }
     }
@@ -287,6 +293,7 @@ fn act(mut acts: MessageReader<Act>, open: Res<Open>, mut desk: ResMut<Desk>, mu
             Ask::More => desk.lines += LINES,
             Ask::Structure(structure) => (desk.structure, desk.weighing) = (Some(structure), None),
             Ask::Stretch(number, _) => (desk.stretch, desk.weighing) = (Some(number), None),
+            Ask::Water(user, _) => desk.water = Some(user),
             Ask::Weigh(order) => desk.weighing = order,
             // Carried out with the other orders; the report only looks again.
             Ask::Give(_) | Ask::RenewAsDue(_) => desk.weighing = None,
@@ -361,6 +368,7 @@ fn page(view: &View) -> Made {
         (Report::Money, 6) => (charters::page(view), None),
         (Report::Money, _) => (money::overview(view), None),
         (Report::Trains, _) => lists::trains(view),
+        (Report::Stations, 1) => water::page(view),
         (Report::Stations, _) => lists::stations(view),
         (Report::Industry, _) => lists::industry(view),
         (Report::Towns, _) => lists::towns(view),

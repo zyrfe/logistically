@@ -24,26 +24,36 @@ pub struct FirstYear {
     pub carried: f64,
 }
 
-/// Plans a line toward a place as one project: false if no way on could be surveyed.
-fn plan_line(sim: &mut Simulation, target: DVec2) -> (Option<ProjectId>, bool) {
+/// Plans a line toward a place as one project. If no way on can be surveyed, nothing is left
+/// planned, and the words say how far off that was and what stood in the way.
+fn plan_line(sim: &mut Simulation, target: DVec2) -> Result<ProjectId, String> {
     let mut project = None;
+    let mut stuck = "It is too far off.".to_string();
     for _ in 0..80 {
         let anchors = sim.land.anchors();
         let off = |p: DVec2| p.distance(target);
         let a = anchors.iter().min_by(|a, b| off(a.position).total_cmp(&off(b.position))).expect("the line has free ends");
         let left = off(a.position);
         if left < 700.0 {
-            return (project, true);
+            return project.ok_or("It is at the end of the line already.".into());
         }
         let toward = (target - a.position).normalize();
         let mut best: Option<(f64, logistically_land::Proposal)> = None;
+        let mut wrong: std::collections::BTreeMap<String, u32> = Default::default();
         for share in [1.0, 0.7, 0.4, 0.25] {
             for swing in [0.0f64, 0.25, -0.25, 0.5, -0.5, 0.8, -0.8] {
                 for lift in [0.0f32, 3.0, -3.0, 6.0, -6.0, 12.0, -12.0] {
                     let aim = a.position + DVec2::from_angle(swing).rotate(toward) * left.min(1_200.0) * share;
                     let Some(p) = sim.land.propose(a.anchor, aim, lift) else { continue };
-                    let gained = left - off(p.pieces.last().map_or(a.position, |x| x.segment.end()));
-                    if p.problems.is_empty() && gained >= 40.0 {
+                    for problem in &p.problems {
+                        let name = format!("{problem:?}");
+                        *wrong.entry(name.split([' ', '{']).next().unwrap_or_default().to_string()).or_default() += 1;
+                    }
+                    let end = p.pieces.last().map_or(a.position, |x| x.segment.end());
+                    // A piece may end on a trestle over water, and there be no way on from it.
+                    let dry = sim.land.terrain.water_at(end.x, end.y).is_none();
+                    let gained = left - off(end);
+                    if p.problems.is_empty() && dry && gained >= 40.0 {
                         let score = p.crew_days / gained;
                         if best.as_ref().is_none_or(|b| score < b.0) {
                             best = Some((score, p));
@@ -52,10 +62,19 @@ fn plan_line(sim: &mut Simulation, target: DVec2) -> (Option<ProjectId>, bool) {
                 }
             }
         }
-        let Some((_, p)) = best else { return (project, false) };
+        let Some((_, p)) = best else {
+            let ground = &sim.land.terrain;
+            let ahead = (0..60).map(|i| a.position + toward * 20.0 * f64::from(i)).find(|p| ground.water_at(p.x, p.y).is_some());
+            let ahead = ahead.map_or("no water".into(), |p| format!("water {:.0} m", p.distance(a.position)));
+            stuck = format!("No way on could be surveyed from {left:.0} m off, with {ahead} ahead: {wrong:?}.");
+            break;
+        };
         project = Some(sim.plan_proposal(project, &p).expect("a clean survey can be planned").project);
     }
-    (project, false)
+    if let Some(id) = project {
+        sim.land.discard_project(id).expect("nothing hangs from it");
+    }
+    Err(stuck)
 }
 
 /// Plays the opening and the rest of the year, telling `say` what is done.
@@ -65,22 +84,27 @@ pub fn play(sim: &mut Simulation, say: &mut dyn FnMut(&Simulation, String)) -> F
     let home = sim.home();
     let market = sim.market(home.town);
     let sells_at_home = |s: &logistically_sim::SiteView| s.needs.iter().any(|n| !n.inbound && n.other_end == market);
-    let nearest = sim
-        .sites()
-        .into_iter()
-        .filter(|s| s.business.is_some() && sells_at_home(s))
-        .min_by(|a, b| a.at.distance(home.at).total_cmp(&b.at.distance(home.at)))
-        .expect("some business wants a line to home");
-    let distance = nearest.at.distance(home.at);
+    let mut wanting: Vec<_> = sim.sites().into_iter().filter(|s| s.business.is_some() && sells_at_home(s)).collect();
+    wanting.sort_by(|a, b| a.at.distance(home.at).total_cmp(&b.at.distance(home.at)));
+    let mut nearest = wanting.first().expect("some business wants a line to home").clone();
+    let mut distance = nearest.at.distance(home.at);
     say(sim, format!("The company begins at {} in the {}. The nearest business that would sell there is {}, {:.1} km off.",
         home.name, home.province.clone().unwrap_or_default(), nearest.name, distance / 1e3));
     let mut told = FirstYear { works: nearest.id, distance, project: None, open_after: None, first_load_after: None, carried: 0.0 };
-    let (project, whole) = plan_line(sim, nearest.at);
-    told.project = project;
-    let Some(project) = project.filter(|_| whole) else {
-        say(sim, "No way could be surveyed all the way there.".into());
-        return told;
-    };
+    let mut planned = None;
+    for next in wanting {
+        distance = next.at.distance(home.at);
+        match plan_line(sim, next.at) {
+            Ok(project) => {
+                (planned, nearest) = (Some(project), next);
+                break;
+            }
+            Err(why) => say(sim, format!("No line could be surveyed to {}, {:.1} km off. {why}", next.name, distance / 1e3)),
+        }
+    }
+    let Some(project) = planned else { return told };
+    (told.works, told.distance, told.project) = (nearest.id, distance, planned);
+    say(sim, format!("The line is to go to {}.", nearest.name));
     sim.land.rename_project(project, "First line");
     let pieces = sim.land.project(project).expect("just planned").pieces().to_vec();
     // What water lies across it.
@@ -113,6 +137,8 @@ pub fn play(sim: &mut Simulation, say: &mut dyn FnMut(&Simulation, String)) -> F
     hire_gangs(sim, GANGS);
     let gangs: Vec<GangId> = sim.land.gangs().iter().map(|g| g.id).collect();
     sim.land.assign_gangs(project, &gangs);
+    let cost = sim.estimate_project(project).expect("it is planned").cost();
+    say(sim, format!("The land's estimate is {cost}: {} a kilometre.", cost.scaled(1e3 / length)));
     assert!(sim.start_project(project), "there is a gang to do it");
 
     let days_from = |sim: &Simulation| (sim.now() - start).as_days().round() as u32;

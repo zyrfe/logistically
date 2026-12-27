@@ -48,7 +48,11 @@ fn no_river_runs_uphill_and_the_ground_on_its_line_is_its_bed() {
     assert_eq!(waters.rivers().len(), 3);
     for river in waters.rivers() {
         for pair in river.points.windows(2) {
-            assert!(pair[1].bed <= pair[0].bed && pair[1].surface <= pair[0].surface && pair[1].bank <= pair[0].bank);
+            // It may shoal where it opens out to the sea.
+            let last = river.points[river.points.len() - 1].along;
+            let shoals = river.mouth == RiverMouth::Sea && last - pair[1].along < 2_500.0;
+            assert!(pair[1].bed <= pair[0].bed || shoals, "{pair:?}");
+            assert!(pair[1].surface <= pair[0].surface && pair[1].bank <= pair[0].bank);
             assert!(pair[1].along > pair[0].along);
         }
         let last = river.points.len() - 1;
@@ -56,7 +60,9 @@ fn no_river_runs_uphill_and_the_ground_on_its_line_is_its_bed() {
             assert!(p.bed < p.surface && p.surface <= p.bank, "{p:?}");
             // The last of a tributary lies in the bed of the river it joins.
             if k > 4 && k + 6 < last {
-                assert!((carved(p.at) - p.bed).abs() < 0.3, "{} on the ground, {p:?}", carved(p.at));
+                // Off the shore the sea's own bed may lie deeper.
+                let bed = p.bed.min(if p.surface <= SEA_LEVEL { p.ground } else { p.bed });
+                assert!((carved(p.at) - bed).abs() < 0.3, "{} on the ground, {p:?}", carved(p.at));
             }
         }
         // It is led by the low ground: hardly anywhere is it far below or above it.
@@ -209,4 +215,83 @@ fn a_line_meets_each_river_it_crosses_once_and_in_order() {
     assert_eq!(waters.crossings(to, from).len(), met.len());
     let near = waters.rivers_near(from.lerp(to, 0.5), 12_000.0);
     assert!(near.len() >= 2 && near.windows(2).all(|w| w[0].0 != w[1].0));
+}
+
+#[test]
+fn a_river_met_just_where_two_legs_of_a_line_join_is_met_once() {
+    let waters = country();
+    let mut looked = 0;
+    for (n, river) in waters.rivers().iter().enumerate() {
+        for pair in river.points.windows(2).skip(5).step_by(7) {
+            // Not on a corner of the line, where a hair's breadth could lead past both.
+            for share in [0.31, 0.5, 0.77] {
+                let at = pair[0].at.lerp(pair[1].at, share);
+                let across = (pair[1].at - pair[0].at).normalize().perp();
+                for turn in [-0.7, 0.0, 0.4] {
+                    let by = DVec2::from_angle(turn).rotate(across) * 30.0;
+                    let of = |from, to| waters.crossings(from, to).iter().filter(|m| m.river == n).count();
+                    if of(at - by, at + by) != 1 {
+                        continue;
+                    }
+                    assert_eq!(of(at - by, at) + of(at, at + by), 1, "river {n} at {at}, {turn}");
+                    looked += 1;
+                }
+            }
+        }
+    }
+    assert!(looked > 300, "{looked}");
+}
+
+#[test]
+fn track_is_told_of_a_river_under_the_joint_of_two_pieces() {
+    use crate::alignment::Segment;
+    let rivers = [surveyed(&[(60_000.0, 0.0), (50_000.0, 0.0)], 12.0, 2.0, RiverMouth::Nowhere)];
+    let land = Terrain::carved(Arc::new(Watercourses::fit(7, WORLD_HALF, &rivers, &[])));
+    let river = &land.watercourses().unwrap().rivers()[0];
+    for pair in river.points.windows(2).skip(5).step_by(9) {
+        let across = (pair[1].at - pair[0].at).normalize().perp() * 200.0;
+        let at = pair[0].at;
+        for piece in [Segment::straight(at - across, at), Segment::straight(at, at + across)] {
+            assert!(!land.waters_across(&piece).is_empty(), "at {at}");
+        }
+    }
+}
+
+#[test]
+fn a_gorge_s_sides_sweep_along_the_river_without_ribs_or_slots() {
+    // A steep even slope with a ridge across it that the river must cut through.
+    let ground = |at: DVec2| (0.1 * (at.x + 9_000.0) + 120.0 * (1.0 - ((at.x + 3_000.0) / 900.0).powi(2)).max(0.0)) as f32;
+    let mut river = surveyed(&[(8_000.0, 130.0), (-8_000.0, 130.0)], 14.0, 1.2, RiverMouth::Nowhere);
+    river.points.iter_mut().for_each(|p| p.bank = ground(p.at));
+    let waters = Watercourses::fit_to(&ground, 5, HALF, &[river], &[]);
+    let deepest = waters.rivers()[0].points.iter().map(|p| p.cut()).fold(0.0, f32::max);
+    assert!(deepest > 40.0, "{deepest}");
+
+    // Beside it the valley's foot falls now faster and now slower as the river does, but not
+    // by turns from each point of the line to the next, some sixty metres on.
+    let foot = |at: DVec2| {
+        let square = waters.lookup.square(HALF, at.x, at.y).unwrap();
+        waters.section(at, waters.lookup.list(square)).map(|(.., here)| here.bank)
+    };
+    for side in [-220.0, 220.0] {
+        let line = waters.rivers()[0].points.windows(2).filter(|w| (-5_000.0..-1_000.0).contains(&w[0].at.x));
+        let places = line.flat_map(|w| (0..6).map(|k| w[0].at.lerp(w[1].at, f64::from(k) / 6.0) + DVec2::Y * side));
+        let feet: Vec<f32> = places.filter_map(foot).collect();
+        assert!(feet.len() > 300, "{}", feet.len());
+        let turns: Vec<bool> = feet.windows(5).map(|w| (w[0] - w[1]) - (w[3] - w[4])).filter(|by| by.abs() > 0.3).map(|by| by > 0.0).collect();
+        let ribs = turns.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(ribs < 12, "{ribs}");
+    }
+
+    // Nor is there a step where one square's list of stretches gives way to the next's.
+    let carved = |at: DVec2| waters.carve(at.x, at.y, ground(at));
+    for k in 0..2_000 {
+        let along = -5_000.0 + 2.0 * f64::from(k);
+        for edge in [-7.0 * LOOKUP, -6.0 * LOOKUP, -5.0 * LOOKUP, -LOOKUP, 0.0, LOOKUP] {
+            for (a, b) in [((edge - 0.01, along), (edge + 0.01, along)), ((along, edge - 0.01), (along, edge + 0.01))] {
+                let step = (carved(a.into()) - carved(b.into())).abs();
+                assert!(step < 0.2, "{step} at {a:?}");
+            }
+        }
+    }
 }

@@ -32,6 +32,8 @@ use logistically_region::owners::{Disposition, How, Offer, Owner, Right, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Who public land is had from, as the deals name them.
+const GOVERNMENT: &str = "the government";
 /// The hour at which the post is read.
 const POST: TimeOfDay = TimeOfDay::hm(6, 0);
 
@@ -136,6 +138,9 @@ pub struct LotStateView {
     pub offers: Vec<RightView>,
     /// What the arbitrators would award, where the law lets the strip be taken.
     pub award: Option<RightView>,
+    /// What the lawyers would want for the cheapest offer that settles with the owner for
+    /// good. Nothing if there is none, or for public land given for nothing.
+    pub fees: Money,
 }
 
 /// Whose land a project needs and how far the company has got with them.
@@ -160,6 +165,11 @@ pub struct ProjectLandView {
     pub days: f64,
     /// Still to be paid for what is under way, lawyers' fees with it.
     pub to_pay: Money,
+    /// The board a day of the gangs assigned to the line while they stand idle, and what it
+    /// would come to if they waited for the last of what is under way. Nothing if no ground
+    /// is closed to them.
+    pub board_a_day: Money,
+    pub board_waiting: Money,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -211,6 +221,21 @@ pub struct RightHeldView {
     pub since: GameTime,
     /// For a lease, what it costs each year and when that is next due.
     pub rent: Option<(Money, GameTime)>,
+}
+
+impl ProjectLandView {
+    /// What it costs to keep the gangs assigned to the line while they wait for its land:
+    /// "Its gangs' board will cost $80 each working day they wait, ...". None if none would.
+    pub fn board_words(&self) -> Option<String> {
+        Some(match (self.board_a_day, self.days) {
+            (Money::ZERO, _) => return None,
+            (a_day, 0.0) => format!("Its gangs' board will cost {a_day} each working day they wait: they can be paid off until the land is had."),
+            (a_day, days) => format!(
+                "Its gangs' board will cost {a_day} each working day they wait, up to {} in the {:.0} days until the last of what is asked for is had: they can be paid off until then.",
+                self.board_waiting, days.ceil()
+            ),
+        })
+    }
 }
 
 impl Dealings {
@@ -291,7 +316,7 @@ impl Simulation {
                 Some(offer) => {
                     dealt.asked += 1;
                     dealt.figures += offer.figure;
-                    dealt.fees += self.lawyers();
+                    dealt.fees += self.lawyers(&self.name_in_deals(&under.claim.owner), offer.figure);
                     dealt.days = dealt.days.max(offer.days);
                     self.open_deal(&under, ground, Some(offer), Stage::Asked);
                 }
@@ -308,10 +333,12 @@ impl Simulation {
         }
         if dealt.asked > 0 {
             let owners = if dealt.asked == 1 { "One owner has".into() } else { format!("{} owners have", dealt.asked) };
-            self.note(format!(
-                "{owners} been asked for land, for {} in all and {} to the lawyers: {:.0} days for the slowest.",
-                dealt.figures, dealt.fees, dealt.days
-            ));
+            let sum = match (dealt.figures, dealt.fees) {
+                (Money::ZERO, Money::ZERO) => "for nothing".into(),
+                (figures, Money::ZERO) => format!("for {figures} in all"),
+                (figures, fees) => format!("for {figures} in all and {fees} to the lawyers"),
+            };
+            self.note(format!("{owners} been asked for land, {sum}: {:.0} days for the slowest.", dealt.days));
         }
         if !dealt.refused.is_empty() {
             let names: Vec<String> = dealt.refused.iter().map(|r| r.1.clone()).collect();
@@ -385,8 +412,10 @@ impl Simulation {
         }
     }
 
-    fn lawyers(&self) -> Money {
-        Money::dollars(self.rules.country.conveyancing)
+    /// What the lawyers ask for a dealing: nothing where the government gives the land, for
+    /// that is a form to fill in and no title to search.
+    fn lawyers(&self, owner: &str, figure: Money) -> Money {
+        if figure == Money::ZERO && owner == GOVERNMENT { Money::ZERO } else { Money::dollars(self.rules.country.conveyancing) }
     }
 
     /// Every holding under some pieces of track that the company has not the right to, and
@@ -569,18 +598,18 @@ impl Simulation {
     }
 
     fn name_in_deals(&self, owner: &Owner) -> String {
-        if *owner == Owner::Crown { "the government".into() } else { self.owner_words(owner).0 }
+        if *owner == Owner::Crown { GOVERNMENT.into() } else { self.owner_words(owner).0 }
     }
 
     /// Pays for whatever is ready, and takes it.
     fn close_dealings(&mut self, now: GameTime) {
         let ready = |d: &&Deal| d.next <= now && matches!(d.stage, Stage::Option { .. } | Stage::Compelled);
         let ready: Vec<u32> = self.dealings.deals.iter().filter(ready).map(|d| d.id).collect();
-        let lawyers = self.lawyers();
         let today = self.today();
         for id in ready {
             let i = self.dealings.deals.iter().position(|d| d.id == id).expect("just found");
             let deal = self.dealings.deals[i].clone();
+            let lawyers = self.lawyers(&deal.owner, deal.figure);
             let cost = deal.figure + lawyers;
             if self.can_pay(cost).is_err() {
                 let lapsed = matches!(deal.stage, Stage::Option { until } if today > until);
@@ -642,6 +671,7 @@ impl Simulation {
             1 => " One more is still to be settled with.".into(),
             n => format!(" {n} more are still to be settled with."),
         };
+        let paid = if paid == Money::ZERO { "nothing".into() } else { paid.to_string() };
         self.note(format!("The company has its right over the land of {}, for {paid}.{rest}", some_of(&from)));
     }
 
@@ -689,7 +719,14 @@ impl Simulation {
     /// Whose land a project needs, how far the company has got with each, and how far along
     /// the line its gangs may work. None if there is no such project, or no country.
     pub fn project_land(&self, project: ProjectId) -> Option<ProjectLandView> {
-        self.pieces_land(&self.pieces_of(project)?)
+        let mut view = self.pieces_land(&self.pieces_of(project)?)?;
+        if let (Some(_), Some(p), Some(labour)) = (view.stops_at, self.land.project(project), &self.land.rules.labour) {
+            let pattern = self.land.company.pattern;
+            let men: u32 = self.land.gangs().iter().filter(|g| p.gangs().contains(&g.id)).map(|g| g.men()).sum();
+            view.board_a_day = Money::dollars(f64::from(men * pattern.shifts.clamp(1, 3)) * labour.board);
+            view.board_waiting = view.board_a_day.scaled((view.days * f64::from(pattern.days.count()) / 7.0).ceil());
+        }
+        Some(view)
     }
 
     /// The same for any pieces of track.
@@ -733,6 +770,7 @@ impl Simulation {
                     stops(legs[0]);
                 }
                 let mut lot = claim_state(claim, &party, self.today());
+                lot.fees = cheapest(&claim.offers).map_or(Money::ZERO, |o| self.lawyers(&self.name_in_deals(&claim.owner), o.figure));
                 lot.words = match (deal, state) {
                     (Some(deal), _) => self.deal_words(deal, &deal.owner),
                     (None, LandState::Held(right)) => format!("The company's: {}", held_words(right)),
@@ -740,7 +778,7 @@ impl Simulation {
                     (None, _) => format!("{} has not been asked", lot.owner),
                 };
                 if let Some(deal) = deal.filter(|d| counted.insert(d.id) && d.stage != Stage::Refused) {
-                    view.to_pay += deal.figure + self.lawyers();
+                    view.to_pay += deal.figure + self.lawyers(&deal.owner, deal.figure);
                     view.days = view.days.max(self.days_until(deal.closes));
                 }
                 lot.deal = deal.filter(|d| d.stage != Stage::Refused).map(|d| (d.id, d.right, d.figure));
@@ -816,7 +854,8 @@ impl Simulation {
         let owner = view.lots.iter().filter(|l| !matches!(l.state, LandState::Held(_) | LandState::Public));
         let why = charter.or_else(|| owner.min_by(|a, b| a.from.total_cmp(&b.from)).map(|l| l.words.clone())).unwrap_or_default();
         let far = if at < 50.0 { "no gang may begin".into() } else { format!("no gang may work past {:.1} km", at / 1_000.0) };
-        self.note(format!("{name}: {far}. {why}."));
+        let board = view.board_words().map_or(String::new(), |words| format!(" {words}"));
+        self.note(format!("{name}: {far}. {why}.{board}"));
     }
 }
 
@@ -848,5 +887,6 @@ fn claim_state(
         deal: None,
         offers: claim.offers.iter().map(super::land::right_view).collect(),
         award: claim.compelled.as_ref().map(super::land::right_view),
+        fees: Money::ZERO,
     }
 }

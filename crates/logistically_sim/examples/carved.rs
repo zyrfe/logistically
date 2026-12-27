@@ -69,6 +69,8 @@ fn draw(land: &Terrain, over: &[SurveyedRiver], middle: DVec2, step: f64) -> Vec
                     let deep = (water.depth / 6.0).clamp(0.0, 1.0);
                     let shade = 1.0 - 0.5 * deep;
                     match water.kind {
+                        // A river that has come down to the sea is drawn as the sea is.
+                        _ if water.surface <= 0.0 => [70.0 * shade, 120.0 * shade, 175.0 * shade],
                         WaterKind::Sea => [70.0 * shade, 120.0 * shade, 175.0 * shade],
                         _ => [60.0 * shade, 140.0 * shade, 225.0 * shade],
                     }
@@ -123,9 +125,11 @@ fn main() {
             tell("mountain", r, middle(r));
             views.push(("mountain", r.points[middle(r)].at, 6.0));
         }
-        if let Some(r) = all.iter().find(|r| r.from.is_some()) {
-            tell("lake", r, 0);
-            views.push(("lake", r.points[0].at, 14.0));
+        for (name, r) in ["lake", "lake2", "lake3"].into_iter().zip(all.iter().filter(|r| r.from.is_some())) {
+            tell(name, r, 0);
+            let lake = r.from.unwrap();
+            println!("    lake level {:.1}, surveyed {:.1}", waters.lakes()[lake].level, lakes[lake].level);
+            views.push((name, r.points[0].at, 14.0));
         }
         if let Some(r) = all.iter().filter(|r| r.mouth == RiverMouth::Sea).nth(1) {
             tell("mouth", r, r.points.len() - 1);
@@ -136,6 +140,16 @@ fn main() {
             tell("middle", r, middle(r));
             views.push(("middle", r.points[middle(r)].at, 3.0));
         }
+        // The districts first drawn, while the valleys still ran along the relief's grid.
+        views.extend(match seed {
+            7 => vec![
+                ("was-mountain", DVec2::new(32_735.0, 345_845.0), 6.0),
+                ("was-lake", DVec2::new(20_921.0, 368_355.0), 14.0),
+                ("was-mouth", DVec2::new(311_840.0, -269_920.0), 8.0),
+                ("was-confluence", DVec2::new(-23_222.0, -23_384.0), 6.0),
+            ],
+            _ => vec![("was-mountain", DVec2::new(328_677.0, 94_017.0), 6.0), ("was-mouth", DVec2::new(-437_152.0, -270_304.0), 8.0)],
+        });
         for (name, at, step) in views {
             let (before, after) = (draw(&open, &rivers, at, step), draw(&land, &[], at, step));
             let mut rgb = Vec::new();

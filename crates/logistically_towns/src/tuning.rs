@@ -169,6 +169,9 @@ pub const HOUSEHOLDS_PER_SHOP: f64 = 12.0;
 pub const CIVIC_THRESHOLDS: [f64; 3] = [25.0, 50.0, 150.0];
 /// Months a house stands empty before it is abandoned and pulled down.
 pub const ABANDON_MONTHS: u32 = 18;
+/// In a town that has stood for years, one residential lot in so many was passed over
+/// while those about it were built on.
+pub const STANDING_GAP_ONE_IN: u32 = 9;
 /// Workers per camp bunkhouse.
 pub const BUNKHOUSE_WORKERS: u32 = 40;
 

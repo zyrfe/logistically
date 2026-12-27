@@ -218,7 +218,7 @@ fn forget(mut commands: Commands, sim: Res<Sim>, mut lineside: ResMut<Lineside>)
             commands.entity(entity).despawn();
         }
     }
-    lineside.untouched = Terrain::new(sim.land.terrain.seed());
+    lineside.untouched = sim.land.terrain.untouched();
     lineside.survey = Survey::default();
     lineside.poles.clear();
     lineside.next = 0.0;
@@ -1388,11 +1388,11 @@ mod tests {
         let poles = all_poles(&survey, &world);
         assert!(poles.len() > 30, "{}", poles.len());
         for pole in poles.iter().filter(|p| !p.held) {
-            let at = DVec2::new(f64::from(pole.pose.translation.x), f64::from(pole.pose.translation.z));
+            let at = pole.pose.at.xz();
             for stretch in &survey.stretches {
                 assert!(stretch.distance(at) > POLE_CLEAR - 0.1);
             }
-            assert!((world.terrain.height_at(at.x, at.y) - pole.pose.translation.y).abs() < 0.1);
+            assert!((f64::from(world.terrain.height_at(at.x, at.y)) - pole.pose.at.y).abs() < 0.1);
         }
     }
 

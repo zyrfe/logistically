@@ -24,6 +24,7 @@ pub mod migration;
 pub mod plat;
 pub mod plot;
 pub mod sale;
+pub mod standing;
 pub mod town;
 pub mod tuning;
 pub mod value;

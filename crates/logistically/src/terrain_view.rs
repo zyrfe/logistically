@@ -3,14 +3,17 @@
 //! The world is far too big to draw at full detail, so it is drawn as a quadtree of
 //! square patches. Every patch has the same number of vertices; a patch far from the
 //! camera simply covers more land. Patches are built when the camera first needs them,
-//! rebuilt when the ground under them is dug or filled, and dropped when long unused.
+//! rebuilt when the ground under them is dug or filled, and dropped when long unused. The
+//! water that lies on a patch is laid with it (`water.rs`) and hangs from it.
 use crate::{
     Launch,
     camera::MainCamera,
-    ground::{self, GroundMaterial, SeaMaterial, Weights},
+    founding::Founding,
+    ground::{self, GroundMaterial, SeaMaterial, WaterMaterial, Weights},
     origin::{Pose, spot},
     sim::Sim,
     palette,
+    water::{Laid, Waterways},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -76,6 +79,13 @@ const WOODS_AFAR: f32 = 0.25;
 const SEA_CELL: f32 = 2_048.0;
 const SEA_GROWTH: f32 = 1.23;
 const SEA_CELLS: i32 = 24;
+
+/// Banks of rivers and shores of lakes are drawn where vertices are no farther apart than
+/// this, to this far from the water, both in metres, and up to this height above it. The
+/// height must match `FAR_FROM_WATER` in `shaders/ground.wesl`.
+const BANKS_TO: f32 = 2.0;
+const BANK: f32 = 8.0;
+const FAR_FROM_WATER: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
@@ -151,6 +161,7 @@ struct TerrainView {
     patches: HashMap<Key, Patch>,
     shown: HashSet<Key>,
     material: Handle<GroundMaterial>,
+    water: Handle<WaterMaterial>,
     frame: u32,
     laying: Laying,
 }
@@ -192,10 +203,10 @@ fn forget(mut commands: Commands, mut view: ResMut<TerrainView>, sim: Res<Sim>, 
     view.laying = if launch.scripted() {
         Laying::AtOnce
     } else {
-        let country = noise::Generator { seed: sim.land.terrain.seed() };
+        let country = sim.land.terrain.untouched();
         let corner = -WORLD_HALF;
         Laying::Surveying(std::thread::spawn(move || {
-            country.height(corner, corner);
+            country.height_at(corner, corner);
         }))
     };
     for (_, patch) in view.patches.drain() {
@@ -209,12 +220,14 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
     mut seas: ResMut<Assets<SeaMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
 ) {
     let material = grounds.add(ground::ground_material());
     commands.insert_resource(TerrainView {
         patches: HashMap::default(),
         shown: HashSet::default(),
         material,
+        water: waters.add(ground::water_material()),
         frame: 0,
         laying: Laying::AtOnce,
     });
@@ -369,6 +382,7 @@ fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut view: ResMut<TerrainView>,
     mut sim: ResMut<Sim>,
+    founding: Res<Founding>,
     time: Res<Time>,
     camera: Single<(&Pose, &DistanceFog), With<MainCamera>>,
     mut note: Single<&mut Visibility, With<SurveyNote>>,
@@ -399,6 +413,7 @@ fn update(
         }
     }
     let terrain = &sim.land.terrain;
+    let waters = founding.drawn().and_then(|drawn| drawn.waterways.as_deref());
     let (camera, fog) = *camera;
     let eye = camera.at;
     let detail = Detail::new(eye.y as f32, &fog.falloff);
@@ -426,7 +441,7 @@ fn update(
         }
         want.sort_by(|a, b| a.0.total_cmp(&b.0));
         let keys: Vec<Key> = want.into_iter().map(|(_, key)| key).take(batch).collect();
-        for (key, (mesh, bounds, ground)) in keys.iter().zip(build_many(terrain, &keys)) {
+        for (key, Built { mesh, bounds, ground, water }) in keys.iter().zip(build_many(terrain, waters, &keys)) {
             let entity = commands
                 .spawn((
                     Mesh3d(meshes.add(mesh)),
@@ -439,6 +454,16 @@ fn update(
                     NotShadowCaster,
                 ))
                 .id();
+            if let Some((mesh, bounds)) = water {
+                commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(view.water.clone()),
+                    Transform::IDENTITY,
+                    bounds,
+                    NotShadowCaster,
+                    ChildOf(entity),
+                ));
+            }
             view.patches.insert(
                 *key,
                 Patch {
@@ -509,7 +534,7 @@ fn update(
         if spent() > BUDGET_MS {
             break;
         }
-        let (mesh, bounds, ground) = build(terrain, key);
+        let Built { mesh, bounds, ground, .. } = build(terrain, waters, key);
         commands
             .entity(patch.entity)
             .insert((Mesh3d(meshes.add(mesh)), bounds));
@@ -537,11 +562,17 @@ fn update(
     }
 }
 
-/// A patch's mesh, its bounds, and about how high its ground lies.
-type Built = (Mesh, Aabb, f32);
+struct Built {
+    mesh: Mesh,
+    bounds: Aabb,
+    /// About how high its ground lies.
+    ground: f32,
+    /// The water on it, if any.
+    water: Option<(Mesh, Aabb)>,
+}
 
 /// Builds several patches at the same time, on as many threads as the machine has.
-fn build_many(terrain: &Terrain, keys: &[Key]) -> Vec<Built> {
+fn build_many(terrain: &Terrain, waters: Option<&Waterways>, keys: &[Key]) -> Vec<Built> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let share = keys.len().div_ceil(threads).max(1);
     let mut built: Vec<Option<Built>> = keys.iter().map(|_| None).collect();
@@ -549,7 +580,7 @@ fn build_many(terrain: &Terrain, keys: &[Key]) -> Vec<Built> {
         for (keys, built) in keys.chunks(share).zip(built.chunks_mut(share)) {
             scope.spawn(move || {
                 for (key, slot) in keys.iter().zip(built) {
-                    *slot = Some(build(terrain, *key));
+                    *slot = Some(build(terrain, waters, *key));
                 }
             });
         }
@@ -609,9 +640,53 @@ enum Worked {
     Filled,
 }
 
+/// How far each vertex of a patch and of the ring round it stands above the river or lake it
+/// is beside, in metres, for the shader to draw a bank by: [`FAR_FROM_WATER`] for one beside
+/// none. Nothing for a patch without water, or too coarse to show its banks.
+fn shored(laid: &Laid, waters: Option<&Waterways>, heights: &[f32], ring: usize, origin: DVec2, spacing: f32) -> Option<Vec<f32>> {
+    let waters = waters.filter(|_| spacing <= BANKS_TO && laid.sheet.is_some())?;
+    let step = f64::from(spacing);
+    let mut over = vec![FAR_FROM_WATER; ring * ring];
+    let mut set = |v: usize, surface: f32| over[v] = over[v].min((heights[v] - surface).clamp(-FAR_FROM_WATER, FAR_FROM_WATER));
+    let place = |at: DVec2| (at - origin) / step + 1.0;
+    let end = DVec2::splat(ring as f64 - 1.0);
+    let vertex = |i: i32, j: i32| origin + DVec2::new(f64::from(i - 1), f64::from(j - 1)) * step;
+    for reach in &laid.reaches {
+        let aside = f64::from(reach.half.0.max(reach.half.1) + BANK + spacing);
+        let low = place(reach.from.min(reach.to) - aside).ceil().max(DVec2::ZERO);
+        let high = place(reach.from.max(reach.to) + aside).floor().min(end);
+        for j in low.y as i32..=high.y as i32 {
+            for i in low.x as i32..=high.x as i32 {
+                if let Some(surface) = reach.beside(vertex(i, j), BANK + spacing) {
+                    set(j as usize * ring + i as usize, surface);
+                }
+            }
+        }
+    }
+    if laid.lakes {
+        let across = ring as i32;
+        let round = (BANK / spacing).ceil() as i32;
+        let levels: Vec<Option<f32>> = (0..across * across).map(|v| waters.lake_over(vertex(v % across, v / across))).collect();
+        for j in 0..across {
+            for i in 0..across {
+                // The shore is where the lake's edge is within reach.
+                let near = || {
+                    let rows = (j - round).max(0)..=(j + round).min(across - 1);
+                    rows.flat_map(|z| ((i - round).max(0)..=(i + round).min(across - 1)).map(move |x| (z * across + x) as usize))
+                };
+                let v = (j * across + i) as usize;
+                if let Some(level) = levels[v].or_else(|| near().find_map(|v| levels[v])) {
+                    set(v, level);
+                }
+            }
+        }
+    }
+    Some(over)
+}
+
 /// Builds one patch: a grid of vertices with a skirt hanging from its edge to hide the
 /// cracks where it meets a neighbour of a different level.
-fn build(terrain: &Terrain, key: Key) -> Built {
+fn build(terrain: &Terrain, waters: Option<&Waterways>, key: Key) -> Built {
     let (first_x, first_z) = key.first();
     let stride = key.stride();
     let spacing = stride as f32 * CELL;
@@ -685,6 +760,29 @@ fn build(terrain: &Terrain, key: Key) -> Built {
             }
         }
     }
+    // Nor would it show a river's bed: the ground is brought down to just under the water
+    // that is drawn, wherever a cell of it has any.
+    let laid = waters.map(|waters| waters.lay(origin, key.size(), spacing)).unwrap_or_default();
+    let step = f64::from(spacing);
+    for reach in laid.reaches.iter().filter(|reach| reach.is_missed(spacing)) {
+        let aside = f64::from(reach.half.0.max(reach.half.1)) + 1.5 * step;
+        // As places in the ring, whose first is a vertex outside the patch.
+        let place = |at: DVec2| (at - origin) / step + 1.0;
+        let low = place(reach.from.min(reach.to) - aside).ceil().max(DVec2::ZERO);
+        let high = place(reach.from.max(reach.to) + aside).floor().min(DVec2::splat(ring as f64 - 1.0));
+        for j in low.y as i32..=high.y as i32 {
+            for i in low.x as i32..=high.x as i32 {
+                let v = j as usize * ring + i as usize;
+                let at = origin + DVec2::new(f64::from(i - 1), f64::from(j - 1)) * step;
+                if worked[v] == Worked::No
+                    && let Some(under) = reach.lowers(at, spacing)
+                {
+                    heights[v] = heights[v].min(under);
+                }
+            }
+        }
+    }
+    let over = shored(&laid, waters, &heights, ring, origin, spacing);
     let at = |i: usize, j: usize| heights[(j + 1) * ring + i + 1];
     let skirt = key.size() * 0.02 + 4.0;
     let stood_up = 1.0 + (STOOD_UP - 1.0) * smoothstep(FROM_AFAR.0, FROM_AFAR.1, spacing);
@@ -693,6 +791,7 @@ fn build(terrain: &Terrain, key: Key) -> Built {
     let mut positions = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(count);
     let mut kinds = Vec::with_capacity(count);
+    let mut banks = Vec::with_capacity(if over.is_some() { count } else { 0 });
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for j in 0..n {
         for i in 0..n {
@@ -707,6 +806,7 @@ fn build(terrain: &Terrain, key: Key) -> Built {
             positions.push([x, height, z]);
             normals.push(normal.to_array());
             kinds.push(weights(origin.x + f64::from(x), origin.y + f64::from(z), spacing, height, 1.0 - normal.y, worked));
+            banks.extend(over.as_ref().map(|over| [over[(j + 1) * ring + i + 1], 0.0]));
             low = low.min(height);
             high = high.max(height);
         }
@@ -734,6 +834,7 @@ fn build(terrain: &Terrain, key: Key) -> Built {
             positions.push([x, y - skirt, z]);
             normals.push(normals[source]);
             kinds.push(kinds[source]);
+            banks.extend(banks.get(source).copied());
         }
         for k in 0..n - 1 {
             let (top, next) = (edge(k) as u16, edge(k + 1) as u16);
@@ -747,7 +848,7 @@ fn build(terrain: &Terrain, key: Key) -> Built {
         Vec3::new(0.0, low - skirt, 0.0),
         Vec3::new(size, high, size),
     );
-    let mesh = Mesh::new(
+    let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     )
@@ -755,7 +856,10 @@ fn build(terrain: &Terrain, key: Key) -> Built {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, kinds)
     .with_inserted_indices(Indices::U16(indices));
-    (mesh, bounds, ((low + high) / 2.0).max(0.0))
+    if over.is_some() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, banks);
+    }
+    Built { mesh, bounds, ground: ((low + high) / 2.0).max(0.0), water: laid.sheet }
 }
 
 #[cfg(test)]

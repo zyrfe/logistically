@@ -579,7 +579,7 @@ impl Towns {
         self.events.push(TownEvent::Built { town, plot, kind, owner });
     }
 
-    fn update_market(&mut self, town: TownId) {
+    pub(crate) fn update_market(&mut self, town: TownId) {
         let Some(tw) = self.town(town) else { return };
         let (mut lots, mut built, mut homes) = (0.0, 0.0, 0.0);
         for p in self.plots_of(town) {

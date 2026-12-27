@@ -279,7 +279,7 @@ pub struct SimPlugin;
 impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         let launch = app.world().resource::<Launch>().clone();
-        let game = if launch.menu {
+        let game = if launch.menu || launch.country.is_some() {
             backdrop(launch.seed)
         } else {
             let mut land = Simulation::opening_land(launch.seed, START_YEAR);

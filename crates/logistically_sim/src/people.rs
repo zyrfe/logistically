@@ -68,6 +68,13 @@ impl Simulation {
         self.routes().iter().any(|(stops, passengers)| *passengers && stops.contains(&a) && stops.contains(&b))
     }
 
+    /// Whether a train of any kind goes between a works' terminal and another: the company
+    /// brings the people it houses beside a works out on its own goods trains.
+    pub(crate) fn train_to_works(&self, works: SiteId, from: Option<TerminalId>) -> bool {
+        let (Some(from), Some(to)) = (from, self.station_serving(works)) else { return false };
+        self.routes().iter().any(|(stops, _)| stops.contains(&from) && stops.contains(&to))
+    }
+
     /// The terminal serving a town, if any.
     pub(crate) fn station_of(&self, town: TownId) -> Option<TerminalId> {
         self.stations.iter().position(|s| s.town == Some(town)).map(|i| TerminalId(i as u32))
@@ -189,12 +196,14 @@ impl Simulation {
             }
         };
         if report.months > 0 {
-            self.migrate(&report.migration);
+            let demand = self.held_to_water(&report.migration);
+            self.migrate(&demand);
         }
         for event in self.towns.take_events() {
             self.town_event(event);
         }
         self.take_in_settlements();
+        self.water_newcomers();
         self.keep_plots_clear();
     }
 
@@ -213,13 +222,18 @@ impl Simulation {
                 continue;
             };
             let to_station = self.station_of(d.to);
+            let works = self.towns.town(d.to).and_then(|t| t.housed_for());
+            let brought = |from| works.is_some_and(|w| self.train_to_works(w, from));
+            let from_home = brought(home_station);
             match d.from {
                 Origin::OffMap if d.to == home => {
                     let _ = self.towns.arrive(home, Origin::OffMap, d.people);
                 }
                 Origin::OffMap => {
                     let by_train = matches!((home_station, to_station), (Some(a), Some(b)) if self.passenger_link(a, b));
-                    if by_train {
+                    if from_home {
+                        let _ = self.towns.arrive(d.to, Origin::OffMap, d.people);
+                    } else if by_train {
                         self.people.bound_for.insert(d.to, f64::from(d.people));
                     } else if to.distance(self.land.home) <= self.rules.road_reach {
                         let n = (f64::from(d.people) * self.rules.road_share).round() as u32;
@@ -233,7 +247,7 @@ impl Simulation {
                         continue;
                     };
                     let by_train = matches!((self.station_of(from), to_station), (Some(a), Some(b)) if self.passenger_link(a, b));
-                    let n = if by_train {
+                    let n = if by_train || brought(self.station_of(from)) {
                         d.people
                     } else if at.distance(to) <= self.rules.road_reach {
                         (f64::from(d.people) * self.rules.road_share).round() as u32
@@ -243,6 +257,11 @@ impl Simulation {
                     let moved = self.towns.board(from, n).unwrap_or(0);
                     if moved > 0 {
                         let _ = self.towns.arrive(d.to, Origin::Town(from), moved);
+                    }
+                    // Company houses the road leaves empty are filled by hands from beyond
+                    // the map, who come by home and out on the company's train.
+                    if n < d.people && from_home {
+                        let _ = self.towns.arrive(d.to, Origin::OffMap, d.people - n);
                     }
                 }
             }
@@ -357,6 +376,11 @@ impl Simulation {
         }
     }
 
+    /// What so many company houses and their store cost to build.
+    pub fn company_town_cost(&self, houses: u32) -> Money {
+        Money::dollars(town_tuning::COMPANY_HOUSE_COST * f64::from(houses) + town_tuning::COMPANY_STORE_COST)
+    }
+
     /// Builds company housing beside a works: houses and a company store, owned by the
     /// railway, renting to the works' hands. People come to live in them for the jobs.
     pub fn build_company_town(&mut self, works: SiteId, houses: u32) -> Outcome<TownId> {
@@ -369,8 +393,7 @@ impl Simulation {
         if houses == 0 {
             return Err(Refusal::new("Build at least one house."));
         }
-        let cost = Money::dollars(town_tuning::COMPANY_HOUSE_COST * f64::from(houses) + town_tuning::COMPANY_STORE_COST);
-        self.can_pay(cost)?;
+        self.can_pay(self.company_town_cost(houses))?;
         let across = glam::DVec2::new(-site.heading.sin(), site.heading.cos());
         let at = site.at + across * (site.half.y + 120.0);
         let spec = CompanyTownSpec {

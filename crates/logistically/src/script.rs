@@ -35,7 +35,10 @@
 //!   are the inspector's acts; `select:PLACE` picks a place, and `look:PLACE` moves the
 //!   camera to one (`look:end` to the newest free end of track, `look:at:E:S` to E metres
 //!   east and S metres south of where the company starts, and `look:at:E:S:NAME` takes the
-//!   picture NAME.png in the very frame the camera is put there).
+//!   picture NAME.png in the very frame the camera is put there). In a game played in a
+//!   country `look:lake:N` goes to the shore of the Nth nearest lake to the company's home,
+//!   `look:mouth:N` to a river's mouth at the sea, and `look:dry:N` to a river, seven metres
+//!   wide or more, that has no water in it this month.
 //! - `view:D:YAW:PITCH` puts the camera D metres off at these angles, as `--view` does.
 //! - `jitter:N` moves the camera by a hair's breadth a frame for N frames and logs how far
 //!   a fixed point on the ground jumps about on the screen meanwhile.
@@ -48,9 +51,12 @@
 //!   is on screen. Where several do, it takes the first; `press-last:WORDS` takes the
 //!   last, as for the newest of several offers: "Accept its terms (2)". Where no button
 //!   does, it presses the first line of a table whose first words are those.
-//! - `country` has the country round the company's district founded, which a scripted run
-//!   otherwise never does, and waits until it is there: a minute or so. `country:preview`
-//!   founds one at a coarse grain in some ten seconds, which is another country than the
+//! - `press-line:PLACE` presses the line of a table that has a place's name in its first
+//!   column (see below).
+//! - `country` lays a country over a bare game, which is what a scripted run plays unless it
+//!   is given `--country` or starts its game from the title screen, and waits until it is
+//!   there: a minute or so. In a game played in a country it does nothing. `country:preview`
+//!   founds one at a coarse grain in some part of that, which is another country than the
 //!   game's own and for quick checks only; `country:begin` does not wait. On the page for
 //!   a new game `country` waits for the rivers and towns of the seed on show.
 //! - `survey:PLACE` stands in for the clicks of the track tool, and for nothing else: it
@@ -71,7 +77,11 @@
 //! - `deal` asks every owner along the project whose panel is open, or else the last begun,
 //!   for the land, as "Deal for the whole line" does. `charter` asks every province on its
 //!   way that has not been asked for its charter, and `charter:PROVINCE` only that one.
-//! - `gangs` is another: it sets construction to be worked by gangs, by the clock, as
+//! - `law` puts the land of every owner along that project who has refused, or whom `deal`
+//!   left unasked, to the arbitrators, as "Take by law" does. An owner may think it over and
+//!   refuse later, at which `finish` gives up: `law, finish` again then goes on. Only a chartered railway may, so it runs the clock
+//!   until the charter is granted.
+//! - `gangs` is another shortcut: it sets construction to be worked by gangs, by the clock, as
 //!   `World::work_by_gangs` does, with one gang for each of the company's crews.
 //! - `joint:N` picks the Nth joint of the plan whose panel is open, as its button does,
 //!   and `joint:N:STEPS` then raises it that many half metres (lowers it, if negative);
@@ -85,6 +95,7 @@
 //!   or paid for. STAGE is `felled`, `stump`, `drilled`, `blasted` or `gone`.
 //!
 //! A PLACE is `depot`, `home` (the home town), `terminal:N` (the Nth terminal built),
+//! `business:N` (the Nth nearest business that wants a line to sell in the home town),
 //! `what:WORDS` (the first site whose kind begins with those words, as in
 //! `what:Logging`) or the first words of a site's name.
 use crate::{
@@ -94,10 +105,11 @@ use crate::{
     origin::spot,
     sim::Sim,
     ui::{Act, Pick, Press},
+    water::Sight,
 };
-use logistically_core::{GameTime, Span};
-use logistically_land::{Attach, End, ProjectId, Proposal, World};
-use logistically_sim::{Grain, SiteRole, SiteView, Standing};
+use logistically_core::{GameTime, SiteId, Span};
+use logistically_land::{Attach, End, ProjectId, Proposal};
+use logistically_sim::{Grain, LandState, LotStateView, SiteRole, SiteView, Standing};
 use bevy::{
     input::{
         ButtonState, InputSystems,
@@ -426,6 +438,19 @@ fn play(
             }
             _ => warn!("--do: {step:?} should be look:at:E:S"),
         },
+        "look" if parts.get(1).and_then(|what| Sight::named(what)).is_some() => {
+            let sight = parts.get(1).and_then(|what| Sight::named(what));
+            let month = sim.calendar().date(sim.now()).month;
+            let waters = founding.drawn().and_then(|drawn| drawn.waterways.as_ref());
+            let nth = number(2).unwrap_or(1.0).max(1.0) as usize - 1;
+            match sight.zip(waters).and_then(|(sight, waters)| waters.nearest(sight, sim.land.home, month as usize - 1, nth)) {
+                Some(at) => {
+                    info!("--do: {step:?} is at {at:.0}, {:.1} km from home", at.distance(sim.land.home) / 1_000.0);
+                    rig.focus = spot(at, sim.land.terrain.height_at(at.x, at.y).max(0.0));
+                }
+                None => warn!("--do: there is nothing to see for {step:?}"),
+            }
+        }
         "view" => match (number(1), number(2), number(3)) {
             (Some(distance), Some(yaw), Some(pitch)) => {
                 (rig.distance, rig.yaw, rig.pitch) =
@@ -486,6 +511,20 @@ fn play(
                 }
             }
         }
+        "press-line" => {
+            let named = find_site(&sim, &parts[1..]).map(|site| site.name.to_lowercase());
+            let first_cell = |children: &Children| {
+                children.iter().filter_map(|child| within.get(child).ok()).find_map(|cells| {
+                    cells.iter().find_map(|child| labels.get(child).ok()).map(|text| text.to_lowercase())
+                })
+            };
+            match pressable.iter().find(|(.., children)| named.is_some() && first_cell(children) == named) {
+                Some((_, press, _)) => {
+                    acts.write(press.0);
+                }
+                None => warn!("--do: {step:?}: no line of a table is of that place"),
+            }
+        }
         "survey" | "line-to" => {
             let (grade, spec) = match parts.split_last() {
                 Some((last, rest)) if last.ends_with('%') => (last.trim_end_matches('%').parse::<f64>().ok(), rest),
@@ -513,7 +552,7 @@ fn play(
         "loop" => match (number(1), find_site(&sim, parts.get(2..).unwrap_or_default())) {
             (Some(metres), Some(site)) => {
                 let home = sim.land.home;
-                match plan_loop(&mut sim.land, home + (site.at - home).normalize_or_zero() * metres) {
+                match plan_loop(&mut sim, home + (site.at - home).normalize_or_zero() * metres) {
                     Ok(id) => {
                         acts.write(Act::Select(Pick::Project(id)));
                     }
@@ -569,6 +608,17 @@ fn play(
                 }
             }
         }
+        "law" => {
+            let open = match selection.pick {
+                Some(Pick::Project(id)) => Some(id),
+                _ => sim.land.projects.last().map(|p| p.id()),
+            };
+            match open.map(|id| take_by_law(&mut sim, id)) {
+                Some(Ok(words)) => info!("--do: {step:?}: {words}"),
+                Some(Err(why)) => warn!("--do: {step:?}: {why}"),
+                None => warn!("--do: {step:?}: there is no project"),
+            }
+        }
         "finish" => {
             crate::projects::start_all(&mut sim);
             if let Err(why) = finish(&mut sim) {
@@ -612,6 +662,16 @@ fn play(
     }
 }
 
+/// The nth nearest business that wants a line to sell in the home town.
+fn find_business(sim: &Sim, n: usize) -> Option<SiteId> {
+    let home = sim.home();
+    let market = sim.market(home.town);
+    let sells = |s: &SiteView| s.business.is_some() && s.needs.iter().any(|need| !need.inbound && need.other_end == market);
+    let mut found: Vec<SiteView> = sim.sites().into_iter().filter(sells).collect();
+    found.sort_by(|a, b| a.at.distance(home.at).total_cmp(&b.at.distance(home.at)));
+    found.get(n.checked_sub(1)?).map(|site| site.id)
+}
+
 /// The site a PLACE names.
 fn find_site(sim: &Sim, spec: &[&str]) -> Option<SiteView> {
     let sites = sim.sites();
@@ -623,6 +683,7 @@ fn find_site(sim: &Sim, spec: &[&str]) -> Option<SiteView> {
             let n: u32 = n.parse().ok()?;
             sites.iter().find(|s| matches!(s.role, SiteRole::Terminal(id) if id.0 + 1 == n))
         }
+        ["business", n] => sites.iter().find(|s| Some(s.id) == n.parse().ok().and_then(|n| find_business(sim, n))),
         ["what", words] => sites.iter().find(|s| begins(&s.what, words)),
         [words] => sites.iter().find(|s| begins(&s.name, words)),
         _ => None,
@@ -667,7 +728,7 @@ fn survey(sim: &mut Sim, target: DVec2, grade: Option<f64>, lay: &mut Lay) -> Re
         rules.max_cut = DEEPEST_CUT;
         rules.tunnel_below = DEEPEST_CUT;
     }
-    let done = survey_by_the_rules(&mut sim.land, target, grade.is_some(), lay);
+    let done = survey_by_the_rules(sim, target, grade.is_some(), lay);
     sim.land.rules = usual;
     sim.take_up_track();
     done
@@ -676,7 +737,7 @@ fn survey(sim: &mut Sim, target: DVec2, grade: Option<f64>, lay: &mut Lay) -> Re
 /// The deepest cutting a survey to a set grade allows, in metres.
 const DEEPEST_CUT: f32 = 8.0;
 
-fn survey_by_the_rules(land: &mut World, target: DVec2, gently: bool, lay: &mut Lay) -> Result<(), String> {
+fn survey_by_the_rules(sim: &mut Sim, target: DVec2, gently: bool, lay: &mut Lay) -> Result<(), String> {
     // The line stops this close to the place, in metres: near enough for a terminal at
     // its end to serve it.
     let near = if gently { 800.0 } else { 600.0 };
@@ -690,6 +751,7 @@ fn survey_by_the_rules(land: &mut World, target: DVec2, gently: bool, lay: &mut 
         (&[1.0, 0.7, 0.4], &[0.0, 0.25, -0.25, 0.5, -0.5], &[0.0, 4.0, -4.0, 8.0, -8.0, 12.0, -12.0])
     };
     loop {
+        let land = &sim.land;
         let anchors = land.anchors();
         let Some(from) = anchors
             .iter()
@@ -715,7 +777,9 @@ fn survey_by_the_rules(land: &mut World, target: DVec2, gently: bool, lay: &mut 
                     };
                     let end = proposal.pieces.last().map_or(from.position, |piece| piece.segment.end());
                     let gained = left - end.distance(target);
-                    if !proposal.problems.is_empty() || gained < 40.0 {
+                    // A piece may end on a trestle over water, with no way on from there.
+                    let wet = land.terrain.water_at(end.x, end.y).is_some();
+                    if !proposal.problems.is_empty() || gained < 40.0 || wet {
                         continue;
                     }
                     let score = proposal.crew_days / gained;
@@ -729,8 +793,8 @@ fn survey_by_the_rules(land: &mut World, target: DVec2, gently: bool, lay: &mut 
             return Err(format!("no way on could be surveyed, {left:.0} m short"));
         };
         let laid = match lay {
-            Lay::Plan(plan) => land.plan_proposal(**plan, &proposal).map(|planned| **plan = Some(planned.project)).is_some(),
-            Lay::Order => land.commit(from.anchor, &proposal).is_some(),
+            Lay::Plan(plan) => sim.plan_proposal(**plan, &proposal).map(|planned| **plan = Some(planned.project)).is_some(),
+            Lay::Order => sim.land.commit(from.anchor, &proposal).is_some(),
         };
         if !laid {
             return Err("a clean survey was refused".into());
@@ -746,9 +810,10 @@ const LOOP_WITHIN: f64 = 2500.0;
 /// Plans a passing loop beside open track, as near `about` as one can be had: out from
 /// part-way along a long piece, a few metres aside, and back in further on. The tests of
 /// the simulation look for one in the same way (`lay_loop`).
-fn plan_loop(land: &mut World, about: DVec2) -> Result<ProjectId, String> {
+fn plan_loop(sim: &mut Sim, about: DVec2) -> Result<ProjectId, String> {
     const SHARES: [f64; 3] = [0.3, 0.2, 0.4];
-    let mut places: Vec<_> = land
+    let mut places: Vec<_> = sim
+        .land
         .track
         .edges()
         .filter(|(_, edge)| edge.is_open() && edge.segment.length > LOOP_BESIDE)
@@ -761,31 +826,56 @@ fn plan_loop(land: &mut World, about: DVec2) -> Result<ProjectId, String> {
         for aside in [8.0, -8.0, 10.0, -10.0] {
             for lift in [0.0, 1.0, -1.0, 2.0, -2.0] {
                 let target = segment.point(at) + along * 200.0 + along.perp() * aside;
-                let out = land.propose_from(Attach::Along { edge, at, toward: End::B }, target, lift);
-                let Some(planned) = out.filter(|p| p.problems.is_empty()).and_then(|p| land.plan_proposal(None, &p)) else {
+                let out = sim.land.propose_from(Attach::Along { edge, at, toward: End::B }, target, lift);
+                let Some(planned) = out.filter(|p| p.problems.is_empty()).and_then(|p| sim.plan_proposal(None, &p)) else {
                     continue;
                 };
                 if let Some(free) = planned.built.end
-                    && let Some(start) = land.track.node(free.node).map(|node| node.position)
+                    && let Some(start) = sim.land.track.node(free.node).map(|node| node.position)
                 {
                     for back in [450.0, 550.0, 650.0, 800.0] {
-                        let join = land
+                        let join = sim
+                            .land
                             .track_near(segment.point(at + back), 1.0)
-                            .and_then(|rejoin| land.propose_join(Attach::Node(free), rejoin.arriving_from(start)));
+                            .and_then(|rejoin| sim.land.propose_join(Attach::Node(free), rejoin.arriving_from(start)));
                         if let Some(join) = join.filter(|p| p.problems.is_empty())
-                            && land.plan_proposal(Some(planned.project), &join).is_some()
+                            && sim.plan_proposal(Some(planned.project), &join).is_some()
                         {
                             return Ok(planned.project);
                         }
                     }
                 }
-                if land.discard_project(planned.project).is_err() {
+                if sim.land.discard_project(planned.project).is_err() {
                     return Err("a way out was planned but no way back in".into());
                 }
             }
         }
     }
     Err("no passing loop could be surveyed near there".into())
+}
+
+/// The longest a script waits for a charter, in days.
+const CHARTER_DAYS: usize = 240;
+
+/// Has the arbitrators asked for the land of every owner along a project who has refused, or
+/// was not asked: once all have been, those are the ones who offer nothing that would do.
+/// Only a chartered railway may, so the clock is run until it is one.
+fn take_by_law(sim: &mut Sim, project: ProjectId) -> Result<String, String> {
+    let pieces = sim.land.project(project).map_or(Vec::new(), |p| p.pieces().to_vec());
+    let mut left: Vec<u64> = sim.project_land(project).map_or(Vec::new(), |land| {
+        let unsettled = |lot: &&LotStateView| matches!(lot.state, LandState::Unasked | LandState::Refused);
+        land.lots.iter().filter(unsettled).filter(|lot| lot.award.is_some()).map(|lot| lot.lot).collect()
+    });
+    let (all, mut why) = (left.len(), String::new());
+    for _ in 0..CHARTER_DAYS {
+        left.retain(|lot| sim.take_by_law(&pieces, *lot).map_err(|refusal| why = refusal.0).is_err());
+        if left.is_empty() {
+            return Ok(format!("{all} owners' land is before the arbitrators on {}", sim.date()));
+        }
+        let until = sim.seconds() + 86_400.0;
+        sim.advance(until);
+    }
+    Err(format!("{} of {all} owners' land could not be put to the arbitrators: {why}", left.len()))
 }
 
 /// Runs the clock until every piece of track on order is open. What is only planned is

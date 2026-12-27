@@ -100,6 +100,8 @@ pub enum Requirement {
     Labour(f64),
     /// The market for this output (index into `needs`) does not cover the cost of making it.
     Market(usize),
+    /// Too little water at its site: the share of what it would use that there is.
+    Water(f64),
 }
 
 /// Shares held by one party.
@@ -147,6 +149,8 @@ pub struct SiteStatus {
     /// Goods of its own standing at the station for a train, over and above `stocks`.
     #[serde(default)]
     pub at_station: Vec<(CommodityId, f64)>,
+    /// The share of the water it would use that is to be had there, 0 to 1.
+    pub water: f64,
 }
 
 impl SiteStatus {
@@ -156,7 +160,13 @@ impl SiteStatus {
             staffing,
             stocks: Vec::new(),
             at_station: Vec::new(),
+            water: 1.0,
         }
+    }
+
+    pub fn with_water(mut self, share: f64) -> Self {
+        self.water = share;
+        self
     }
 
     pub fn with_stock(mut self, commodity: CommodityId, quantity: f64, capacity: f64) -> Self {

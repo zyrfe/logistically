@@ -29,8 +29,31 @@ fn gradient(h: u32, x: f32, z: f32) -> f32 {
     }
 }
 
+/// Eight ways that none of the lattice's own lines runs along or across. Where the slopes
+/// at both ends of a lattice line lie square to it the noise is nothing all along it, and
+/// ridges made of it have a dead straight crest there.
+fn turned_gradient(h: u32, x: f32, z: f32) -> f32 {
+    const A: f32 = 1.306_563;
+    const B: f32 = 0.541_196_1;
+    match h & 7 {
+        0 => A * x + B * z,
+        1 => B * x + A * z,
+        2 => -B * x + A * z,
+        3 => -A * x + B * z,
+        4 => -A * x - B * z,
+        5 => -B * x - A * z,
+        6 => B * x - A * z,
+        _ => A * x - B * z,
+    }
+}
+
 /// Perlin noise, roughly in `[-1, 1]`.
 pub fn perlin(x: f64, z: f64, seed: u32) -> f32 {
+    lattice(x, z, seed, gradient)
+}
+
+#[inline(always)]
+fn lattice(x: f64, z: f64, seed: u32, gradient: impl Fn(u32, f32, f32) -> f32) -> f32 {
     let (fx, fz) = (x.floor(), z.floor());
     let (ix, iz) = (fx as i32, fz as i32);
     let (tx, tz) = ((x - fx) as f32, (z - fz) as f32);
@@ -59,9 +82,13 @@ pub fn fbm(x: f64, z: f64, octaves: u32, seed: u32) -> f32 {
 
 /// Layered ridges in `[0, 1]`: sharp crests where the noise crosses zero.
 pub fn ridged(x: f64, z: f64, octaves: u32, seed: u32) -> f32 {
+    ridges(x, z, octaves, |x, z, octave| perlin(x, z, seed.wrapping_add(octave * 173)))
+}
+
+fn ridges(x: f64, z: f64, octaves: u32, noise: impl Fn(f64, f64, u32) -> f32) -> f32 {
     let (mut sum, mut amplitude, mut total, mut scale) = (0.0, 1.0, 0.0, 1.0);
     for octave in 0..octaves {
-        let n = 1.0 - perlin(x * scale, z * scale, seed.wrapping_add(octave * 173)).abs();
+        let n = 1.0 - noise(x * scale, z * scale, octave).abs();
         sum += amplitude * n * n;
         total += amplitude;
         amplitude *= 0.5;
@@ -84,7 +111,7 @@ pub struct Generator {
 }
 
 /// Bends the coordinates a little so features do not line up with the axes.
-fn bend(x: f64, z: f64, s: u32) -> (f64, f64) {
+pub(crate) fn bend(x: f64, z: f64, s: u32) -> (f64, f64) {
     (
         x + 900.0 * f64::from(fbm(x / 6000.0, z / 6000.0, 2, s ^ 0x11)),
         z + 900.0 * f64::from(fbm(x / 6000.0 + 31.7, z / 6000.0 - 12.3, 2, s ^ 0x12)),
@@ -107,13 +134,18 @@ pub(crate) fn home_shape(wx: f64, wz: f64, s: u32) -> f32 {
 }
 
 /// The land away from home, in bent coordinates.
-fn country_shape(country: Point, wx: f64, wz: f64, s: u32) -> f32 {
+fn country_shape(country: Point, wx: f64, wz: f64, s: u32, open: bool) -> f32 {
     // The same hills as home's, so that where the two meet they are one landscape. They
     // stand mostly above the grid's height, which is that of the valley floors.
     let hills = fbm(wx / 3500.0, wz / 3500.0, 4, s ^ 0x03) + 0.3;
     let detail = fbm(wx / 500.0, wz / 500.0, 3, s ^ 0x04);
     let crags = if country.crags > 0.5 {
-        let ridge = ridged(wx / 7000.0, wz / 7000.0, 5, s ^ 0x05);
+        let (x, z) = (wx / 7000.0, wz / 7000.0);
+        let ridge = if open {
+            ridges(x, z, 5, |x, z, octave| lattice(x, z, (s ^ 0x05).wrapping_add(octave * 173), turned_gradient))
+        } else {
+            ridged(x, z, 5, s ^ 0x05)
+        };
         country.crags * ridge * ridge
     } else {
         0.0
@@ -126,8 +158,8 @@ impl Generator {
     /// included, with none of the old formula.
     pub fn open_height(&self, x: f64, z: f64) -> f32 {
         let s = self.seed;
-        let (wx, wz) = bend(x, z, s);
-        country_shape(relief::with(s, true, |relief| relief.at(wx, wz)), wx, wz, s)
+        let (country, wx, wz) = relief::with(s, true, |relief| relief.open_at(x, z));
+        country_shape(country, wx, wz, s, true)
     }
 
     pub fn height(&self, x: f64, z: f64) -> f32 {
@@ -148,7 +180,7 @@ impl Generator {
                 return home_shape(wx, wz, s);
             }
         }
-        let country = country_shape(country, wx, wz, s);
+        let country = country_shape(country, wx, wz, s, false);
         if own >= 1.0 {
             return country;
         }
@@ -183,6 +215,23 @@ mod tests {
                     for byte in land.height(x, z).to_bits().to_le_bytes() {
                         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
                     }
+                }
+            }
+            assert_eq!(hash, was, "seed {seed}");
+        }
+    }
+
+    /// The whole map of a bare game, home and the country round it, hashed the same way
+    /// before the open country's grid was bent. Bare games are saved on it.
+    #[test]
+    fn a_bare_game_s_whole_country_is_what_it_was_to_the_last_bit() {
+        for (seed, was) in [(1870, 0xB5DB_7DAF_9F2B_2DAB), (7, 0x5FB3_841C_83F1_BE65), (42, 0xEB1C_0565_32DD_3E57u64)] {
+            let land = Generator { seed };
+            let mut hash = 0xCBF2_9CE4_8422_2325u64;
+            for iz in -400..=400 {
+                for ix in -400..=400 {
+                    let (x, z) = (f64::from(ix) * 1297.3 + 0.37 * f64::from(iz), f64::from(iz) * 1301.9);
+                    hash = (hash ^ u64::from(land.height(x, z).to_bits())).wrapping_mul(0x0100_0000_01B3);
                 }
             }
             assert_eq!(hash, was, "seed {seed}");

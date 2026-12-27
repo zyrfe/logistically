@@ -3,12 +3,16 @@
 mod common;
 
 use common::*;
-use logistically_core::Span;
-use logistically_sim::Bought;
+use logistically_core::{Money, Span};
+use logistically_sim::{Bought, Simulation, Stop};
 
 #[test]
 fn a_company_town_brings_hands_to_a_remote_quarry_and_it_produces() {
-    let mut sim = new_game();
+    // A map whose quarry an easy line can be laid to, and money enough to lay it.
+    let seed = 1;
+    let mut land = Simulation::opening_land(seed, 1870);
+    land.company.funds = Money::dollars(1_000_000.0);
+    let mut sim = Simulation::on(land, seed);
     let quarry = sim.works_sites("quarry")[0];
     sim.run_for(Span::days(40));
     let ask = sim.proposals().into_iter().find(|p| p.business == Some(quarry)).unwrap();
@@ -19,7 +23,22 @@ fn a_company_town_brings_hands_to_a_remote_quarry_and_it_produces() {
     let view = sim.towns().into_iter().find(|t| t.id == town).unwrap();
     assert_eq!(view.kind, "Company town");
 
+    // It has its rate and somewhere for its men to live, but no line: it does not open.
+    run_days(&mut sim, 60);
+    let site = sim.site_view(quarry).unwrap();
+    assert_eq!(site.state, "Prospect", "{:?}", site.why);
+
+    let (at, home) = (site_at(&sim, quarry), sim.land.home);
+    assert!(survey_line(&mut sim.land, at, 0.025), "a way to the quarry can be surveyed");
+    finish_track(&mut sim);
+    let ends = [at, home].map(|p| terminal_near(&mut sim, p));
+    let train = sim.line.works_train.unwrap();
+    let stone = sim.commodity("limestone").unwrap();
+    sim.set_service(train, vec![Stop::load_at(ends[0], &[stone], false), Stop::unload_at(ends[1])]).unwrap();
     run_days(&mut sim, 150);
+    // The company's own goods train brings the men out, so the houses do not wait for the road.
+    let housed = sim.towns().into_iter().find(|t| t.id == town).unwrap().population;
+    assert!(housed > 300.0, "{housed} people in a hundred houses");
     let site = sim.site_view(quarry).unwrap();
     assert!(matches!(site.state.as_str(), "Working" | "Struggling" | "Idle"), "{}: {:?}", site.state, site.why);
     let limestone = sim.commodity("limestone").unwrap();
@@ -27,8 +46,7 @@ fn a_company_town_brings_hands_to_a_remote_quarry_and_it_produces() {
     assert!(made > 100.0, "limestone quarried: {made}");
     let people = sim.towns().into_iter().find(|t| t.id == town).unwrap().population;
     assert!(people > 50.0, "the company town has {people} people");
-    // Rent and store takings come in from the people living there: no railway runs yet,
-    // so it is the only money coming in from outside.
+    // Rent and store takings come in from the people living there.
     let rent: logistically_core::Money = sim
         .economy
         .ledger()

@@ -2,7 +2,7 @@
 //! through it, and what the cutting costs.
 //! `cargo run --release -p logistically_sim --example watercourses`
 use glam::DVec2;
-use logistically_land::watercourses::{Watercourses, tuning};
+use logistically_land::watercourses::{RiverMouth, RiverPoint, Watercourses, tuning};
 use logistically_land::{Terrain, WORLD_HALF};
 use logistically_region::hydrology::{Hydrology, Rules};
 use logistically_sim::country::surveyed_water;
@@ -16,12 +16,14 @@ fn spread(mut v: Vec<f32>) -> String {
 }
 
 fn main() {
+    // With "preview", as surveyed for a quick look at a map.
+    let rules = if std::env::args().any(|a| a == "preview") { Rules::preview() } else { Rules::default() };
     for seed in if std::env::args().any(|a| a == "worst") { vec![1870] } else { vec![1870, 7, 42] } {
         let sim = logistically_sim::Simulation::new(seed, 1870);
         let open = Terrain::open(seed);
         open.height_at(0.0, 0.0);
         let start = Instant::now();
-        let survey = Hydrology::survey(&open, sim.climate(), WORLD_HALF, &Rules::default());
+        let survey = Hydrology::survey(&open, sim.climate(), WORLD_HALF, &rules);
         let surveyed = start.elapsed().as_secs_f64();
         let (rivers, lakes) = surveyed_water(&survey);
         let start = Instant::now();
@@ -31,6 +33,20 @@ fn main() {
         println!("  {} rivers, {} points, {:.0} km, {} lakes", waters.rivers().len(), points().count(), waters.rivers().iter().map(|r| r.points.last().unwrap().along).sum::<f64>() / 1000.0, waters.lakes().len());
         let heads: Vec<f64> = waters.rivers().iter().map(|r| r.points[0].surveyed).filter(|s| *s > 500.0).collect();
         println!("  {} rise below a crest the survey did not see, {:.0} km in all, {:.1} km at most", heads.len(), heads.iter().sum::<f64>() / 1000.0, heads.iter().copied().fold(0.0, f64::max) / 1000.0);
+        let off_line = |at: DVec2, line: &[RiverPoint]| {
+            line.windows(2).map(|w| {
+                let run = w[1].at - w[0].at;
+                at.distance(w[0].at + run * ((at - w[0].at).dot(run) / run.length_squared()).clamp(0.0, 1.0))
+            }).fold(f64::MAX, f64::min)
+        };
+        for (n, (river, surveyed)) in waters.rivers().iter().zip(&rivers).enumerate() {
+            let RiverMouth::River(parent) = surveyed.mouth else { continue };
+            let (end, into) = (river.points.last().unwrap(), &waters.rivers()[parent]);
+            let off = off_line(end.at, &into.points);
+            if off > 1.0 {
+                println!("  river {n} ends {off:.0} m from river {parent}, in {:?}, on ground at {:.1} m; that one in {:?}, {:.0} m from its own mouth", river.mouth, end.ground, into.mouth, end.at.distance(into.points.last().unwrap().at));
+            }
+        }
         println!("  before: {}", spread(rivers.iter().flat_map(|r| &r.points).map(|p| open.height_at(p.at.x, p.at.y) - (p.bank - p.depth + p.usual)).collect()));
         println!("  after:  {}", spread(points().map(|p| p.cut()).collect()));
         let deep: Vec<_> = points().filter(|p| p.cut() > tuning::GORGE).collect();
@@ -97,15 +113,14 @@ fn main() {
         // Cost, over 64 by 64 samples.
         let time = |at: DVec2, land: &Terrain| {
             let (x, z) = ((at.x / 2.0) as i32 - 32, (at.y / 2.0) as i32 - 32);
-            let start = Instant::now();
-            let mut sum = 0.0;
-            for _ in 0..20 {
-                for i in 0..64 * 64 {
-                    sum += land.untouched_sample(x + i % 64, z + i / 64);
-                }
-            }
-            assert!(sum.is_finite());
-            start.elapsed().as_nanos() as f64 / (20.0 * 4096.0)
+            // The quickest of many, for whatever else the machine is doing.
+            let once = |_| {
+                let start = Instant::now();
+                let sum: f32 = (0..64 * 64).map(|i| land.untouched_sample(x + i % 64, z + i / 64)).sum();
+                assert!(sum.is_finite());
+                start.elapsed().as_nanos() as f64 / 4096.0
+            };
+            (0..200).map(once).fold(f64::MAX, f64::min)
         };
         let dry = (0..).map(|k| DVec2::new(f64::from(k) * 3_000.0, 40_000.0)).find(|at| !waters.touches(*at, 100.0) && open.height_at(at.x, at.y) > 0.0).unwrap();
         let wide = |low: f32, high: f32| points().find(|p| p.width > low && p.width < high).map(|p| p.at);

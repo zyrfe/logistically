@@ -542,7 +542,7 @@ pub fn carry_out(deed: Deed, desk: &mut Desk, sim: &mut Sim) -> String {
             }
             None => "The company has not the money in hand for that outfit.".into(),
         },
-        Deed::BuyBusiness(_) | Deed::CompanyTown(_) => String::new(),
+        Deed::BuyBusiness(_) | Deed::CompanyTown(..) => String::new(),
     }
 }
 
@@ -1202,6 +1202,8 @@ fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, pro
         }
         Tab::Crews => out.extend(crews_tab(sim, desk, project, estimate)),
     }
+    // Said beside the button that would set them waiting.
+    out.extend(dealings.filter(|_| open).and_then(|land| land.board_words()).map(|words| Block::Text(Words::toned(words, Tone::Warn))));
     out.extend(closing(sim, selection, tool, project));
     out
 }

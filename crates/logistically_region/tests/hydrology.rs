@@ -1,7 +1,7 @@
 //! Rivers and lakes on made-up ground under made-up skies.
 use glam::DVec2;
 use logistically_core::{Conditions, GameTime, Ground, Normals, Sky};
-use logistically_region::hydrology::{CoursePoint, Hydrology, LakeKind, Mouth, Rise, Rules, Watercourse};
+use logistically_region::hydrology::{Body, CoursePoint, Fitted, FittedLake, FittedMouth, FittedPoint, Hydrology, LakeKind, Mouth, Rise, RiverId, Rules, Watercourse};
 use logistically_region::{WaterKind, Waters};
 
 /// The same climate everywhere, colder with height.
@@ -301,7 +301,7 @@ fn sources_come_nearest_first_and_each_water_once() {
             (p[0].at + run * ((at - p[0].at).dot(run) / run.length_squared()).clamp(0.0, 1.0)).distance(at)
         });
         let slow = slow.fold(f64::MAX, f64::min);
-        let quick = near.iter().find(|n| matches!(n.body, logistically_region::hydrology::Body::River { .. })).map(|n| n.distance);
+        let quick = near.iter().find(|n| matches!(n.body, Body::River { .. })).map(|n| n.distance);
         if slow <= 12_000.0 {
             assert!(quick.is_some_and(|q| (q - slow).abs() < 1e-6), "{quick:?} {slow}");
             some += 1;
@@ -325,6 +325,319 @@ fn a_map_wholly_under_the_sea_or_wholly_flat_is_no_trouble() {
     let flat = survey(&|_: f64, _: f64| 10.0f32, &wet());
     assert!(!flat.is_water(DVec2::new(100.0, 100.0)) || !flat.rivers().is_empty());
     assert!(flat.crossings(DVec2::ZERO, DVec2::ZERO).is_empty());
+}
+
+/// Every river led through other places, drawn at a finer grain with its bends, starting so
+/// many metres lower down, and its own banks two metres lower.
+fn led(water: &Hydrology, head: f64, spacing: f64, to: &dyn Fn(DVec2) -> DVec2) -> Vec<Fitted> {
+    let lead = |river: &Watercourse| {
+        let head = head.min(river.length() * 0.3);
+        let parts = ((river.length() - head) / spacing).ceil().max(1.0) as usize;
+        let point = |k: usize| {
+            let surveyed = head + (river.length() - head) * k as f64 / parts as f64;
+            let old = river.at(surveyed);
+            FittedPoint { at: to(old.at), surveyed, bed: old.bed - 2.0, bank: old.bank - 2.0, width: old.width }
+        };
+        Fitted { id: river.id, points: (0..=parts).map(point).collect(), mouth: FittedMouth::AsSurveyed }
+    };
+    water.rivers().iter().map(lead).collect()
+}
+
+/// Everything the general questions answer over a spread of places and lines.
+fn answers(water: &Hydrology) -> String {
+    let place = |k: i64| DVec2::new((k * 7919 % 80_000) as f64 - HALF, (k * 6101 % 80_000) as f64 - HALF);
+    let mut all = format!("{:?} {:?}", water.rivers(), water.lakes());
+    for k in 0..300 {
+        let (at, to) = (place(k), place(k + 1));
+        let crossings = water.crossings(at, to);
+        let fords: Vec<_> = crossings.iter().map(|c| water.ford_depth(c)).collect();
+        all += &format!("{:?} {crossings:?} {fords:?} {:?} {:?} {}", water.sources(at, 9000.0), water.nearest_river(at, 9000.0), water.ice(at), water.is_water(at));
+    }
+    all
+}
+
+#[test]
+fn a_river_led_through_another_place_is_met_there_and_not_where_it_was() {
+    let aside = DVec2::new(600.0, 0.0);
+    // Wet enough that the trunk is open water.
+    let before = survey(&valley, &Climate::steady(8.0, 400.0));
+    let mut after = before.clone();
+    assert_eq!(after.refit(&led(&before, 0.0, 90.0, &|at| at + aside)), []);
+
+    let trunk = &before.rivers()[0];
+    let old = trunk.at(trunk.length() * 0.8);
+    assert!(before.is_water(old.at) && !before.is_water(old.at + aside));
+    assert!(!after.is_water(old.at) && after.is_water(old.at + aside));
+
+    let across = DVec2::new(3000.0, 0.0);
+    // The river may wind over the line more than once.
+    let met = |water: &Hydrology, place: DVec2| {
+        let met = water.crossings(old.at - across, old.at + across);
+        met.into_iter().min_by(|a, b| a.at.distance(place).total_cmp(&b.at.distance(place))).expect("the river is met")
+    };
+    let (was, is) = (met(&before, old.at), met(&after, old.at + aside));
+    assert!(was.at.distance(old.at) < 1.0 && is.at.distance(old.at + aside) < 1.0, "{was:?} {is:?}");
+    assert!((is.along - was.along - 600.0).abs() < 1.0);
+    assert_eq!((is.flow, after.ice(is.at)), (was.flow, before.ice(is.at)));
+    assert!((is.depth.mean() - was.depth.mean()).abs() < 0.01);
+    assert!((after.ford_depth(&is).mean() - before.ford_depth(&was).mean()).abs() < 0.01);
+
+    let (id, along) = after.nearest_river(old.at + aside, 100.0).expect("it is there");
+    let found = after.river(id).expect("which exists").at(along);
+    assert_eq!(id, trunk.id);
+    assert!(found.at.distance(old.at + aside) < 1.0 && (found.bank - (old.bank - 2.0)).abs() < 0.01, "{found:?} {old:?}");
+    let source = after.sources(old.at, 5000.0).into_iter().find(|s| s.flow == is.flow).expect("a source");
+    assert!((source.distance - 600.0).abs() < 60.0, "{source:?}");
+}
+
+#[test]
+fn rivers_keep_their_water_when_their_lines_are_moved() {
+    // Brooks count as rivers here, so that many join.
+    let rules = Rules { river_flow: 0.1, shortest: 1000.0, ..rules() };
+    let before = Hydrology::survey(&hills, &Climate { temperature: seasons(), precipitation: [45.0; 12] }, HALF, &rules);
+    let mut after = before.clone();
+    let bend = |at: DVec2| at + DVec2::new((at.y / 900.0).sin(), (at.x / 700.0).cos()) * 250.0;
+    let lines = led(&before, 3000.0, 90.0, &bend);
+    assert_eq!(after.refit(&lines), []);
+    assert_eq!(after.lakes(), before.lakes());
+    assert_eq!(after.rivers().len(), before.rivers().len());
+    let mut meetings = 0;
+    for ((old, new), line) in before.rivers().iter().zip(after.rivers()).zip(&lines) {
+        assert_eq!((new.id, new.rise, new.seasonal()), (old.id, old.rise, old.seasonal()));
+        for (point, fitted) in new.points.iter().zip(&line.points) {
+            let was = old.at(fitted.surveyed);
+            assert_eq!((point.flow, point.bank_full, point.depth), (was.flow, was.bank_full, was.depth));
+            assert!(new.at(point.along).at.distance(point.at) < 1e-6);
+        }
+        assert!(new.points.windows(2).all(|p| p[1].bed <= p[0].bed && p[1].bank <= p[0].bank && p[1].along >= p[0].along));
+        assert!(new.joined_by.windows(2).all(|p| p[0].1 <= p[1].1));
+        // Whatever joined it still does, on the line where it now is.
+        let names = |r: &Watercourse| { let mut all: Vec<RiverId> = r.joined_by.iter().map(|j| j.0).collect(); all.sort(); all };
+        assert_eq!(names(old), names(new));
+        for (id, along) in &new.joined_by {
+            let other = after.river(*id).expect("which exists");
+            assert_eq!(other.mouth, Mouth::River { id: new.id, along: *along });
+            assert!(other.points[other.points.len() - 1].at.distance(new.at(*along).at) < 0.5);
+            meetings += 1;
+        }
+    }
+    assert!(meetings > 10, "{meetings}");
+}
+
+#[test]
+fn a_river_left_out_is_led_to_the_one_it_joins() {
+    let before = survey(&hills, &wet());
+    let parent = before.rivers().iter().max_by_key(|r| r.joined_by.len()).expect("rivers");
+    let mut after = before.clone();
+    let mut lines = led(&before, 0.0, 200.0, &|at| at + DVec2::new(300.0, 200.0));
+    lines.retain(|l| l.id == parent.id);
+    after.refit(&lines);
+    let new = after.river(parent.id).expect("which exists");
+    assert!(!new.joined_by.is_empty());
+    for (id, along) in &new.joined_by {
+        let (old, other) = (before.river(*id).expect("exists"), after.river(*id).expect("exists"));
+        let last = old.points.len() - 1;
+        assert_eq!(old.points[..last], other.points[..last]);
+        assert!(other.points[last].at.distance(new.at(*along).at) < 0.5);
+    }
+}
+
+#[test]
+fn a_survey_never_refitted_answers_as_before() {
+    let sky = Climate { temperature: seasons(), precipitation: [70.0; 12] };
+    let water = survey(&hills, &sky);
+    let mut left = water.clone();
+    // Nothing to move, and nothing that can be: a river there is none of, one with a single
+    // point, and one with a point that is not a number.
+    assert_eq!(left.refit(&[]), []);
+    let good = led(&water, 0.0, 500.0, &|at| at);
+    let mut short = good[0].clone();
+    short.points.truncate(1);
+    let mut broken = good[1].clone();
+    broken.points[1].at.x = f64::NAN;
+    let unknown = Fitted { id: RiverId(1_000_000), ..good[0].clone() };
+    assert_eq!(left.refit(&[unknown, short, broken]), [RiverId(1_000_000), RiverId(0), RiverId(1)]);
+    assert_eq!(answers(&left), answers(&water));
+
+    // The same lines twice over give the same country; a river named twice is moved once.
+    let (mut a, mut b) = (water.clone(), water.clone());
+    let lines = led(&water, 2000.0, 120.0, &|at| at + DVec2::new(200.0, -150.0));
+    let mut twice = lines.clone();
+    twice.push(good[0].clone());
+    assert_eq!((a.refit(&lines), b.refit(&twice)), (vec![], vec![RiverId(0)]));
+    assert_eq!(answers(&a), answers(&b));
+    assert_ne!(answers(&a), answers(&water));
+}
+
+/// Of the rivers that join another well below its spring, the one with the most water.
+fn greatest_joiner(water: &Hydrology) -> (RiverId, RiverId, f64) {
+    let joins = water.rivers().iter().filter_map(|r| match r.mouth {
+        Mouth::River { id, along } => Some((r, id, along)),
+        _ => None,
+    });
+    let (river, parent, along) = joins
+        .max_by(|a, b| a.0.at(a.0.length()).flow.mean().total_cmp(&b.0.at(b.0.length()).flow.mean()))
+        .expect("some river joins another");
+    (river.id, parent, along)
+}
+
+#[test]
+fn a_river_that_comes_to_the_sea_first_no_longer_feeds_the_one_it_was_to_join() {
+    let rules = Rules { river_flow: 0.1, shortest: 1000.0, ..rules() };
+    let before = Hydrology::survey(&hills, &wet(), HALF, &rules);
+    let (id, parent, joined) = greatest_joiner(&before);
+    let mut lines = led(&before, 0.0, 100.0, &|at| at);
+    // It ends half way.
+    let line = &mut lines[id.0 as usize];
+    line.points.truncate(line.points.len() / 2);
+    line.mouth = FittedMouth::Sea;
+    let end = line.points[line.points.len() - 1].at;
+    let mut after = before.clone();
+    assert_eq!(after.refit(&lines), []);
+
+    let river = after.river(id).expect("it is still there");
+    assert_eq!((river.mouth, river.points[river.points.len() - 1].at), (Mouth::Sea, end));
+    let (old, new) = (before.river(parent).expect("exists"), after.river(parent).expect("exists"));
+    assert!(old.joined_by.iter().any(|j| j.0 == id) && new.joined_by.iter().all(|j| j.0 != id));
+    let brought = before.river(id).map(|r| r.at(r.length()).flow.mean()).expect("exists");
+    assert_eq!(old.at(joined - 600.0).flow, new.at(joined - 600.0).flow);
+    // All of it is missing from there to the sea, through whatever the parent runs into.
+    let (mut at, mut looked) = (Some((parent, joined + 200.0)), 0);
+    while let Some((id, along)) = at {
+        let (old, new) = (before.river(id).expect("exists"), after.river(id).expect("exists"));
+        for place in [along, old.length()] {
+            let lost = old.at(place).flow.mean() - new.at(place).flow.mean();
+            assert!((lost / brought - 1.0).abs() < 0.02, "{lost} of {brought}");
+            looked += 1;
+        }
+        at = if let Mouth::River { id, along } = old.mouth { Some((id, along + 200.0)) } else { None };
+    }
+    assert!(looked > 1);
+    // The parent is met as before, and the old way to it no more.
+    let old_way = before.river(id).map(|r| r.at(r.length() * 0.75).at).expect("exists");
+    assert!(before.nearest_river(old_way, 50.0).is_some_and(|r| r.0 == id));
+    assert!(after.nearest_river(old_way, 50.0).is_none_or(|r| r.0 != id));
+}
+
+#[test]
+fn a_river_that_no_longer_reaches_a_lake_is_missed_below_its_outlet() {
+    let rules = Rules { river_flow: 0.1, shortest: 1000.0, ..rules() };
+    let before = Hydrology::survey(&bowl, &wet(), HALF, &rules);
+    let lake = &before.lakes()[0];
+    let outlet = lake.outlet.expect("a river leaves it");
+    let id = lake.fed_by[0];
+    let mut lines = led(&before, 0.0, 200.0, &|at| at);
+    lines[id.0 as usize].mouth = FittedMouth::Sea;
+    let mut after = before.clone();
+    after.refit(&lines);
+    let brought = before.river(id).map(|r| r.at(r.length()).flow.mean()).expect("exists");
+    let new = &after.lakes()[0];
+    assert!(!new.fed_by.contains(&id) && new.outlet == Some(outlet));
+    assert!(((lake.outflow.mean() - new.outflow.mean()) / brought - 1.0).abs() < 0.02);
+    let leaves = |water: &Hydrology| water.river(outlet).expect("exists").points[0].flow.mean();
+    assert!(((leaves(&before) - leaves(&after)) / brought - 1.0).abs() < 0.05, "{} {} {brought}", leaves(&before), leaves(&after));
+}
+
+#[test]
+fn a_lake_lies_within_its_new_shore_and_nowhere_else() {
+    let before = survey(&bowl, &wet());
+    let old = before.lakes()[0].clone();
+    // Round, lower by 80 m, with an island in it.
+    let circle = |middle: DVec2, radius: f64, points: usize| -> Vec<DVec2> {
+        (0..points).map(|k| middle + DVec2::from_angle(k as f64 / points as f64 * std::f64::consts::TAU) * radius).collect()
+    };
+    let level = old.level - 80.0;
+    let middle = DVec2::new(300.0, -200.0);
+    let (radius, isle) = (14_000.0, DVec2::new(6000.0, 0.0));
+    let mut island = circle(isle, 1500.0, 90);
+    island.reverse();
+    let mut after = before.clone();
+    let new = FittedLake { id: old.id, level, shore: vec![circle(middle, radius, 900), island] };
+    assert_eq!(after.refit_lakes(&[new.clone()], &bowl), []);
+
+    let lake = &after.lakes()[0];
+    assert_eq!((lake.level, lake.kind, lake.outlet, &lake.fed_by, lake.outflow), (level, old.kind, old.outlet, &old.fed_by, old.outflow));
+    assert!((lake.area / (std::f64::consts::PI * (radius * radius - 1500.0 * 1500.0)) - 1.0).abs() < 0.001);
+    assert!((lake.floor - 300.0).abs() < 1.0 && lake.at.length() < 1000.0, "{} at {}", lake.floor, lake.at);
+    assert!((lake.depth.most() - (level - lake.floor)).abs() < 0.01 && lake.volume > 0.0);
+    for k in 0..4000 {
+        let at = DVec2::new((k * 7919 % 50_000) as f64 - 25_000.0, (k * 6101 % 50_000) as f64 - 25_000.0);
+        let off = (at.distance(middle) - radius).abs().min((at.distance(isle) - 1500.0).abs());
+        let within = at.distance(middle) < radius && at.distance(isle) > 1500.0;
+        let near = after.near(at, 200.0).into_iter().any(|n| n.body == Body::Lake(old.id));
+        assert!(off < 5.0 || near == (within || off < 200.0), "{at}");
+        // A river may run where the lake was.
+        assert!(off < 5.0 || !within || after.is_water(at), "{at}");
+        assert!(off < 5.0 || within || !after.is_water(at) || after.nearest_river(at, 500.0).is_some(), "{at}");
+    }
+    // A line over it meets it on either side of the island.
+    let met = after.crossings(DVec2::new(-20_000.0, 10.0), DVec2::new(20_000.0, 10.0));
+    let lakes: Vec<_> = met.iter().filter(|c| c.kind == WaterKind::Lake).collect();
+    assert_eq!(lakes.len(), 2, "{met:?}");
+    assert!((lakes[0].width.mean() - 18_200.0).abs() < 30.0 && lakes[0].depth.mean() > 50.0, "{:?}", lakes[0]);
+    assert!((lakes[1].width.mean() - 6800.0).abs() < 30.0);
+
+    let mut again = after.clone();
+    let broken = FittedLake { shore: vec![vec![DVec2::ZERO; 2]], ..new.clone() };
+    let unknown = FittedLake { id: logistically_region::hydrology::LakeId(99), ..new.clone() };
+    assert_eq!(again.refit_lakes(&[broken, unknown], &bowl), [old.id, logistically_region::hydrology::LakeId(99)]);
+    assert_eq!(answers(&again), answers(&after));
+}
+
+#[test]
+fn a_line_taken_in_steps_that_join_on_a_river_meets_it_once() {
+    let mut water = survey(&hills, &wet());
+    let bend = |at: DVec2| at + DVec2::new((at.y / 900.0).sin(), (at.x / 700.0).cos()) * 250.0;
+    water.refit(&led(&water, 0.0, 90.0, &bend));
+    let mut looked = 0;
+    for river in water.rivers() {
+        for k in 1..(river.length() / 300.0) as usize {
+            let at = river.at(k as f64 * 300.0).at;
+            let across = DVec2::from_angle(k as f64 * 2.4) * 300.0;
+            let (from, to) = (at - across, at + across);
+            let count = |a: DVec2, b: DVec2| water.crossings(a, b).iter().filter(|c| c.kind == WaterKind::River).count();
+            // The middle joint is on the river, as nearly as numbers have it.
+            let joints: Vec<DVec2> = (0..=12).map(|i| from.lerp(to, i as f64 / 12.0)).collect();
+            let steps: usize = joints.windows(2).map(|p| count(p[0], p[1])).sum();
+            // The joints of the steps are rounded too, so a line may pass just by a bend;
+            // but never by a river that its two ends lie on either side of.
+            let whole = count(from, to);
+            assert!(steps % 2 == whole % 2 && steps >= 1, "{steps} in steps and {whole} at once at {at}");
+            looked += 1;
+        }
+    }
+    assert!(looked > 300, "{looked}");
+}
+
+/// Run as the timing below.
+#[test]
+#[ignore = "takes seconds; prints how long it takes to move every river of the whole map"]
+fn every_river_moved_in_good_time() {
+    let sky = Climate { temperature: seasons(), precipitation: [70.0; 12] };
+    let before = Hydrology::survey(&hills, &sky, 524_288.0, &Rules::default());
+    let bend = |at: DVec2| at + DVec2::new((at.y / 900.0).sin(), (at.x / 700.0).cos()) * 250.0;
+    let lines = led(&before, 1000.0, 75.0, &bend);
+    let mut after = before.clone();
+    let start = std::time::Instant::now();
+    after.refit(&lines);
+    let took = start.elapsed().as_secs_f64();
+    let points = |w: &Hydrology| w.rivers().iter().map(|r| r.points.len()).sum::<usize>();
+    println!("{:.3} s for {} rivers, {} points before, {} after", took, before.rivers().len(), points(&before), points(&after));
+    for (name, water) in [("before", &before), ("after", &after)] {
+        let start = std::time::Instant::now();
+        let mut met = 0;
+        for k in 0..100_000i64 {
+            let at = DVec2::new((k * 7919 % 1_000_000) as f64 - 500_000.0, (k * 610_153 % 1_000_000) as f64 - 500_000.0);
+            met += water.crossings(at, at + DVec2::new(1500.0, 900.0)).len();
+        }
+        let crossings = start.elapsed().as_secs_f64();
+        let start = std::time::Instant::now();
+        for k in 0..100_000i64 {
+            let at = DVec2::new((k * 7919 % 1_000_000) as f64 - 500_000.0, (k * 610_153 % 1_000_000) as f64 - 500_000.0);
+            met += usize::from(water.nearest_river(at, 3000.0).is_some()) + usize::from(water.is_water(at));
+        }
+        println!("{name}: a crossing {:.1} us, near and is_water {:.1} us, {met} met", crossings * 10.0, start.elapsed().as_secs_f64() * 10.0);
+    }
 }
 
 /// Run in release: `cargo test -p logistically_region --release --test hydrology -- --ignored --nocapture`.

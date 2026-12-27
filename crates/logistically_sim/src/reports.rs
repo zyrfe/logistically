@@ -277,6 +277,11 @@ const PHRASES: &[(&str, NewsKind, Weight)] = {
     use Weight::*;
     &[
         ("receivership", Money, Trouble),
+        ("is short of water", Towns, Trouble),
+        ("water mains", Towns, Notable),
+        ("held back for want of water", Business, Trouble),
+        ("The tank at", Trains, Trouble),
+        ("has run out of water", Trains, Trouble),
         ("No land is to be had from", Towns, Trouble),
         ("who will not deal.", Towns, Trouble),
         ("and is bound no longer", Towns, Trouble),

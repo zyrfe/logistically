@@ -641,3 +641,27 @@ fn a_works_given_more_plant_of_the_same_kind_makes_more_and_wants_more_hands() {
     assert_eq!(mill.workers(), (f64::from(hands) * 1.5).round() as u32);
     assert_eq!(mill.mix()[0].1 + mill.mix().iter().skip(1).map(|m| m.1).sum::<f64>(), 1.0, "it still makes what it made");
 }
+
+#[test]
+fn a_works_short_of_water_makes_what_it_has_water_for_and_says_so() {
+    let run = |water: f64, staff: f64| {
+        let mut w = World::new();
+        let mut mill = w.build("sawmill", 0, None);
+        let recipe = w.recipe("saw_lumber");
+        mill.run_only(recipe).unwrap();
+        w.fill(&mill, "logs", 1e6, 1e6);
+        w.fill(&mill, "lumber", 0.0, 1e6);
+        mill.set_water(water);
+        let report = mill.advance(day(10.0), staff, &mut w.stocks).unwrap();
+        assert!(close(report.ran + report.lost.iter().map(|l| l.1).sum::<f64>(), 10.0), "{report:?}");
+        report
+    };
+    let report = run(0.3, 1.0);
+    assert!(close(report.ran, 3.0) && close(lost(&report, Cause::Water), 7.0), "{report:?}");
+    assert_eq!(report.stalls, vec![Stall::ShortOfWater]);
+    // Half the hands could use only half the water anyway.
+    let report = run(0.6, 0.5);
+    assert!(close(report.ran, 5.0) && lost(&report, Cause::Water) == 0.0 && report.stalls.is_empty(), "{report:?}");
+    let report = run(0.0, 1.0);
+    assert!(report.idle && close(lost(&report, Cause::Water), 10.0), "{report:?}");
+}

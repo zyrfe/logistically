@@ -5,7 +5,8 @@
 //! when it changes ([`show`]), so what is on a page can be read in one place and a button
 //! never goes away under the pointer. Buttons carry an [`Ask`], carried out by [`act`].
 //! Making a country and reading a saved game are done on a thread of their own
-//! ([`Errand`]); when one is ready, [`arrive`] puts it in place of the world there is.
+//! ([`Errand`]), its towns and roads and all, which takes a minute; the page says how far it
+//! has got, and when it is ready [`arrive`] puts it in place of the world there is.
 //!
 //! While a page is open the game behind it hears no key and no click: [`hear`] takes them
 //! first and leaves none. Esc opens the menu when the game has no other use for it. A
@@ -13,9 +14,9 @@
 //! `keys.clear_just_pressed(KeyCode::Escape)`, and the menu then stays shut.
 use crate::{
     Launch,
-    camera::{MainCamera, Rig},
+    camera::{self, MainCamera, Rig},
     country::{self, Country},
-    founding::{Founding, Groundworks},
+    founding::{self, Drawn, Founding, Groundworks, Laid, Waiting},
     map::portrait::{self, Portrait},
     origin::Pose,
     palette, saves,
@@ -35,7 +36,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use logistically_sim::Simulation;
+use logistically_sim::{Grain, Simulation};
 use std::{
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
@@ -65,8 +66,6 @@ const BACKDROP_TURN: f32 = 0.7;
 const ASIDE: f32 = 190.0;
 const WANDER: f32 = 40.0;
 const WANDER_RATE: f32 = 0.05;
-/// The camera at the start of a game: distance, yaw and pitch.
-const OPENING_VIEW: (f32, f32, f32) = (1400.0, 35.0, 32.0);
 /// Saved games on one page of the list.
 const PER_PAGE: usize = 6;
 /// Maps kept ready to show again.
@@ -136,16 +135,26 @@ enum Asking {
 enum Fetch {
     /// Another landscape for behind the title screen.
     Backdrop,
+    /// A new game in the country of a seed.
     Making(u32),
     Loading(PathBuf),
 }
 
-type Fetched = Result<(Simulation, Option<View>), String>;
+/// A world ready to be put in place.
+struct Fetched {
+    game: Simulation,
+    /// How the camera stood when it was saved.
+    view: Option<View>,
+    /// Its country for a map, if it came with one.
+    drawn: Option<Drawn>,
+}
 
 /// A world being made or read on a thread of its own.
 struct Errand {
     fetch: Fetch,
-    job: JoinHandle<Fetched>,
+    job: JoinHandle<Result<Fetched, String>>,
+    /// How far its country has got. The work stops when this is dropped.
+    watch: Waiting,
     began: Instant,
 }
 
@@ -162,6 +171,8 @@ pub struct Launcher {
     /// Whether the world is only the title screen's backdrop.
     at_title: bool,
     backdrop: u32,
+    /// How finely the country of a new game is looked at.
+    grain: Grain,
     seed: u32,
     /// The seed as it is being typed.
     typed: Option<String>,
@@ -213,7 +224,7 @@ enum Towns {
     /// Not found yet.
     None,
     /// In the picture, with the names to write on it and what there is to say.
-    Found { names: Vec<(Rect, String, bool)>, facts: Vec<String> },
+    Found { names: Vec<(Rect, String, bool)>, facts: Vec<String>, has_home: bool },
     /// They could not be found.
     Failed,
 }
@@ -238,6 +249,7 @@ impl Launcher {
             page: None,
             at_title: false,
             backdrop: launch.seed,
+            grain: launch.country.unwrap_or(Grain::Full),
             seed: launch.seed,
             typed: None,
             name: String::new(),
@@ -316,15 +328,32 @@ impl Launcher {
     /// Starts fetching a world. What was being fetched before is no longer wanted.
     fn fetch(&mut self, fetch: Fetch) {
         let what = fetch.clone();
-        let backdrop = self.backdrop;
+        let (backdrop, grain) = (self.backdrop, self.grain);
+        // What was found for the picture of a seed is what its game begins from.
+        let laid = match &fetch {
+            Fetch::Making(seed) => self.groundwork.take_if(|g| g.seed == *seed && g.grain == grain),
+            _ => None,
+        };
+        let (watch, laid) = match laid.map(Groundworks::handed_over) {
+            Some(Laid { watch, work }) => (watch, Some(work)),
+            None => (Waiting::default(), None),
+        };
+        let told = watch.told();
         let job = std::thread::spawn(move || match what {
-            Fetch::Backdrop => Ok((sim::backdrop(backdrop), None)),
-            Fetch::Making(seed) => Ok((Simulation::new(seed, START_YEAR), None)),
-            Fetch::Loading(path) => saves::read(&path).map_err(|why| why.to_string()),
+            Fetch::Backdrop => Ok(Fetched { game: sim::backdrop(backdrop), view: None, drawn: None }),
+            Fetch::Making(seed) => {
+                let (game, drawn) = founding::make(seed, START_YEAR, grain, laid, &told)?;
+                Ok(Fetched { game, view: None, drawn: Some(drawn) })
+            }
+            Fetch::Loading(path) => {
+                let (mut game, view) = saves::read(&path).map_err(|why| why.to_string())?;
+                let drawn = founding::bring_back(&mut game, &told)?;
+                Ok(Fetched { game, view, drawn })
+            }
         });
         self.said = None;
         self.asking = None;
-        self.errand = Some(Errand { fetch, job, began: Instant::now() });
+        self.errand = Some(Errand { fetch, job, watch, began: Instant::now() });
     }
 
     /// Goes where the player means to, whatever becomes of the game.
@@ -459,9 +488,13 @@ impl Plugin for LauncherPlugin {
     fn build(&self, app: &mut App) {
         let launch = app.world().resource::<Launch>();
         let mut launcher = Launcher::new(launch);
-        if launch.menu {
+        if launch.menu || launch.country.is_some() {
             launcher.at_title = true;
             launcher.open(Page::Title);
+        }
+        if !launch.menu && launch.country.is_some() {
+            // Straight into a game, as soon as there is a country to play it in.
+            launcher.fetch(Fetch::Making(launch.seed));
         }
         app.insert_resource(launcher)
             .add_systems(Startup, (spawn, begin))
@@ -532,8 +565,8 @@ fn arrive(world: &mut World) {
     if !launcher.errand.as_ref().is_some_and(|errand| errand.job.is_finished()) {
         return;
     }
-    let Some(Errand { fetch, job, began }) = launcher.errand.take() else { return };
-    let (game, view) = match job.join().unwrap_or_else(|_| Err("Something went wrong inside the game.".into())) {
+    let Some(Errand { fetch, job, began, watch: _watch }) = launcher.errand.take() else { return };
+    let Fetched { game, view, drawn } = match job.join().unwrap_or_else(|_| Err("Something went wrong inside the game.".into())) {
         Ok(fetched) => fetched,
         Err(why) => {
             warn!("{fetch:?}: {why}");
@@ -551,10 +584,8 @@ fn arrive(world: &mut World) {
     };
     let began = Instant::now();
     sim::replace(world, game, speed);
-    if let Fetch::Making(seed) = &fetch
-        && let Some(groundwork) = world.resource_mut::<Launcher>().groundwork.take_if(|g| g.seed == *seed)
-    {
-        world.resource_mut::<Founding>().take_up(groundwork.handed_over());
+    if let Some(drawn) = drawn {
+        world.resource_mut::<Founding>().show(drawn);
     }
     settle(world, view);
     info!(
@@ -574,24 +605,26 @@ fn arrive(world: &mut World) {
             let now = world.resource::<Time>().elapsed_secs();
             let start = if speed == Speed::Paused { " Space starts the clock." } else { "" };
             world.resource_mut::<Tool>().say(format!("{} is loaded.{start}", saves::name_of(path)), now);
+        } else {
+            let home = world.resource::<Sim>().home();
+            let of = home.province.map_or(String::new(), |province| format!(", in the {province}"));
+            let now = world.resource::<Time>().elapsed_secs();
+            let words = format!("The company begins at {}{of}. The country round it is on the map (M).", home.name);
+            world.resource_mut::<Tool>().say(words, now);
         }
     });
 }
 
 /// Points the camera at a world that has just been put in place.
 fn settle(world: &mut World, view: Option<View>) {
-    let (distance, yaw, pitch) = world.resource::<Launch>().view.unwrap_or(OPENING_VIEW);
-    let land = &world.resource::<Sim>().land;
-    let home = land.home;
-    let view = view.unwrap_or(View {
-        focus: [home.x as f32, land.terrain.height_at(home.x, home.y), home.y as f32],
-        distance,
-        yaw: yaw.to_radians(),
-        pitch: pitch.to_radians(),
-    });
-    let focus = Vec3::from_array(view.focus).as_dvec3();
+    let opening = match view {
+        Some(View { focus, distance, yaw, pitch }) => {
+            Rig { focus: Vec3::from_array(focus).as_dvec3(), distance, yaw, pitch }
+        }
+        None => camera::opening(world.resource::<Sim>(), world.resource::<Launch>()),
+    };
     let mut rig = world.resource_mut::<Rig>();
-    (rig.focus, rig.distance, rig.yaw, rig.pitch) = (focus, view.distance, view.yaw, view.pitch);
+    *rig = opening;
     // The ground is built for where the camera is before the camera is next moved.
     let pose = rig.pose();
     let mut cameras = world.query_filtered::<&mut Pose, With<MainCamera>>();
@@ -894,11 +927,12 @@ fn any_seed(last: u32) -> u32 {
 /// Keeps a map ready for the seed on show, and then for the ones either side of it.
 fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
     if launcher.page != Some(Page::NewGame) {
-        // Kept while the game it is for is being made.
-        if !launcher.errand.as_ref().is_some_and(|errand| matches!(errand.fetch, Fetch::Making(_))) {
-            launcher.groundwork = None;
-        }
+        launcher.groundwork = None;
         launcher.awaits_towns = false;
+        return;
+    }
+    if launcher.errand.as_ref().is_some_and(|errand| errand.fetch != Fetch::Backdrop) {
+        // A game is on its way, and every thread there is has work on it.
         return;
     }
     lay_groundwork(&mut launcher, &mut images);
@@ -909,7 +943,6 @@ fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
         let country = job.join().unwrap_or_else(|_| Country {
             seed,
             facts: vec!["Its map could not be drawn.".into()],
-            home: bevy::math::DVec2::ZERO,
             pixels: vec![40; country::SIDE * country::SIDE * 4].into(),
         });
         let picture = images.add(image(country::SIDE, country.pixels.to_vec()));
@@ -922,7 +955,7 @@ fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
         let seed = launcher.seed;
         let wanted = [seed, seed.wrapping_add(1), seed.wrapping_sub(1)];
         let missing = wanted.into_iter().find(|seed| launcher.countries.iter().all(|shown| shown.country.seed != *seed));
-        launcher.survey = missing.map(|seed| (seed, std::thread::spawn(move || country::look_at(seed, START_YEAR))));
+        launcher.survey = missing.map(|seed| (seed, std::thread::spawn(move || country::look_at(seed))));
     }
 }
 
@@ -952,8 +985,10 @@ fn lay_groundwork(launcher: &mut Launcher, images: &mut Assets<Image>) {
     }
     let Some(groundwork) = &launcher.groundwork else {
         if launcher.since.1.elapsed().as_secs_f32() >= STOPPED_AT {
-            let (relief, home) = (shown.country.pixels.clone(), shown.country.home);
-            launcher.groundwork = Groundworks::begin(seed, START_YEAR, move |view| portrait::paint(view, &relief, home, MAP));
+            let relief = shown.country.pixels.clone();
+            launcher.groundwork = Groundworks::begin(seed, START_YEAR, launcher.grain, move |ground| {
+                portrait::paint(ground.view(), &relief, ground.home().as_ref(), MAP)
+            });
         }
         return;
     };
@@ -961,7 +996,7 @@ fn lay_groundwork(launcher: &mut Launcher, images: &mut Assets<Image>) {
         Ok(portrait) => {
             info!("The towns of seed {seed} were found in {:.1} s", groundwork.began.elapsed().as_secs_f32());
             shown.picture = images.add(image(portrait.side, portrait.pixels));
-            shown.towns = Towns::Found { names: portrait.names, facts: portrait.facts };
+            shown.towns = Towns::Found { names: portrait.names, facts: portrait.facts, has_home: portrait.has_home };
         }
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
@@ -1083,7 +1118,14 @@ fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketc
         sketch.corner = format!("Version {}   Map seed {}", env!("CARGO_PKG_VERSION"), sim.land.terrain.seed());
     }
     if let Some(words) = waiting(launcher) {
-        items.extend([text(words, BIG, palette::PAPER), button("Cancel", Ask::Back)]);
+        sketch.width = 470.0;
+        let stage = launcher.errand.as_ref().and_then(|errand| errand.watch.progress());
+        items.extend([
+            text(words, BIG, palette::PAPER),
+            text(stage.unwrap_or_else(|| " ".into()), BODY, palette::PAPER),
+            text("A country takes about a minute: its rivers, its towns, who owns the land, and the roads between them", SMALL, palette::QUIET),
+            button("Cancel", Ask::Back),
+        ]);
         return Sketch { items, first: Some(Ask::Back), ..sketch };
     }
     match page {
@@ -1108,8 +1150,9 @@ fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketc
         }
         Page::NewGame => {
             sketch.width = 940.0;
-            sketch.first = Some(Ask::Start);
-            new_game(launcher, sim, &mut items);
+            let homeless = matches!(launcher.country().map(|shown| &shown.towns), Some(Towns::Found { has_home: false, .. }));
+            sketch.first = Some(if homeless { Ask::Seed(1) } else { Ask::Start });
+            new_game(launcher, sim, homeless, &mut items);
         }
         Page::Saves => {
             sketch.width = 880.0;
@@ -1168,7 +1211,7 @@ fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketc
     sketch
 }
 
-fn new_game(launcher: &Launcher, sim: &Sim, items: &mut Vec<Item>) {
+fn new_game(launcher: &Launcher, sim: &Sim, homeless: bool, items: &mut Vec<Item>) {
     let ready = launcher.country();
     let seed = launcher.typed.as_ref().map_or_else(|| launcher.seed.to_string(), |typed| format!("{typed}_"));
     let (month, day) = sim.rules.opening_day;
@@ -1203,7 +1246,8 @@ fn new_game(launcher: &Launcher, sim: &Sim, items: &mut Vec<Item>) {
     // Choices to come (how hard, how much money, where to begin) go here, above the date.
     column.push(text(opening, BODY, palette::PAPER));
     column.extend(said(launcher));
-    column.push(Item::Row(vec![button("Start the Game", Ask::Start), button("Back", Ask::Back)]));
+    let start = Item::Button { label: "Start the Game".into(), ask: (!homeless).then_some(Ask::Start), width: None };
+    column.push(Item::Row(vec![start, button("Back", Ask::Back)]));
     items.push(Item::Row(vec![
         Item::Map {
             picture: ready.map(|shown| shown.picture.clone()),

@@ -9,16 +9,17 @@
 //!
 //! Which kind a game is can be read from its land: see [`Simulation::is_in_country`].
 use super::dealings::Held;
-use super::home::Landmass;
+use super::home::by_rail;
 use super::possession::{Ground as Strip, points_of};
 use super::{FoundingStage, Groundwork, HomeChoice, words};
 use crate::map::SiteKind;
 use crate::rules::ProspectKind;
 use crate::{Outcome, Refusal, Simulation, ventures};
 use glam::DVec2;
-use logistically_core::{Money, TownId};
+use logistically_core::{Money, Span, TownId};
 use logistically_land::World;
 use logistically_region::owners::Right;
+use logistically_towns::P2;
 use logistically_towns::tuning::HOUSEHOLD_SIZE;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -68,6 +69,7 @@ impl Simulation {
         sim.hold_what_stands();
         sim.strikes.line_changed();
         sim.look_over_line();
+        sim.water_newcomers();
         Ok(sim)
     }
 
@@ -128,7 +130,43 @@ impl Simulation {
             .collect();
         near.sort_by(|a, b| a.length().total_cmp(&b.length()));
         let at = near.into_iter().map(|off| middle + off).find(|p| self.buildable(*p))?;
-        self.take_in_at(id, &name, at, (self.land.home - at).to_angle(), people)
+        let town = self.take_in_at(id, &name, at, (self.land.home - at).to_angle(), people)?;
+        self.stand_up_town(town);
+        Some(town)
+    }
+
+    /// Puts up the houses, shops and public buildings of a town that was there before the
+    /// company was, clear of track, planned or built, and of whatever else stands.
+    fn stand_up_town(&mut self, town: TownId) {
+        let r = &self.rules.country;
+        let (off, now) = (r.lot_from_track, self.now());
+        let founded = now + Span::days(-(r.town_age_years * 365.25) as i64);
+        let Some(middle) = self.towns.town(town).map(|t| DVec2::new(t.centre().x, t.centre().z)) else { return };
+        let track: Vec<DVec2> = self
+            .land
+            .track
+            .edges()
+            .filter(|(_, e)| e.segment.point(e.segment.length / 2.0).distance(middle) <= self.rules.country.simulated_from_track)
+            .flat_map(|(_, e)| points_of(&e.segment, off / 3.0))
+            .collect();
+        let sites = &self.sites;
+        let free = |p: P2| {
+            let p = DVec2::new(p.x, p.z);
+            track.iter().all(|t| t.distance(p) > off)
+                && sites.iter().filter(|s| !matches!(s.kind, SiteKind::Market(_))).all(|s| s.at.distance(p) > s.half.length() + off / 2.0)
+        };
+        // A town with more people than lots can be found for keeps them, crowded.
+        let _ = self.towns.stand_up(town, founded, now, &self.land.terrain, &free);
+    }
+
+    /// Whether a works might stand somewhere without a town's lots under it.
+    fn clear_of_lots(&self, at: DVec2) -> bool {
+        let (along, across) = self.rules.works_size;
+        let off = DVec2::new(along, across).length() / 2.0 + self.rules.country.works_from_lots;
+        self.towns.towns().flat_map(|t| self.towns.plots_of(t.id)).all(|p| {
+            let c = p.footprint.centre;
+            DVec2::new(c.x, c.z).distance(at) > off
+        })
     }
 
     fn take_in_at(&mut self, id: TownId, name: &str, at: DVec2, heading: f64, people: f64) -> Option<TownId> {
@@ -181,6 +219,7 @@ impl Simulation {
         self.home_town = town;
         self.depot =
             self.add_site(format!("{} depot", home.name), at + side * 40.0, DVec2::new(30.0, 15.0), home.heading, SiteKind::Depot);
+        self.stand_up_town(town);
         let _ = self.towns.set_on_line(town, true);
         let reach = self.rules.country.simulated_from_home;
         for id in self.untaken(|p| p.distance(at) <= reach) {
@@ -200,8 +239,9 @@ impl Simulation {
         let at = self.land.home;
         let r = self.rules.country.clone();
         let country = self.country.clone().expect("the country is founded");
-        let land = Landmass::about(&country.ground, &country.waters, at, r.mainland_reach, r.mainland_look);
-        // A place is reached by the road to the town nearest it.
+        let land = by_rail(&self.land.terrain, at, &r);
+        // A place is reached by the road to the town nearest it, but a road may have a ferry
+        // where a railway would want a bridge.
         let by_road: BTreeSet<TownId> =
             country.roads.reach(home.town, SUMMER, f64::MAX).into_iter().map(|(id, _)| id).chain([home.town]).collect();
         let reached = |p: DVec2| {
@@ -225,14 +265,14 @@ impl Simulation {
         let (near, far) = r.camp_town_distance;
         let camp_town = others.iter().find(|o| (near..=far).contains(&o.0) && o.3 >= r.camp_town_people).copied();
         let ground = match camp_town {
-            Some((_, _, town, _)) => self.ground_around(town, self.rules.village_distance, |_, p| reached(p)),
-            None => self.ground_around(at, self.rules.first_prospect_distance, |_, p| reached(p)),
+            Some((_, _, town, _)) => self.ground_around(town, self.rules.village_distance, |s, p| reached(p) && s.clear_of_lots(p)),
+            None => self.ground_around(at, self.rules.first_prospect_distance, |s, p| reached(p) && s.clear_of_lots(p)),
         };
         let first = ground.map(|p| self.add_prospect(self.rules.first_prospect, p, (at - p).to_angle(), home_market, None));
 
         // A works at home for what the camp ships, selling in the next town.
         let second = others.iter().find(|o| camp_town.is_none_or(|c| c.1 != o.1)).or(camp_town.as_ref()).map(|o| o.1);
-        let ground = self.ground_around(at, self.rules.home_prospect_distance, |_, p| reached(p));
+        let ground = self.ground_around(at, self.rules.home_prospect_distance, |s, p| reached(p) && s.clear_of_lots(p));
         if let (Some(p), Some(second)) = (ground, second) {
             let source = first.map(|v| self.ventures[v].site);
             let market = self.market_of(second);
@@ -242,7 +282,7 @@ impl Simulation {
         // A deposit far from any town, which needs a company town.
         let towns = self.town_centres();
         let remote = self.rules.remote_distance;
-        let ground = self.ground_around(at, self.rules.remote_from_home, |_, p| towns.iter().all(|t| t.distance(p) >= remote) && reached(p));
+        let ground = self.ground_around(at, self.rules.remote_from_home, |s, p| s.clear_of_lots(p) && towns.iter().all(|t| t.distance(p) >= remote) && reached(p));
         if let Some(p) = ground {
             self.add_prospect(self.rules.remote_prospect, p, (at - p).to_angle(), home_market, None);
         }
@@ -251,7 +291,7 @@ impl Simulation {
         for kind in kinds.iter().cycle().take(self.rules.scattered_prospects) {
             let sites: Vec<DVec2> = self.sites.iter().map(|s| s.at).collect();
             let range = self.rules.scattered_distance;
-            let Some(p) = self.ground_around(at, range, |_, p| sites.iter().all(|s| s.distance(p) > 2_000.0) && reached(p)) else {
+            let Some(p) = self.ground_around(at, range, |s, p| s.clear_of_lots(p) && sites.iter().all(|s| s.distance(p) > 2_000.0) && reached(p)) else {
                 continue;
             };
             let market = self.nearest_market(p).unwrap_or(home_market);

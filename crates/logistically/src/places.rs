@@ -115,6 +115,7 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, mut acts: MessageReader<crate::ui::Act>
     let asked = acts.read().filter(|act| **act == crate::ui::Act::Plots).count() % 2 == 1;
     if keys.just_pressed(KeyCode::KeyL) || asked {
         places.show_plots = !places.show_plots;
+        places.next = 0.0;
     }
 }
 
@@ -169,7 +170,7 @@ fn showing(site: &SiteView, town: Option<&TownView>) -> (String, Option<&'static
     match site.role {
         SiteRole::Market(_) => {
             let people = town.map_or(0.0, |t| t.population);
-            (format!("{}  {:.0}", site.name.trim_end_matches(" market"), people), None)
+            (format!("{}  {}", site.name.trim_end_matches(" market"), crate::format::count(people)), None)
         }
         SiteRole::Depot => ("Company offices".into(), None),
         SiteRole::Terminal(_) => (format!("{} terminal", site.name.trim_end_matches(" terminal")), Some("freight_shed")),
@@ -187,6 +188,7 @@ fn sync(
     time: Res<Time>,
     sim: Res<Sim>,
     models: Res<ModelLibrary>,
+    rig: Res<Rig>,
     mut places: ResMut<Places>,
 ) {
     let now = time.elapsed_secs();
@@ -194,6 +196,7 @@ fn sync(
         return;
     }
     places.next = now + EVERY;
+    let began = std::time::Instant::now();
     let world = &sim.land;
     let sites = sim.sites();
     let towns = sim.towns();
@@ -289,7 +292,10 @@ fn sync(
     let mut seen: Vec<u32> = Vec::new();
     for town in &towns {
         for plot in &town.plots {
-            places.plots.push(outline_of(world, town, plot));
+            // A country's towns have thousands between them.
+            if places.show_plots && plot.centre.distance(rig.plan()) < PLOTS_WITHIN {
+                places.plots.push(outline_of(world, town, plot));
+            }
             let Some(kind) = &plot.building else {
                 continue;
             };
@@ -313,6 +319,7 @@ fn sync(
         }
         keep
     });
+    trace!("the places looked over in {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
 }
 
 fn outline_of(world: &World, town: &TownView, plot: &PlotView) -> Outline {
@@ -377,7 +384,7 @@ fn point(cursor: Res<Cursor>, mut places: ResMut<Places>) {
     }
 }
 
-fn outline(mut pencil: Pencil, places: Res<Places>, rig: Res<Rig>) {
+fn outline(mut pencil: Pencil, places: Res<Places>) {
     let square = |pencil: &mut Pencil, c: &[DVec3; 4], colour: Color| {
         pencil.strip([c[0], c[1], c[2], c[3], c[0]], colour);
     };
@@ -388,9 +395,6 @@ fn outline(mut pencil: Pencil, places: Res<Places>, rig: Res<Rig>) {
         return;
     }
     for (i, plot) in places.plots.iter().enumerate() {
-        if plot.corners[0].distance(rig.focus) > PLOTS_WITHIN {
-            continue;
-        }
         let colour = if places.over_plot == Some(i) { palette::SELECTED } else { plot.colour };
         square(&mut pencil, &plot.corners, colour);
     }

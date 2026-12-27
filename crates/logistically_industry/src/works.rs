@@ -127,6 +127,8 @@ pub enum Stall {
     /// The deposit is cut down to nothing and yields only what grows back: running, but
     /// slowly.
     RegrowthLimited { recipe: RecipeId },
+    /// There is less water than it could use ([`Works::set_water`]), or none.
+    ShortOfWater,
 }
 
 /// What held a works back, for counting the time it lost.
@@ -145,6 +147,8 @@ pub enum Cause {
     Deposit,
     /// Some of its plant has been given nothing to make.
     NoRecipe,
+    /// It had less water than it could use ([`Works::set_water`]).
+    Water,
 }
 
 /// Adds time to a cause in a list of them.
@@ -238,6 +242,8 @@ pub struct Works {
     size: f64,
     /// The share of its plant its owners will run, going by what customers take.
     orders: f64,
+    /// The share of its plant there is water for.
+    water: f64,
 }
 
 impl Works {
@@ -275,6 +281,7 @@ impl Works {
             workers,
             size: 1.0,
             orders: 1.0,
+            water: 1.0,
         };
         works.retool(data, stocks);
         if let Some(first) = works.mix.first_mut() {
@@ -466,6 +473,16 @@ impl Works {
         self.orders
     }
 
+    /// The share of its plant there is water for from now on, 0 to 1. All of it unless told
+    /// otherwise.
+    pub fn set_water(&mut self, share: f64) {
+        self.water = if share.is_finite() { share.clamp(0.0, 1.0) } else { 1.0 };
+    }
+
+    pub fn water(&self) -> f64 {
+        self.water
+    }
+
     /// Workers needed for full output at the current tier.
     pub fn workers(&self) -> u32 {
         self.workers
@@ -654,7 +671,7 @@ impl Works {
             .flows
             .iter()
             .zip(&self.mix)
-            .map(|(f, share)| f.full_rate * share * staff * self.orders)
+            .map(|(f, share)| (f.full_rate * share * staff * self.orders).min(f.full_rate * share * self.water))
             .collect();
         let mut runs = vec![0.0; self.flows.len()];
         let mut working_days = 0.0;
@@ -764,9 +781,12 @@ impl Works {
             let ordered = manned * self.orders;
             add_lost(lost, Cause::Hands, whole - manned);
             add_lost(lost, Cause::Orders, manned - ordered);
+            // Half the hands need only half the water.
+            let watered = ordered.min(whole * self.water);
+            add_lost(lost, Cause::Water, ordered - watered);
             // What rounding leaves over is not a loss.
-            if ordered - done > 1e-9 * whole {
-                add_lost(lost, Cause::Deposit, ordered - done);
+            if watered - done > 1e-9 * whole {
+                add_lost(lost, Cause::Deposit, watered - done);
             }
         }
         add_lost(lost, Cause::NoRecipe, (1.0 - given).max(0.0) * step);
@@ -910,6 +930,9 @@ impl Works {
             return vec![Stall::Understaffed];
         }
         let mut out = Vec::new();
+        if self.water < staffing.min(1.0) * self.orders {
+            out.push(Stall::ShortOfWater);
+        }
         for (flow, share) in self.flows.iter().zip(&self.mix) {
             if *share <= 0.0 {
                 continue;

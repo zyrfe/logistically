@@ -82,6 +82,49 @@ impl Landmass {
     }
 }
 
+/// The land a railway could be taken to from a place: dry ground, and what lies over water
+/// no wider than a gang can bridge.
+pub(super) fn by_rail(ground: &Terrain, from: DVec2, r: &CountryRules) -> Landmass {
+    let look = r.rail_look;
+    let mut land = Landmass { cells: HashSet::new(), look };
+    let start = land.cell(from);
+    land.cells.insert(start);
+    let mut edge = vec![start];
+    while let Some((x, z)) = edge.pop() {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let step = f64::from(dx * dx + dz * dz).sqrt() * look;
+            // On over the water to the first dry ground beyond it. Between dry squares `n`
+            // apart there are at least `n - 1` squares of water.
+            for n in (1..).take_while(|n| f64::from(n - 1) * step <= r.rail_over_water) {
+                let next = (x + dx * n, z + dz * n);
+                let at = DVec2::new(f64::from(next.0), f64::from(next.1)) * look;
+                if land.cells.contains(&next) || at.distance(from) > r.rail_reach {
+                    break;
+                }
+                if !ground.is_water(at.x, at.y) {
+                    land.cells.insert(next);
+                    edge.push(next);
+                    break;
+                }
+            }
+        }
+    }
+    land
+}
+
+/// Metres between the low ground round a place and the high.
+fn hills(ground: &Terrain, at: DVec2, r: &CountryRules) -> f64 {
+    let (rings, ways) = (6, 16);
+    let places = (1..=rings).flat_map(|ring| {
+        let out = r.home_hills_within * f64::from(ring) / f64::from(rings);
+        (0..ways).map(move |way| at + DVec2::from_angle(2.0 * PI * f64::from(way) / f64::from(ways)) * out)
+    });
+    let mut heights: Vec<f32> = places.map(|p| ground.height_at(p.x, p.y)).collect();
+    heights.sort_by(f32::total_cmp);
+    let tenth = heights.len() / 10;
+    f64::from(heights[heights.len() - 1 - tenth] - heights[tenth])
+}
+
 /// The best ground for the company's first track beside a town: where its middle goes and
 /// which way it runs. None if nowhere near is dry and level enough.
 fn site(water: &Water, town: DVec2, track: f64, r: &CountryRules) -> Option<(DVec2, f64)> {
@@ -161,6 +204,9 @@ impl Groundwork {
                 let at = place.settlement.at;
                 let governed = self.provinces.at(at).filter(|p| p.standing != Standing::Unorganised);
                 let Some(province) = governed else { continue };
+                if hills(&self.cut, at, r) > r.home_hills * wider {
+                    continue;
+                }
                 let land = Landmass::about(&self.ground, &self.waters, at, r.mainland_reach, r.mainland_look);
                 let people_in_haul =
                     about(at, r.day_haul).filter(|q| land.has(q.settlement.at)).map(|q| q.settlement.people).sum();

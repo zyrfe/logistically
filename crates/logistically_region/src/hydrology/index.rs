@@ -1,5 +1,6 @@
 //! A coarse grid of which shores and stretches of river lie where, and the answers it
 //! gives.
+use super::drainage::NONE;
 use super::shores::{Shores, Standing};
 use super::{Body, Hydrology, Lake, LakeId, LakeKind, Near, RiverId, Rules, Watercourse};
 use crate::field::Field;
@@ -43,6 +44,13 @@ impl Piece {
     }
 }
 
+/// Whether the line from `p` to `q` crosses the side from `a` to `b`. The place where two
+/// sides meet counts for one of them.
+fn crosses(p: DVec2, q: DVec2, a: DVec2, b: DVec2) -> bool {
+    let beside = |from: DVec2, to: DVec2, at: DVec2| (to - from).perp_dot(at - from) >= 0.0;
+    beside(p, q, a) != beside(p, q, b) && beside(a, b, p) != beside(a, b, q)
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Index {
     pieces: Vec<Piece>,
@@ -54,6 +62,10 @@ pub(super) struct Index {
     side: usize,
     shores: Shores,
     widest: f64,
+    /// Which standing waters go by the line of their shore and not by the survey's cells.
+    by_shore: Vec<bool>,
+    /// The squares whose [middles](Index::middle) those cover, sorted, with which does.
+    inside: Vec<(u32, u32)>,
 }
 
 impl Index {
@@ -74,41 +86,98 @@ impl Index {
                 }
             }
         }
-        let mut widest: f64 = 0.0;
-        for river in rivers {
-            for pair in river.points.windows(2) {
-                let width = pair[0].width * rules.bank_full.recip().powf(rules.width_at_station);
-                let half_width = if width >= rules.wide_river { width as f64 / 2.0 } else { 0.0 };
-                widest = widest.max(half_width);
-                pieces.push(Piece { a: pair[0].at, b: pair[1].at, owner: Owner::River(river.id), along: pair[0].along, half_width });
-            }
-        }
-
         let half = heights.half();
         let side = ((2.0 * half / (heights.cell() * SPAN)).ceil() as usize).max(1);
         let mut index = Index {
             pieces,
-            starts: vec![0; side * side + 1],
+            starts: Vec::new(),
             held: Vec::new(),
             half,
             square: 2.0 * half / side as f64,
             side,
+            by_shore: vec![false; shores.bodies.len()],
             shores,
-            widest,
+            widest: 0.0,
+            inside: Vec::new(),
         };
+        index.set_rivers(rivers, rules);
+        index
+    }
+
+    /// Puts these rivers in the place of those it holds, if any. The shores stay.
+    pub fn set_rivers(&mut self, rivers: &[Watercourse], rules: &Rules) {
+        self.pieces.retain(|p| matches!(p.owner, Owner::Standing(_)));
+        self.widest = 0.0;
+        for river in rivers {
+            for pair in river.points.windows(2) {
+                let width = pair[0].width * rules.bank_full.recip().powf(rules.width_at_station);
+                let half_width = if width >= rules.wide_river { width as f64 / 2.0 } else { 0.0 };
+                self.widest = self.widest.max(half_width);
+                self.pieces.push(Piece { a: pair[0].at, b: pair[1].at, owner: Owner::River(river.id), along: pair[0].along, half_width });
+            }
+        }
+        self.sort_pieces();
+    }
+
+    /// Gives some of the lakes the shores and levels they have now. From then on those lie
+    /// where their shores do, whatever the survey's cells say.
+    pub fn set_lakes(&mut self, lakes: &[Lake], moved: &[bool]) {
+        let seas = self.shores.bodies.len() - lakes.len();
+        let is_moved = |body: u32| (body as usize).checked_sub(seas).is_some_and(|lake| moved[lake]);
+        self.pieces.retain(|p| !matches!(p.owner, Owner::Standing(body) if is_moved(body)));
+        for body in &mut self.shores.body_of {
+            if *body != NONE && is_moved(*body) {
+                *body = NONE;
+            }
+        }
+        for (lake, _) in lakes.iter().zip(moved).filter(|(_, moved)| **moved) {
+            let body = (seas + lake.id.0 as usize) as u32;
+            self.shores.bodies[body as usize].1 = lake.level;
+            self.by_shore[body as usize] = lake.kind != LakeKind::Pan;
+            self.inside.retain(|i| i.1 != body);
+            if lake.kind == LakeKind::Pan {
+                continue;
+            }
+            let sides = || lake.shore.iter().flat_map(|ring| (0..ring.len()).map(|k| (ring[k], ring[(k + 1) % ring.len()])));
+            self.pieces.extend(sides().map(|(a, b)| Piece { a, b, owner: Owner::Standing(body), along: 0.0, half_width: 0.0 }));
+            let low = sides().fold(DVec2::INFINITY, |low, side| low.min(side.0));
+            let high = sides().fold(DVec2::NEG_INFINITY, |high, side| high.max(side.0));
+            let mut inside = Vec::new();
+            self.squares(low, high, |square| {
+                let at = self.middle(square);
+                let out = DVec2::new(high.x + self.square, at.y);
+                if sides().filter(|(a, b)| crosses(at, out, *a, *b)).count() % 2 == 1 {
+                    inside.push((square as u32, body));
+                }
+            });
+            self.inside.extend(inside);
+        }
+        self.inside.sort_unstable();
+        self.sort_pieces();
+    }
+
+    /// A place near the middle of a square, but on no line that anything is likely to run
+    /// along.
+    fn middle(&self, square: usize) -> DVec2 {
+        let corner = DVec2::new((square % self.side) as f64, (square / self.side) as f64);
+        (corner + DVec2::new(0.500_31, 0.499_73)) * self.square - self.half
+    }
+
+    /// Lists for each square the pieces that come into it.
+    fn sort_pieces(&mut self) {
         let mut entries: Vec<(u32, u32)> = Vec::new();
-        for (i, piece) in index.pieces.iter().enumerate() {
-            index.squares(piece.a.min(piece.b), piece.a.max(piece.b), |square| entries.push((square as u32, i as u32)));
+        for (i, piece) in self.pieces.iter().enumerate() {
+            self.squares(piece.a.min(piece.b), piece.a.max(piece.b), |square| entries.push((square as u32, i as u32)));
         }
         entries.sort_unstable();
+        self.starts = vec![0; self.side * self.side + 1];
         for (square, _) in &entries {
-            index.starts[*square as usize + 1] += 1;
+            self.starts[*square as usize + 1] += 1;
         }
-        for i in 0..side * side {
-            index.starts[i + 1] += index.starts[i];
+        for i in 0..self.side * self.side {
+            self.starts[i + 1] += self.starts[i];
         }
-        index.held = entries.into_iter().map(|(_, piece)| piece).collect();
-        index
+        self.held = entries.into_iter().map(|(_, piece)| piece).collect();
     }
 
     fn row(&self, v: f64) -> usize {
@@ -184,10 +253,39 @@ impl Index {
     /// The standing water over a place, leaving out pans, and its depth in its highest
     /// month.
     fn water_over(&self, water: &Hydrology, at: DVec2) -> Option<(u32, f32)> {
-        self.shores.body_at(&water.heights, at).filter(|(body, _)| match self.shores.bodies[*body as usize].0 {
+        let by_cells = self.shores.body_at(&water.heights, at).filter(|(body, _)| match self.shores.bodies[*body as usize].0 {
             Standing::Sea(_) => true,
             Standing::Lake(id) => water.lakes[id.0 as usize].kind != LakeKind::Pan,
+        });
+        by_cells.or_else(|| {
+            let body = self.within_shore(at)?;
+            let ground = water.heights.sample(at)?;
+            Some((body, (self.shores.bodies[body as usize].1 - ground).max(0.0)))
         })
+    }
+
+    /// The standing water that goes by its shore and has a place within it.
+    fn within_shore(&self, at: DVec2) -> Option<u32> {
+        if !self.by_shore.contains(&true) || at.abs().max_element() > self.half {
+            return None;
+        }
+        let square = self.row(at.y) * self.side + self.row(at.x);
+        // From the middle of the square to the place, every shore passed is a step in or out.
+        let first = self.inside.partition_point(|i| (i.0 as usize) < square);
+        let mut within: Vec<u32> = self.inside[first..].iter().take_while(|i| i.0 as usize == square).map(|i| i.1).collect();
+        let middle = self.middle(square);
+        for (_, piece) in self.pieces_in(square) {
+            if let Owner::Standing(body) = piece.owner
+                && self.by_shore[body as usize]
+                && crosses(middle, at, piece.a, piece.b)
+            {
+                match within.iter().position(|b| *b == body) {
+                    Some(n) => drop(within.swap_remove(n)),
+                    None => within.push(body),
+                }
+            }
+        }
+        within.into_iter().min()
     }
 
     /// The pieces in the squares a line passes through, each once.
@@ -227,10 +325,14 @@ impl Index {
             }
             let u = side_a / (side_a - side_b);
             let at = piece.a.lerp(piece.b, u);
-            let t = (at - from).dot(run) / (length * length);
-            if !(0.0..1.0).contains(&t) {
+            // Judged by which side of the piece each end lies on, which comes out the same for
+            // every line with that end: how far along it is met is rounded, and a river just
+            // where one line ends and the next begins was missed by both, or met by both.
+            let beside = |end: DVec2| (piece.b - piece.a).perp_dot(end - piece.a) >= 0.0;
+            if beside(from) == beside(to) {
                 continue;
             }
+            let t = ((at - from).dot(run) / (length * length)).clamp(0.0, 1.0);
             match piece.owner {
                 Owner::Standing(_) => shores.push(t),
                 Owner::River(id) => {
@@ -271,6 +373,8 @@ impl Index {
                 .filter(|(b, _)| *b == body)
                 .fold(0.0, |most: f32, (_, depth)| most.max(depth));
             let width = ((b - a) * length) as f32;
+            let shelf = (0.5 * width * water.rules.lake_shelf).min(water.rules.lake_shelf_depth);
+            let deepest = if self.by_shore[body as usize] { deepest.max(shelf) } else { deepest };
             let (kind, depth, flow) = match self.shores.bodies[body as usize].0 {
                 Standing::Sea(_) => (WaterKind::Sea, ByMonth::steady(deepest), ByMonth::ZERO),
                 Standing::Lake(id) => {
@@ -299,8 +403,8 @@ impl Index {
 /// - A lake that dries up for part of the year is not a source, but it is a crossing in
 ///   the months it holds water.
 /// - A pan is neither.
-/// - A line's own start counts as on it and its end does not, so that a road tried in
-///   steps meets each river once.
+/// - Where one line ends on a river and another starts there, just one of the two meets it,
+///   so that a road tried in steps meets each river once.
 impl Waters for Hydrology {
     fn sources(&self, at: DVec2, reach: f64) -> Vec<Source> {
         let lake = |id: LakeId| &self.lakes[id.0 as usize];

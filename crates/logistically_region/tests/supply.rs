@@ -2,7 +2,7 @@
 use glam::DVec2;
 use logistically_core::{Conditions, GameTime, Normals, Sky};
 use logistically_region::ByMonth;
-use logistically_region::hydrology::{Hydrology, Mouth, Rules as Survey};
+use logistically_region::hydrology::{Fitted, FittedMouth, FittedPoint, Hydrology, Mouth, Rules as Survey};
 use logistically_region::supply::{DAILY, Draw, Needs, Origin, Priority, Rules, Supply};
 
 struct Climate(f64, [f64; 12]);
@@ -83,6 +83,37 @@ fn a_draw_on_a_tributary_is_felt_on_the_trunk_below_it_only() {
     let gone = |along: f64| trunk.at(along).flow.mean() - supply.flow_left(&water, trunk.id, along).mean();
     assert_eq!(gone(joins - 100.0), 0.0);
     assert!((gone(joins + 100.0) * DAILY - 5000.0).abs() < 50.0);
+}
+
+#[test]
+fn a_draw_is_felt_below_the_meeting_where_the_rivers_were_moved_to() {
+    let mut water = wet_valley();
+    let lines: Vec<Fitted> = water
+        .rivers()
+        .iter()
+        .map(|river| {
+            let parts = (river.length() / 90.0).ceil() as usize;
+            let point = |k: usize| {
+                let surveyed = river.length() * k as f64 / parts as f64;
+                let old = river.at(surveyed);
+                let aside = DVec2::new((old.at.y / 900.0).sin(), (old.at.x / 700.0).cos()) * 250.0;
+                FittedPoint { at: old.at + aside, surveyed, bed: old.bed, bank: old.bank, width: old.width }
+            };
+            Fitted { id: river.id, points: (0..=parts).map(point).collect(), mouth: FittedMouth::AsSurveyed }
+        })
+        .collect();
+    let surveyed = water.rivers()[0].length();
+    assert!(water.refit(&lines).is_empty());
+    let trunk = &water.rivers()[0];
+    assert!(trunk.length() > surveyed + 500.0, "{} {surveyed}", trunk.length());
+    let (id, joins) = trunk.joined_by[trunk.joined_by.len() / 2];
+    let mut supply = Supply::new(Rules::default());
+    let from = Origin::River { id, along: water.river(id).map_or(0.0, |r| r.length() * 0.8) };
+    supply.draw(draw(from, Priority::People, 5000.0));
+    supply.settle(&water);
+    let gone = |along: f64| trunk.at(along).flow.mean() - supply.flow_left(&water, trunk.id, along).mean();
+    assert_eq!(gone(joins - 1.0), 0.0);
+    assert!((gone(joins + 1.0) * DAILY - 5000.0).abs() < 50.0);
 }
 
 #[test]

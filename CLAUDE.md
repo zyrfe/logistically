@@ -72,7 +72,7 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   in a `Local`. The log warns of anything left over.
 - `hover:WORDS` rests the pointer on a button to show its tip (`hover:off` ends it), and
   `scroll:N` turns the wheel over the panel under the pointer.
-- Keys: O Money, X Trains, H Stations, I Industry, P Towns, U Building, K Contracts,
+- Keys: O Money, X Trains, H Stations (with Water), I Industry, P Towns, U Building, K Contracts,
   N News, M Map, V Diagram, C Company, ? Keys, Esc Menu.
 - `country` founds the country and waits for it, `country:preview` a coarse one in
   seconds, `country:begin` starts it and goes on; scripted runs found none unless asked.
@@ -83,3 +83,21 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
   it; `plays/founding.txt` founds the full country and shows the map layers;
   `plays/hazards.txt`, played after the opening, shows a flood, a guard ordered and a
   renewal.
+- `look:at:E:S` puts the camera E metres east and S south of home (`look:at:E:S:NAME`
+  takes a picture in that very frame), `view:D:YAW:PITCH` sets its distance and angles,
+  `jitter:N` logs how far a fixed point on the ground jumps on the screen while the
+  camera creeps.
+- `--country full|preview` plays a scripted run in a country and waits for it; preview is
+  founded sooner and is another country. Without it a `--do`, `--play` or `--shot` run is
+  a bare game. `plays/first-year.txt` plays a new country game from the title screen to
+  1 January 1871; give it `--menu` and an empty `--saves` folder. `law` puts the land of
+  owners who refused, or whom `deal` left unasked, to the arbitrators; `business:N` is
+  the Nth nearest business selling in the home town (a place for `survey:`, `look:` and
+  the like); `look:lake:N`, `look:mouth:N` and `look:dry:N` go to water. Name no town of
+  a country in a play or test: names move when the country does.
+- `press-line:PLACE` presses the line of a table that has a place's name in its first
+  column. `plays/water.txt` (with `--country full`) shows a terminal's tank, a town's
+  water, the Water report (a tab under Stations) and the map's lines to each source.
+- In the game crate nothing is given a raw `Transform` from a world position: spawn with
+  a `Pose` and draw lines with a `Pencil` (`origin.rs`), so the floating origin can move
+  them. The log warns of a root model or mesh spawned without a `Pose`.

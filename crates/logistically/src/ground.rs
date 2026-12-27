@@ -1,4 +1,4 @@
-//! What the ground and the sea are made of: the materials `terrain_view.rs` draws with.
+//! What the ground, the sea and the water inland are made of: the materials `terrain_view.rs` draws with.
 //!
 //! The mesh says what kind of ground each vertex is ([`Weights`]); the shader in
 //! `shaders/ground.wesl` turns that, the height and the slope at each pixel into grass,
@@ -8,6 +8,7 @@
 use crate::{
     origin::{Followed, Origin},
     palette,
+    sim::Sim,
 };
 use bevy::{
     asset::embedded_asset,
@@ -20,6 +21,7 @@ use bevy::{
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundExtension>;
 pub type SeaMaterial = ExtendedMaterial<StandardMaterial, SeaExtension>;
+pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
 
 /// The snow line today: half way up the old rule, by which snow came in from 650 to
 /// 820 m, sooner or later by the same broad noise the shader still moves it by.
@@ -33,7 +35,7 @@ const OFF_THE_MAP: f32 = 100_000.0;
 const SNOW_AFAR: (f32, f32) = (-150.0, 4_500.0);
 /// How many places each way the snow line is known for over the whole map. Must match
 /// `SNOW_PLACES` in `shaders/ground.wesl`.
-pub const SNOW_PLACES: usize = 16;
+pub const SNOW_PLACES: usize = 12;
 const SNOW_VECTORS: usize = SNOW_PLACES * SNOW_PLACES / 4;
 
 /// The layers of noise the ground is drawn with: how far across the features of each are,
@@ -244,6 +246,41 @@ impl MaterialExtension for SeaExtension {
     }
 }
 
+/// Must match `Waters` in `shaders/water.wesl`.
+#[derive(Clone, Debug, ShaderType)]
+pub struct WaterUniform {
+    sky: Vec4,
+    haze: Vec4,
+    river: Vec4,
+    lake: Vec4,
+    sand: Vec4,
+    shingle: Vec4,
+    layers: [Layer; SEA_LAYERS.len()],
+    /// January is 0.
+    month: u32,
+}
+
+/// Rivers and lakes: see `water.rs`.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub struct WaterExtension {
+    #[uniform(100)]
+    look: WaterUniform,
+}
+
+impl MaterialExtension for WaterExtension {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://logistically/shaders/water.wesl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
 pub struct GroundPlugin;
 
 impl Plugin for GroundPlugin {
@@ -251,20 +288,27 @@ impl Plugin for GroundPlugin {
         load_shader_library!(app, "shaders/noise.wesl");
         embedded_asset!(app, "shaders/ground.wesl");
         embedded_asset!(app, "shaders/sea.wesl");
+        embedded_asset!(app, "shaders/water.wesl");
         app.init_resource::<SnowLine>()
             .init_resource::<SnowAfar>()
             .add_plugins((
                 MaterialPlugin::<GroundMaterial>::default(),
                 MaterialPlugin::<SeaMaterial>::default(),
+                MaterialPlugin::<WaterMaterial>::default(),
             ))
             .add_systems(PreUpdate, feed_origin.after(Followed))
-            .add_systems(Update, feed_snow_line);
+            .add_systems(Update, (feed_snow_line, feed_month));
     }
 }
 
 /// Tells the shaders where the drawn world's origin has moved to, in the frame it moves, so
 /// that the ground and the waves look as they did.
-fn feed_origin(origin: Res<Origin>, mut grounds: ResMut<Assets<GroundMaterial>>, mut seas: ResMut<Assets<SeaMaterial>>) {
+fn feed_origin(
+    origin: Res<Origin>,
+    mut grounds: ResMut<Assets<GroundMaterial>>,
+    mut seas: ResMut<Assets<SeaMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
+) {
     if !origin.is_changed() {
         return;
     }
@@ -273,6 +317,19 @@ fn feed_origin(origin: Res<Origin>, mut grounds: ResMut<Assets<GroundMaterial>>,
     }
     for (_, material) in seas.iter_mut() {
         material.extension.look.layers = Layer::all(*origin, SEA_LAYERS);
+    }
+    for (_, material) in waters.iter_mut() {
+        material.extension.look.layers = Layer::all(*origin, SEA_LAYERS);
+    }
+}
+
+/// Tells the rivers and lakes the month, for those that dry up.
+fn feed_month(sim: Res<Sim>, mut told: Local<Option<u32>>, mut waters: ResMut<Assets<WaterMaterial>>) {
+    let month = sim.calendar().date(sim.now()).month - 1;
+    if told.replace(month) != Some(month) {
+        for (_, material) in waters.iter_mut() {
+            material.extension.look.month = month;
+        }
     }
 }
 
@@ -365,6 +422,25 @@ pub fn sea_material() -> SeaMaterial {
     }
 }
 
+pub fn water_material() -> WaterMaterial {
+    let c = |rgb| Vec4::from_array(palette::linear(rgb));
+    ExtendedMaterial {
+        base: StandardMaterial { alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.25, cull_mode: None, ..default() },
+        extension: WaterExtension {
+            look: WaterUniform {
+                sky: palette::SKY.to_linear().to_vec4(),
+                haze: palette::HAZE.to_linear().to_vec4(),
+                river: c(palette::RIVER),
+                lake: c(palette::LAKE),
+                sand: c(palette::SAND),
+                shingle: c(palette::SHINGLE),
+                layers: Layer::all(Origin::default(), SEA_LAYERS),
+                month: 0,
+            },
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,7 +472,9 @@ mod tests {
         assert!(ground.contains(&format!("const LAYERS: u32 = {}u;", GROUND_LAYERS.len())));
         assert!(ground.contains(&format!("const RILLS: u32 = {}u;", GROUND_LAYERS.len() - 1)));
         assert!(ground.contains(&format!("const SNOW_PLACES: u32 = {SNOW_PLACES}u;")));
-        assert!(include_str!("shaders/sea.wesl").contains(&format!("array<Layer, {}>", SEA_LAYERS.len())));
+        for shader in [include_str!("shaders/sea.wesl"), include_str!("shaders/water.wesl")] {
+            assert!(shader.contains(&format!("array<Layer, {}>", SEA_LAYERS.len())));
+        }
         assert_eq!(GROUND_LAYERS[GROUND_LAYERS.len() - 1].1, 0.0);
     }
 

@@ -22,6 +22,7 @@
 //! Nothing here happens in a game whose country was never surveyed.
 use super::{Country, HazardsView};
 use crate::finance::About;
+use crate::trains::thousands;
 use crate::{Money, Outcome, Refusal, Simulation};
 use glam::DVec2;
 use logistically_climate::Climate;
@@ -639,14 +640,14 @@ impl Simulation {
         let c = &these[worst];
         let d = &c.damage;
         let mut text = if kind == Kind::Drift {
-            format!("Snow has drifted {:.1} m deep over {metres:.0} m of the line {where_}.", d.snow)
+            format!("Snow has drifted {:.1} m deep over {} m of the line {where_}.", d.snow, thousands(metres))
         } else {
-            let mut to_do = vec![format!("{metres:.0} m of track to put right")];
+            let mut to_do = vec![format!("{} m of track to put right", thousands(metres))];
             let clear: f64 = these.iter().map(|c| c.damage.clear).sum();
             let fill: f64 = these.iter().map(|c| c.damage.fill).sum();
             for (volume, what) in [(clear, "m3 to clear away"), (fill, "m3 of bank to make good")] {
                 if volume > 0.0 {
-                    to_do.push(format!("{volume:.0} {what}"));
+                    to_do.push(format!("{} {what}", thousands(volume)));
                 }
             }
             if d.bridge {

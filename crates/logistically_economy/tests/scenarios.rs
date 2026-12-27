@@ -160,6 +160,40 @@ fn a_coal_claim_holder_accepts_a_siding_cost_split_with_a_five_year_guarantee_an
     assert!(total_income(&e, PartyId(1100), Category::Dividend) > Money::ZERO);
 }
 
+/// A railway with contracts and no track.
+struct NoTrack;
+
+impl AltTransport for NoTrack {
+    fn cost_per_unit(&self, _: SiteId, _: SiteId, _: CommodityId) -> Option<Money> {
+        None
+    }
+    fn joined_by_rail(&self, _: SiteId, _: SiteId) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_contract_with_a_railway_that_has_no_line_there_opens_nothing() {
+    let mut e = world();
+    const CLAIM: SiteId = SiteId(10);
+    let need = Need::output(COAL, CITY, 1000.0, Money::dollars(6.0), Money::dollars(2.0));
+    let mine = e.add_business(spec(100, CLAIM, need, 500.0, 10_000.0, 60_000.0, false)).unwrap();
+    e.report_site(SiteStatus::new(CLAIM, 0.9)).unwrap();
+    let flow = Flow::new(COAL, Some(CLAIM), Some(CITY));
+    let rate = Terms::new(60).with(Clause::Rate { flow, per_unit: Money::dollars(1.5) });
+    let (_, verdict) = e.propose(PLAYER, Counterparty::Business(mine), rate).unwrap();
+    assert_eq!(verdict, Verdict::Accept);
+    for _ in 0..3 {
+        let events = month(&mut e, &NoTrack, &[]);
+        assert!(!events.iter().any(|ev| matches!(ev, Event::ProposalPosted(_))), "it has its rate and asks nobody else");
+    }
+    let b = e.business(mine).unwrap();
+    assert_eq!((b.stage, &b.missing[..]), (Stage::Prospect, &[Requirement::Transport(0)][..]));
+    // The day the line is there, so is the mine.
+    month(&mut e, &AltTable::new(), &[]);
+    assert_ne!(e.business(mine).unwrap().stage, Stage::Prospect);
+}
+
 #[test]
 fn a_railway_that_keeps_missing_its_service_level_loses_an_exclusive_contract() {
     let mut e = world();

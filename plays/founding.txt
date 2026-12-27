@@ -13,7 +13,8 @@ survey:Hollinstead Quarry, wait:20
 press:Crews, wait:10, press:Assign No. 1, wait:10
 press:Ways to build, wait:200, press:Land, wait:20, shot:founding-unsurveyed
 
-# As a game with somebody at it does by itself: what it is at is told along the foot.
+# A game with somebody at it is made with its country, but one can be laid over a bare game
+# like this one while it goes on: what it is at is told along the foot.
 country:begin, wait:300, shot:founding-founding
 country, wait:500
 

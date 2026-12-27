@@ -3,10 +3,10 @@
 //! the roads and the settlements. Each takes what is worth showing at the distance the map
 //! is seen from and leaves the rest out.
 use super::{Frame, INK, Layer, REACH, Scene};
-use crate::{diagram::Canvas, founding::Drawn, tool::thousands};
+use crate::{diagram::Canvas, founding::Drawn, reports::water, tool::thousands};
 use bevy::{math::DVec2, prelude::*};
 use logistically_sim::{
-    CountryView, HolderKind, LakeKind, LotLandView, RoadClass, RoadCrossingKind, SettledLandView, SettlementRank,
+    CountryView, HolderKind, RiverView, LakeKind, LotLandView, RoadClass, RoadCrossingKind, SettledLandView, SettlementRank,
     SettlementView, Simulation,
 };
 use std::sync::Arc;
@@ -25,6 +25,7 @@ const TAKEN: [f32; 3] = [0.93, 0.72, 0.30];
 
 /// Metres across the map within which each thing is worth showing.
 const LOTS: f64 = 26_000.0;
+const EVERY_BEND: f64 = 60_000.0;
 const HAMLETS: f64 = 110_000.0;
 const VILLAGES: f64 = 330_000.0;
 const TOWNS: f64 = 1_300_000.0;
@@ -33,6 +34,11 @@ const TRACKS: f64 = 420_000.0;
 const CROSSINGS: f64 = 90_000.0;
 /// Cubic metres a second at the mouth of the least river shown, for each 100 km across.
 const LEAST_FLOW: f64 = 1.6;
+/// The line from each who draws water to where it draws it, its edge, and one who is short.
+const DRAWN: [f32; 3] = [0.62, 0.88, 1.0];
+const DRAWN_EDGE: [f32; 3] = [0.05, 0.12, 0.22];
+const SHORT: [f32; 3] = [1.0, 0.62, 0.10];
+const DRAWS: f64 = 90_000.0;
 /// How much of the land's colour is the settlers', where it is all taken up.
 const SETTLED: f32 = 0.55;
 /// More land than is shown is asked for, so that the map can be moved a little.
@@ -123,6 +129,33 @@ pub fn keep_lots(held: &mut Option<Lots>, sim: &Simulation, generation: u32, fra
         let lots = sim.lots_within(span.0, span.1)?;
         Some(Lots { span, generation, year: country.year(), lots })
     });
+}
+
+/// The rivers round where the map is, with every point they have: the chart's are drawn
+/// through a few of them, which shows from near by.
+pub struct Rivers {
+    span: Span,
+    generation: u32,
+    rivers: Vec<(RiverView, Span)>,
+}
+
+/// Has them asked for, unless those held will do or the map is too far off to tell.
+pub fn keep_rivers(held: &mut Option<Rivers>, sim: &Simulation, generation: u32, frame: Frame, size: Vec2) {
+    let Some(country) = sim.country().filter(|_| frame.across <= EVERY_BEND) else {
+        *held = None;
+        return;
+    };
+    let shown = span_of(frame, size);
+    let will_do =
+        |r: &Rivers| r.generation == generation && r.span.0.cmple(shown.0).all() && r.span.1.cmpge(shown.1).all();
+    if held.as_ref().is_some_and(will_do) {
+        return;
+    }
+    // It is quick, and half as much again each side saves asking while the map is dragged.
+    let spare = (shown.1 - shown.0) / 2.0;
+    let span = Span(shown.0 - spare, shown.1 + spare);
+    let rivers = country.rivers_within(span.0, span.1).into_iter();
+    *held = Some(Rivers { span, generation, rivers: rivers.map(|r| (Span::of(&r.points), r)).map(|(s, r)| (r, s)).collect() });
 }
 
 fn line(scene: &Scene, points: &[DVec2]) -> Vec<Vec2> {
@@ -234,8 +267,12 @@ pub fn paint_water(scene: &Scene, canvas: &mut Canvas) {
         }
     }
     let least = (scene.frame.across / 100_000.0 * LEAST_FLOW) as f32;
+    let all: Vec<(&RiverView, &Span)> = match scene.rivers {
+        Some(near) => near.rivers.iter().map(|(river, span)| (river, span)).collect(),
+        None => chart.view.rivers.iter().zip(&chart.rivers).collect(),
+    };
     // The least first, so that the great ones are painted over what runs into them.
-    for (river, span) in chart.view.rivers.iter().zip(&chart.rivers).rev() {
+    for (river, span) in all.into_iter().rev() {
         if river.flow < least || !span.meets(&shown) {
             continue;
         }
@@ -252,6 +289,34 @@ pub fn paint_water(scene: &Scene, canvas: &mut Canvas) {
             canvas.path(&points[first..=last], drawn, WATER, river.seasonal.then_some((5.0, 3.5)));
             first = last;
         }
+    }
+}
+
+/// Whether a map this far across shows who draws from where.
+pub fn shows_drawn(across: f64) -> bool {
+    across <= DRAWS
+}
+
+/// Lines from everyone who draws water to where it comes from: amber for one who is short
+/// this month, broken for one who is short in others.
+pub fn paint_drawn(scene: &Scene, canvas: &mut Canvas) {
+    let Some(sim) = scene.sim.filter(|_| !scene.small && shows_drawn(scene.frame.across)) else { return };
+    let water = sim.water();
+    for one in water::everyone(&water).filter(|one| !one.hoped) {
+        let Some(source) = &one.source else { continue };
+        let ends = [scene.place(one.at), scene.place(source.at)];
+        if !ends.iter().any(|end| scene.in_sight(*end)) || ends[0].distance(ends[1]) < 2.0 * scene.scale {
+            continue;
+        }
+        let (colour, broken) = match water::standing(sim, &water, one) {
+            water::Standing::Enough => (DRAWN, None),
+            water::Standing::ShortAtTimes(_) => (SHORT, Some((6.0, 4.0))),
+            water::Standing::ShortNow | water::Standing::Dry => (SHORT, None),
+        };
+        canvas.path(&ends, 4.0 * scene.scale, DRAWN_EDGE, None);
+        canvas.path(&ends, 2.0 * scene.scale, colour, broken);
+        scene.dot(canvas, ends[1], 7.0, DRAWN_EDGE);
+        scene.dot(canvas, ends[1], 4.5, colour);
     }
 }
 
@@ -319,11 +384,18 @@ fn dot_size(place: &SettlementView, across: f64) -> f32 {
     if across > VILLAGES && place.rank != SettlementRank::City { size * 0.6 } else { size }
 }
 
+/// Whether a settlement is one of the simulation's own towns, which are painted and named as
+/// such: more of the country's come to be as the line reaches them.
+fn is_ours(scene: &Scene, place: &SettlementView) -> bool {
+    let in_country = scene.sim.is_some_and(|sim| sim.is_in_country());
+    place.own || (in_country && scene.towns.iter().any(|town| town.id == place.id))
+}
+
 pub fn paint_settlements(scene: &Scene, canvas: &mut Canvas) {
     let Some(chart) = scene.chart else { return };
     let across = scene.frame.across;
     let share = if scene.small { 0.7 } else { 1.0 };
-    for place in chart.view.settlements.iter().rev().filter(|p| !p.own && is_shown(p.rank, across)) {
+    for place in chart.view.settlements.iter().rev().filter(|p| is_shown(p.rank, across) && !is_ours(scene, p)) {
         let at = scene.place(place.at);
         let size = dot_size(place, across) * share;
         scene.dot(canvas, at, size + 2.0, INK);
@@ -349,7 +421,7 @@ pub fn labels(scene: &Scene, hidden: &[Layer]) -> Vec<Label> {
     let mut out = Vec::new();
     if !hidden.contains(&Layer::Settlements) {
         // Fewer are named than dotted: there is no room for the rest.
-        let named = |p: &&SettlementView| !p.own && is_shown(p.rank, across * 1.6);
+        let named = |p: &&SettlementView| is_shown(p.rank, across * 1.6) && !is_ours(scene, p);
         out.extend(chart.view.settlements.iter().filter(named).map(|p| Label {
             weight: p.people,
             at: p.at,

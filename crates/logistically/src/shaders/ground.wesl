@@ -59,6 +59,13 @@ const FOAM_WIDTH: f32 = 1.1;
 // The depth over which the sea hides about two thirds of its bed.
 const MURK: f32 = 1.3;
 
+// Banks of rivers and shores of lakes, by height above the water: wet mud and shingle to the
+// first, bare stones and sand thinning out into the turf by the second. The last must match
+// `FAR_FROM_WATER` in `terrain_view.rs`.
+const BANK_WET: f32 = 0.12;
+const BANK_BARE: f32 = 0.75;
+const FAR_FROM_WATER: f32 = 3.0;
+
 // Snow: the metres of height over which it thickens either side of the snow line, how
 // far broad and fine noise move the line, and the slopes it slides off.
 const SNOW_SOFT: f32 = 14.0;
@@ -88,7 +95,7 @@ const RILLS: u32 = 11u;
 const LAYERS: u32 = 12u;
 
 // Snow lines are given for this many places each way across the map, four to a vector.
-const SNOW_PLACES: u32 = 16u;
+const SNOW_PLACES: u32 = 12u;
 
 // Must match `GroundUniform` in `ground.rs`.
 struct Ground {
@@ -285,6 +292,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         colour = mix(colour, shore, sandy);
         relief = mix(relief, n08.yz * 0.03 + n03.yz * (0.03 + pebbles * 0.16) + n2.yz * 0.03, sandy);
     }
+
+@if(VERTEX_UVS_A) {
+    let over = in.uv.x;
+    let stony = (1.0 - smoothstep(BANK_BARE * 0.35, BANK_BARE, over + n7.x * 0.35 + n2.x * 0.25 + n08.x * 0.12))
+        * step(over, FAR_FROM_WATER * 0.99);
+    if stony > 0.0 {
+        var bank = mix(ground.sand.rgb * 0.8, ground.shingle.rgb, smoothstep(-0.3, 0.3, n17.x * 0.5 + n2.x * 0.5));
+        bank *= 1.0 + n03.x * 0.55 + n08.x * 0.3;
+        let damp = 1.0 - smoothstep(BANK_WET * 0.3, BANK_WET * 1.6, over + n2.x * 0.05);
+        bank *= 1.0 - 0.45 * damp;
+        colour = mix(colour, bank, stony);
+        relief = mix(relief, n03.yz * 0.17 + n08.yz * 0.08, stony);
+        roughness = mix(roughness, 0.6, damp * stony);
+    }
+}
 
     if rocky > 0.0 {
         // Rubble and turf lodge where the rock is less steep.

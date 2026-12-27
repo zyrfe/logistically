@@ -23,7 +23,7 @@ use bevy::{prelude::*, window::PrimaryWindow};
 use bevy::math::{DVec2, DVec3};
 use logistically_core::TrainId;
 use logistically_land::{Attach, EdgeId, NodeId, Problem, Project, ProjectId, Proposal, Terrain, TrackPoint, World, world::AnchorPoint};
-use logistically_sim::{TerminalId, TerminalView};
+use logistically_sim::{TerminalId, TerminalView, WaterNeed};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
@@ -98,6 +98,42 @@ pub struct Tool {
     /// The joint of a planned line that R and F raise and lower while nothing is being
     /// aimed.
     pub joint: Option<NodeId>,
+    /// What water there is for engines where a terminal would go, and where that was asked.
+    pub water: Option<(DVec2, Water)>,
+}
+
+/// The water a terminal's tank could have.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Water {
+    /// Enough all year, or short in some months, with the source in a sentence.
+    Found { words: String, dry: bool },
+    None,
+}
+
+impl Water {
+    /// Metres a terminal must be moved before it is asked again.
+    const AGAIN: f64 = 40.0;
+
+    /// The best to be had at a place. None on bare land, where water is not counted.
+    fn at(sim: &Sim, at: DVec2) -> Option<Water> {
+        // Nothing is known of it until the country is there.
+        if !sim.is_in_country() || sim.country().is_none() {
+            return None;
+        }
+        let sources = sim.water_sources(at, WaterNeed::Tank);
+        let Some(best) = sources.first() else { return Some(Water::None) };
+        let least = sim.rules.water.tank_least * sim.rules.water.short_from;
+        let dry = best.short.iter().any(|short| f64::from(*short) > least);
+        Some(Water::Found { words: format!("{} Pump and pipe {} a month.", best.words, best.a_month), dry })
+    }
+
+    pub fn words(&self) -> String {
+        match self {
+            Water::Found { words, dry: false } => format!("Water for engines: {words}"),
+            Water::Found { words, dry: true } => format!("WATER RUNS SHORT: {words} Engines will wait here for their tenders to fill."),
+            Water::None => "NO WATER within reach: engines could not fill their tenders here.".into(),
+        }
+    }
 }
 
 impl Tool {
@@ -396,7 +432,7 @@ fn use_tool(
                     if click {
                         match &tool.proposal {
                             Some(proposal) if proposal.problems.is_empty() => {
-                                if let Some(planned) = world.plan_proposal(tool.draft, proposal) {
+                                if let Some(planned) = sim.plan_proposal(tool.draft, proposal) {
                                     laid = true;
                                     let built = planned.built;
                                     tool.draft = Some(planned.project);
@@ -404,7 +440,7 @@ fn use_tool(
                                     // Carry on from the new free end; a line that joined
                                     // other track has none, so choose a start again.
                                     tool.start = built.end.and_then(|end| {
-                                        world.anchors().into_iter().find(|a| a.anchor == end).map(Spot::End)
+                                        sim.land.anchors().into_iter().find(|a| a.anchor == end).map(Spot::End)
                                     });
                                     tool.lift = 0.0;
                                     tool.surveyed = None;
@@ -433,11 +469,21 @@ fn use_tool(
         Mode::Terminal => {
             let reach = sim.rules.terminal_snap;
             tool.hover = sim.land.track_near(target, reach).map(Spot::Along);
+            if let Some(at) = tool.hover.map(|spot| spot.position())
+                && tool.water.as_ref().is_none_or(|(asked, _)| asked.distance(at) > Water::AGAIN)
+            {
+                tool.water = Water::at(&sim, at).map(|water| (at, water));
+            }
             if click {
                 match sim.build_terminal(target) {
                     Ok(id) => {
                         let name = sim.terminal_view(id).map_or_else(String::new, |t| t.name);
-                        say(tool, format!("{name} terminal is open."));
+                        let water = match tool.water.take() {
+                            Some((_, Water::None)) => " It has no water for engines.",
+                            Some((_, Water::Found { dry: true, .. })) => " Its water runs short for part of the year.",
+                            _ => "",
+                        };
+                        say(tool, format!("{name} terminal is open.{water}"));
                     }
                     Err(why) => say(tool, why.0),
                 }
@@ -618,6 +664,16 @@ mod tests {
             }
         }
         assert_eq!(ground_under(&terrain, DVec3::new(0.0, 9_000.0, 0.0), DVec3::Y), None);
+    }
+
+    #[test]
+    fn water_that_fails_is_warned_of_and_bare_land_has_none_to_tell_of() {
+        let found = |dry| Water::Found { words: "A river 1.2 km off, 14 m below; short in Aug. Pump and pipe $30 a month.".into(), dry };
+        assert!(found(false).words().starts_with("Water for engines: A river"));
+        assert!(found(true).words().starts_with("WATER RUNS SHORT: A river"));
+        assert!(Water::None.words().starts_with("NO WATER"));
+        let sim = Sim::new(logistically_sim::Simulation::new(7, 1870), crate::sim::Speed::Paused);
+        assert_eq!(Water::at(&sim, sim.land.home), None);
     }
 
     #[test]

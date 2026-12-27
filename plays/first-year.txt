@@ -1,0 +1,56 @@
+# The first year of a new game in a country, from the title screen: the country is founded,
+# a line is surveyed to the nearest business that would sell in the company's home town, the
+# land for it dealt for, the line built, and its first train run until the year is out. It
+# needs `--menu`, since a scripted run otherwise plays on bare land, and an empty folder for
+# its saves:
+#
+#   cargo run -- --menu --saves /tmp/first-year-saves --speed paused --play plays/first-year.txt --shot shots/first-year.png
+#
+# The founding takes a minute or more, and the year some minutes. It leaves pictures beside
+# that one, all named first-year-something. No place is named, so that it goes on working
+# when the country changes: `business:1` is the nearest business, whatever it is. Steps are
+# explained in crates/logistically/src/script.rs.
+
+# New Game. The towns of the seed on show are waited for, and the game begins from them.
+press:New Game, wait:5, type:1870, wait:10
+country, wait:20, shot:first-year-choosing
+press:Start the Game, wait:60, shot:first-year-home
+key:m, wait:120, shot:first-year-map, key:m, wait:10
+
+# The line, the government's charter for it and the land under it.
+gangs
+survey:business:1, wait:30, shot:first-year-surveyed
+press:Crews, wait:10, press:Assign No. 1, wait:10
+press:Hire a gang, wait:10, press:Hire a gang, wait:10, press:Hire a gang, wait:10
+charter, deal, wait:30, shot:first-year-land, press:Start work now, wait:10
+# An owner may refuse only when they have thought it over, and is then taken to law too.
+law, finish, law, finish, law, finish, wait:30
+look:business:1, wait:60, shot:first-year-open
+
+# The gangs are paid off, for they must be fed whether there is work or not.
+key:c, wait:10, press:Construction, wait:10
+press:Disband No. 1, wait:10, press:Yes, wait:10
+press:Disband No. 2, wait:10, press:Yes, wait:10
+press:Disband No. 3, wait:10, press:Yes, wait:10
+press:Disband No. 4, wait:10, press:Yes, wait:10
+
+# A terminal at each end, a rate for what the business sells, and houses for its hands.
+key:b, point:-100:0, click, point:toward:90:business:1, click, key:esc, wait:10
+select:business:1, wait:10, press:Agree its rate, wait:10, press-last:Accept its terms, wait:10
+press:Build company housing, wait:20, shot:first-year-houses, press:Yes, wait:10
+
+# The works train goes to work between them.
+select-train, wait:10, press:Set route, wait:5
+point:site:terminal:1, click, point:site:terminal:2, click, wait:5
+press:Set this route, wait:10, point:off
+key:c, wait:10, press:+ Log, press:+ Log, press:+ Log, press:+ Log, wait:5
+press:Place the order, wait:10
+select-train, wait:10, press:Collect, wait:10, close
+
+# The year runs out, and the game is kept.
+until:1871-1-1, notes
+save:first year, wait:30
+key:o, wait:60, shot:first-year-money, key:o, wait:10
+
+# Who draws water by then, from where, and whether any of them went short.
+key:h, wait:10, press:Water, wait:20, press-line:business:1, wait:20, shot:first-year-water, key:h, wait:10

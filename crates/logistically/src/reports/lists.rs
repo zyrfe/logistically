@@ -11,7 +11,7 @@ use crate::{
 use logistically_core::Money;
 use logistically_land::ProjectState;
 use logistically_rail::TrainStatus;
-use logistically_sim::{AidState, Limit, SiteId, SiteRole};
+use logistically_sim::{AidState, Limit, SiteId, SiteRole, WaterUser};
 
 fn text(words: impl Into<String>) -> (Key, Cell) {
     let words = words.into();
@@ -35,6 +35,7 @@ pub fn held_by(limit: Limit) -> (&'static str, Tone) {
         Limit::Transport => ("transport", Tone::Warn),
         Limit::Customers => ("customers", Tone::Plain),
         Limit::Deposit => ("its deposit", Tone::Plain),
+        Limit::Water => ("water", Tone::Warn),
     }
 }
 
@@ -252,12 +253,14 @@ pub fn towns(view: &View) -> Made {
             Column::figure("Month", 7).tip("People more than at the last month's end"),
             Column::figure("Year", 8).tip("People more than a year ago, or than when the count began"),
             Column::figure("No work", 8).tip("Share of its hands without work"),
-            Column::rest("What it lacks", 26),
+            Column::words("Water", 14).tip("How it stands for water. Its Water page is under Stations (H)"),
+            Column::rest("What it lacks", 24),
             Column::figure("Away", 8).tip("From where the company began"),
         ],
-        (6, false),
+        (7, false),
     );
     let aid = sim.aid_offers();
+    let water = sim.water();
     for town in sim.towns() {
         if view.desk.served && town.station.is_none() {
             continue;
@@ -275,6 +278,10 @@ pub fn towns(view: &View) -> Made {
         if town.unemployment > 0.1 {
             lacks.push("work".into());
         }
+        let drawn = water.towns.iter().find(|one| one.user == WaterUser::Town(town.id));
+        if let Some(most) = drawn.and_then(|one| one.supports).filter(|most| town.population > 0.95 * most) {
+            lacks.push(format!("water for more than {} people", count(most)));
+        }
         let grown = |by: f64| {
             let tone = if by.round() < 0.0 { Tone::Warn } else { Tone::Plain };
             (number(by), toned(change(by), tone))
@@ -286,6 +293,10 @@ pub fn towns(view: &View) -> Made {
                 growth.map_or_else(nothing, |g| grown(g.since_last_month)),
                 growth.map_or_else(nothing, |g| grown(g.over_year)),
                 figure(town.unemployment, share(town.unemployment)),
+                drawn.map_or_else(nothing, |one| {
+                    let stands = super::water::standing(sim, &water, one);
+                    (word(&stands.words()), toned(stands.words(), stands.tone()))
+                }),
                 if lacks.is_empty() { (Key::None, toned("nothing", Tone::Quiet)) } else { text(lacks.join("; ")) },
                 away(view, town.at),
             ],

@@ -13,7 +13,7 @@ use logistically_economy::{AltTransport, BusinessId, Category, SiteStatus, Stage
 use logistically_handling::{LinkId, LinkKind};
 use logistically_industry::{Deposit, RecipeId, Stall, Works, WorksKindId};
 use logistically_towns::{Shortfall, TownKind};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Nothing moves between sites in this simulation except by the player's railway: no
 /// wagon roads, no rival lines. Every business that needs something moved needs the
@@ -23,6 +23,25 @@ pub(crate) struct NoOtherTransport;
 impl AltTransport for NoOtherTransport {
     fn cost_per_unit(&self, _: SiteId, _: SiteId, _: CommodityId) -> Option<Money> {
         None
+    }
+}
+
+/// The railway as it stands: which sites its terminals join by open track. A rate agreed
+/// for a line that is not there yet moves nothing.
+#[derive(Default)]
+pub(crate) struct OurRails {
+    /// For each site with a terminal in reach, the pieces of the network those stand on.
+    reached: BTreeMap<SiteId, BTreeSet<u32>>,
+}
+
+impl AltTransport for OurRails {
+    fn cost_per_unit(&self, _: SiteId, _: SiteId, _: CommodityId) -> Option<Money> {
+        None
+    }
+
+    fn joined_by_rail(&self, from: SiteId, to: SiteId) -> bool {
+        let (Some(a), Some(b)) = (self.reached.get(&from), self.reached.get(&to)) else { return false };
+        !a.is_disjoint(b)
     }
 }
 
@@ -102,6 +121,85 @@ impl Venture {
 }
 
 impl Simulation {
+    /// What the railway joins today, for the prospects to judge by. A line shut for repairs
+    /// still counts.
+    pub(crate) fn our_rails(&self) -> OurRails {
+        // Each piece of open track by the network it is part of, named for one of its nodes.
+        let mut part: BTreeMap<u32, u32> = BTreeMap::new();
+        fn root(part: &mut BTreeMap<u32, u32>, mut n: u32) -> u32 {
+            while let Some(&up) = part.get(&n).filter(|up| **up != n) {
+                n = up;
+            }
+            part.entry(n).or_insert(n);
+            n
+        }
+        for (_, edge) in self.land.track.edges().filter(|(_, e)| e.is_open()) {
+            let (a, b) = (root(&mut part, edge.a.0), root(&mut part, edge.b.0));
+            part.insert(a.max(b), a.min(b));
+        }
+        let mut reached: BTreeMap<SiteId, BTreeSet<u32>> = BTreeMap::new();
+        for station in &self.stations {
+            let on = station.stretches.first().and_then(|s| self.land.track.edge(s.0)).filter(|e| e.is_open());
+            let Some(on) = on else { continue };
+            let network = root(&mut part, on.a.0);
+            for (i, site) in self.sites.iter().enumerate() {
+                if site.at.distance(station.at) <= self.rules.serve_reach {
+                    reached.entry(SiteId(i as u32)).or_default().insert(network);
+                }
+            }
+        }
+        OurRails { reached }
+    }
+
+    /// The hands housed at a works by the company now, whether or not the towns have counted
+    /// them yet.
+    fn hands_housed(&self, site: SiteId) -> f64 {
+        let at = self.site_at(site);
+        let near = |t: &&logistically_towns::Town| {
+            let centre = glam::DVec2::new(t.centre().x, t.centre().z);
+            !t.abandoned && t.housed_for() == Some(site) && centre.distance(at) <= logistically_towns::tuning::WALK_RADIUS_M
+        };
+        self.towns.towns().filter(near).map(|t| t.workforce().iter().sum::<f64>()).sum()
+    }
+
+    /// Families the company's houses at a works have room for.
+    fn houses_at(&self, site: SiteId) -> f64 {
+        let homes = |t: &logistically_towns::Town| {
+            self.towns.plots_of(t.id).filter_map(|p| p.building).map(|b| b.kind.households()).sum::<f64>()
+        };
+        self.towns.towns().filter(|t| t.housed_for() == Some(site)).map(homes).sum()
+    }
+
+    /// How many more company houses a works would need for all its hands to live beside it.
+    /// Nothing for a place that is no works.
+    pub fn houses_wanted(&self, works: SiteId) -> u32 {
+        let Some(v) = self.ventures.iter().position(|v| v.site == works) else { return 0 };
+        let hands = f64::from(self.workers_wanted(v));
+        (hands / logistically_towns::tuning::WORKERS_PER_HOUSEHOLD - self.houses_at(works)).ceil().max(0.0) as u32
+    }
+
+    /// What the player may do about a works short of hands, in a few words: more houses, or a
+    /// train to bring people to those that stand empty. None if there is nothing to say.
+    pub(crate) fn remedy_for_hands(&self, v: usize) -> Option<String> {
+        let site = self.ventures[v].site;
+        let houses = self.houses_at(site);
+        let wanted = self.houses_wanted(site);
+        if houses <= 0.0 {
+            return (wanted > 0).then(|| format!("{wanted} company houses beside it would hold them all"));
+        }
+        let lived_in = self.hands_housed(site) / logistically_towns::tuning::WORKERS_PER_HOUSEHOLD;
+        if houses - lived_in >= 1.0 {
+            let empty = (houses - lived_in).round();
+            let train = self.train_to_works(site, self.station_of(self.home_town));
+            return Some(if train {
+                format!("{empty:.0} of its {houses:.0} company houses stand empty, and people come out by the train each month")
+            } else {
+                format!("{empty:.0} of its {houses:.0} company houses stand empty: a train between it and home would bring people faster than the road")
+            });
+        }
+        (wanted > 0).then(|| format!("its {houses:.0} company houses are full: {wanted} more would hold the rest"))
+    }
+
     /// Workers a venture needs at full staffing.
     pub(crate) fn workers_wanted(&self, v: usize) -> u32 {
         let venture = &self.ventures[v];
@@ -189,7 +287,8 @@ impl Simulation {
                 self.ventures[v].staffing = fraction;
                 self.ventures[v].shortfall = shortfall;
                 let site = self.ventures[v].site;
-                let _ = self.economy.report_site(SiteStatus::new(site, fraction));
+                let water = self.prospect_water(site);
+                let _ = self.economy.report_site(SiteStatus::new(site, fraction).with_water(water));
             }
         }
     }
@@ -284,13 +383,21 @@ impl Simulation {
     fn run_works(&mut self, v: usize, now: GameTime, open: bool) {
         let site = self.ventures[v].site;
         let (fraction, shortfall) = match self.towns.staffing(site) {
-            Some(st) => (st.fraction, st.shortfall),
+            Some(st) if st.on_strike => (st.fraction, st.shortfall),
+            Some(st) => {
+                // Men housed at the works start the day they come, not at the next count.
+                let housed = (self.hands_housed(site) / f64::from(self.workers_wanted(v)).max(1.0)).min(1.0);
+                let fraction = st.fraction.max(housed);
+                (fraction, if fraction < 1.0 { st.shortfall } else { None })
+            }
             None => self.hands_in_reach(v),
         };
         let fraction = if open { fraction } else { 0.0 };
+        let water = self.works_water(site);
         let Some(works) = self.ventures[v].works.as_mut() else {
             return;
         };
+        works.set_water(water);
         let report = match works.advance(now, fraction, &mut self.stocks) {
             Ok(report) => report,
             Err(error) => {

@@ -24,6 +24,7 @@ use super::dealings::Held;
 use super::possession::{Ground, beside_another, chained, legs_in, nearest, points_of};
 use crate::finance::About;
 use crate::timetable::Timetable;
+use crate::trains::thousands;
 use crate::{Outcome, PLAYER, Refusal, Simulation, TerminalId, TrainId};
 use glam::DVec2;
 use logistically_core::{GameTime, Money, Rng, Span, Weekday, Weekdays};
@@ -302,9 +303,9 @@ impl Simulation {
                 continue;
             }
             self.note(format!(
-                "The {} has granted the company {:.0} hectares beside its line, in {} lots.",
+                "The {} has granted the company {} hectares beside its line, in {} lots.",
                 charter.title,
-                area / SQUARE_METRES,
+                thousands(area / SQUARE_METRES),
                 found.len()
             ));
             self.convey(Deed { lots: found.iter().map(|g| g.lot).collect(), to: Holder::Party(PLAYER), on });
@@ -397,7 +398,7 @@ impl Simulation {
         self.record(About::Line, Category::Land, fetched);
         self.sync_land_funds();
         let lots = if sold.len() == 1 { "One lot".into() } else { format!("{} lots", sold.len()) };
-        self.note(format!("{lots} of the land granted to the company, {:.0} hectares, sold to settlers for {fetched}.", area / SQUARE_METRES));
+        self.note(format!("{lots} of the land granted to the company, {} hectares, sold to settlers for {fetched}.", thousands(area / SQUARE_METRES)));
     }
 
     // ---- Taxes -----------------------------------------------------------------------

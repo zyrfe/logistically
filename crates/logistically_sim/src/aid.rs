@@ -12,6 +12,7 @@
 //! deadline.
 use serde::{Deserialize, Serialize};
 use crate::{Outcome, PLAYER, Refusal, Simulation};
+use glam::DVec2;
 use logistically_core::{GameTime, Money, PartyId, SiteId, Span, TownId};
 use logistically_economy::{Clause, Condition, Counterparty, DealId, ProposalId, ProposalStatus, PublicBody, Side, Terms};
 use logistically_towns::PlotId;
@@ -82,6 +83,27 @@ pub struct AidView {
 }
 
 impl Simulation {
+    /// What the line to a town's market would cost: the estimate of the largest project
+    /// planned to it with the way still open between that and the nearest track in use, or
+    /// all that way at the rules' figure for a kilometre if none is planned.
+    fn cost_of_line_to(&self, market: SiteId) -> f64 {
+        let at = self.site_at(market);
+        let ends = |e: &logistically_land::Edge| [e.segment.start, e.segment.end()];
+        let open: Vec<DVec2> = self.land.track.edges().filter(|(_, e)| e.is_open()).flat_map(|(_, e)| ends(e)).collect();
+        let from_open = |p: DVec2| open.iter().map(|o| o.distance(p)).fold(f64::MAX, f64::min).min(p.distance(self.land.home));
+        let a_metre = self.rules.aid_line_cost_per_km / 1_000.0;
+        let planned = self.land.projects.iter().filter_map(|p| {
+            let points: Vec<DVec2> =
+                p.pieces().iter().filter_map(|e| self.land.track.edge(*e)).filter(|e| !e.is_open()).flat_map(ends).collect();
+            if !points.iter().any(|p| p.distance(at) <= self.rules.serve_reach) {
+                return None;
+            }
+            let gap = points.iter().map(|p| from_open(*p)).fold(f64::MAX, f64::min);
+            Some(self.estimate_project(p.id())?.cost().as_dollars() + gap * a_metre)
+        });
+        planned.fold(None, |most: Option<f64>, cost| Some(most.map_or(cost, |m| m.max(cost)))).unwrap_or(from_open(at) * a_metre)
+    }
+
     /// Every town but the home town makes its offer. Called when the map is laid out, and
     /// again when more of a country's settlements have become towns: each offers once.
     pub(crate) fn post_aid_offers(&mut self) {
@@ -101,9 +123,15 @@ impl Simulation {
             let months = r.aid_deadline_months + r.aid_deadline_months_per_km * km;
             let by = now + Span::days((months * r.days_per_month).round() as i64);
             let by = self.calendar().next_month_start(by);
-            let gift = Money::dollars(r.aid_gift_base + r.aid_gift_per_household * households);
+            let cost = self.cost_of_line_to(market);
+            let most = |share: f64, sum: f64| {
+                let most = cost * share;
+                // A sum cut down is a round one: nobody votes odd dollars.
+                Money::dollars(if sum > most { (most / 100.0).floor() * 100.0 } else { sum })
+            };
+            let gift = most(r.aid_gift_cost_share, r.aid_gift_base + r.aid_gift_per_household * households);
             let bonds = if households >= r.aid_bonds_from_households {
-                Money::dollars(r.aid_bonds_per_household * households)
+                most(r.aid_bonds_cost_share, r.aid_bonds_per_household * households)
             } else {
                 Money::ZERO
             };

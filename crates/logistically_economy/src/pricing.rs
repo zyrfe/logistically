@@ -24,6 +24,12 @@ use logistically_core::{CommodityId, Money, PartyId, SiteId};
 /// there is no practical way.
 pub trait AltTransport {
     fn cost_per_unit(&self, from: SiteId, to: SiteId, commodity: CommodityId) -> Option<Money>;
+
+    /// Whether a railway's line joins two sites, so that a contract with it can be carried
+    /// out. One made in advance is a promise: no business opens on the strength of it alone.
+    fn joined_by_rail(&self, _from: SiteId, _to: SiteId) -> bool {
+        true
+    }
 }
 
 impl<F: Fn(SiteId, SiteId, CommodityId) -> Option<Money>> AltTransport for F {

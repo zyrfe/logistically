@@ -167,6 +167,7 @@ impl Simulation {
             }
         }
         self.country_draws_to(point);
+        self.water_newcomers();
         self.note(format!("Terminal opened at {name} for {cost}."));
         self.redraw_and_tell(&[]);
         Ok(terminal)

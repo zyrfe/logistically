@@ -582,7 +582,7 @@ impl Simulation {
                 }
                 // A call takes its time even with nothing to load.
                 _ if now - service.since < dwell || early => return,
-                _ if self.keeps_sunday(train, now) || !self.may_set_out(train, now) => return,
+                _ if self.keeps_sunday(train, now) || !self.takes_water(train, now) || !self.may_set_out(train, now) => return,
                 _ => {
                     self.note_departure(train, now);
                     self.note_call(train, &stop, &vehicles, now);
@@ -800,18 +800,23 @@ pub(crate) fn rail_refusal(error: RailError) -> Refusal {
     Refusal::new(format!("The railway refused: {error}."))
 }
 
+/// "9,961": a count or measure to the nearest one, its thousands set off as money's are.
+pub(crate) fn thousands(value: f64) -> String {
+    logistically_core::Money::dollars(value.round()).to_string().replacen('$', "", 1)
+}
+
 /// "21 m³ of logs", "60 passengers": an amount of something, in words.
 pub(crate) fn quantity_words(quantity: f64, goods: &logistically_core::Commodity) -> String {
     let (unit, name) = (unit_name(goods.unit), goods.name.to_lowercase());
     // People are counted, not measured: "60 passengers", not "60 passengers of passengers".
     if unit.trim() == name {
-        return format!("{quantity:.0}{unit}");
+        return format!("{}{unit}", thousands(quantity));
     }
     match goods.unit {
         // A bag of mail is no tonnes at all.
         logistically_core::Unit::Tonne if quantity < 0.95 => format!("{:.0} kg of {name}", quantity * 1000.0),
         _ if quantity < 9.95 => format!("{quantity:.1}{unit} of {name}"),
-        _ => format!("{quantity:.0}{unit} of {name}"),
+        _ => format!("{}{unit} of {name}", thousands(quantity)),
     }
 }
 

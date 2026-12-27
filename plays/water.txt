@@ -1,0 +1,22 @@
+# Water in a country: what there is for engines where a terminal would stand, the tank of
+# the terminal once it is built, the home town's water, the Water report and the map's lines
+# from each who draws water to its source. Bare land has no water to count, so it needs a
+# country; `--country preview` founds a coarse one in seconds:
+#
+#   cargo run -- --country full --speed paused --play plays/water.txt --shot shots/water.png
+#
+# Steps are explained in crates/logistically/src/script.rs.
+
+# Over the company's track with the terminal tool, then a click.
+country, wait:30
+key:b, point:-100:0, wait:20, shot:water-choosing
+click, key:esc, point:off, wait:10
+select:terminal:1, wait:20, shot:water-tank
+select:home, wait:20, shot:water-town, close
+
+# Everyone who draws water, and one of them month by month; then the towns.
+key:h, wait:10, press:Water, wait:20, press-line:home, wait:20, shot:water-report
+key:p, wait:20, shot:water-towns, key:p
+
+# The lines on the map.
+key:m, wait:30, press:Nearer, wait:5, press:Nearer, wait:5, press:Nearer, wait:90

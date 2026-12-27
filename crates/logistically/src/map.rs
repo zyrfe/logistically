@@ -32,7 +32,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     ui::RelativeCursorPosition,
 };
-use logistically_land::{EdgeState, WORLD_HALF, noise::Generator};
+use logistically_land::{CELL, EdgeState, Terrain, WORLD_HALF};
 use country::Label;
 use logistically_sim::{ClosureView, SiteRole, SiteView, TownView};
 use std::sync::{Arc, Mutex, mpsc};
@@ -66,6 +66,9 @@ const SPARE: f64 = 0.25;
 /// How far relief is stood up: more over a wide map, where slopes would not show.
 const STOOD_UP: f32 = 2.5;
 const LAND_LIT: f32 = 0.85;
+
+/// Points from the map's corner to its scale bar.
+const SCALE_IN: f32 = 10.0;
 
 const UNKNOWN: [f32; 3] = palette::CHART;
 const TRACK: [f32; 3] = [0.10, 0.08, 0.08];
@@ -122,7 +125,10 @@ const LAYERS: [(Layer, &str, Painter); 11] = [
         country::paint_lots(scene, canvas);
     }),
     (Layer::Snow, "Snow", paint_snow),
-    (Layer::Water, "Water", country::paint_water),
+    (Layer::Water, "Water", |scene, canvas| {
+        country::paint_water(scene, canvas);
+        country::paint_drawn(scene, canvas);
+    }),
     (Layer::Provinces, "Provinces", country::paint_borders),
     (Layer::Roads, "Roads", country::paint_roads),
     (Layer::Settlements, "Country towns", country::paint_settlements),
@@ -169,6 +175,8 @@ struct Atlas {
     /// The country made ready for painting, and the lots round where the map is.
     chart: Option<country::Chart>,
     lots: Option<country::Lots>,
+    /// The rivers round there with every bend they have.
+    rivers: Option<country::Rivers>,
     /// None until it is first opened.
     frame: Option<Frame>,
     hidden: Vec<Layer>,
@@ -180,7 +188,7 @@ struct Atlas {
 
 impl Default for Atlas {
     fn default() -> Atlas {
-        Atlas { chart: None, lots: None, frame: None, hidden: Vec::new(), held: None, dragged: false }
+        Atlas { chart: None, lots: None, rivers: None, frame: None, hidden: Vec::new(), held: None, dragged: false }
     }
 }
 
@@ -198,8 +206,8 @@ struct Ground {
 }
 
 impl Ground {
-    fn work_out(seed: u32, corner: DVec2, step: f64, wide: usize, high: usize) -> Ground {
-        let land = Generator { seed };
+    /// From the land as it was before anybody dug.
+    fn work_out(land: &Terrain, corner: DVec2, step: f64, wide: usize, high: usize) -> Ground {
         let mut heights = vec![0.0; wide * high];
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2);
         std::thread::scope(|scope| {
@@ -208,7 +216,8 @@ impl Ground {
                 scope.spawn(move || {
                     for (i, height) in band.iter_mut().enumerate() {
                         let at = corner + DVec2::new((i % wide) as f64, (first + i / wide) as f64) * step;
-                        *height = land.height(at.x, at.y);
+                        let sample = (at / f64::from(CELL)).round().as_ivec2();
+                        *height = land.untouched_sample(sample.x, sample.y);
                     }
                 });
             }
@@ -274,7 +283,7 @@ impl Pane {
 
     /// Has the land for a frame worked out, unless what there is will do. Says whether
     /// there is more of it than there was.
-    fn survey(&mut self, seed: u32, frame: Frame, size: Vec2, scale: f32) -> bool {
+    fn survey(&mut self, land: &Terrain, frame: Frame, size: Vec2, scale: f32) -> bool {
         let mut more = false;
         let mut done = false;
         if let Some((asked, coming)) = &self.coming {
@@ -311,12 +320,13 @@ impl Pane {
         let (send, coming) = mpsc::channel();
         let grain = frame.grain(size) * f64::from(scale);
         let whole = size.as_dvec2() / f64::from(scale) * (1.0 + 2.0 * SPARE);
+        let land = land.untouched();
         std::thread::spawn(move || {
             for fineness in [ROUGH, FINE] {
                 let step = grain * f64::from(fineness);
                 let cells = (whole / f64::from(fineness)).ceil() + 1.0;
                 let corner = frame.middle - cells * step / 2.0;
-                let ground = Ground::work_out(seed, corner, step, cells.x as usize, cells.y as usize);
+                let ground = Ground::work_out(&land, corner, step, cells.x as usize, cells.y as usize);
                 if send.send(ground).is_err() {
                     return;
                 }
@@ -337,6 +347,8 @@ struct Scene<'a> {
     towns: &'a [TownView],
     chart: Option<&'a country::Chart>,
     lots: &'a [logistically_sim::LotLandView],
+    /// The rivers from near by, in place of the chart's.
+    rivers: Option<&'a country::Rivers>,
     frame: Frame,
     size: Vec2,
     /// Pixels to a point.
@@ -554,7 +566,7 @@ struct Controls;
 #[derive(Component)]
 struct Told;
 
-const LEGEND: &str = "Click to go there, drag to move, wheel to come nearer. Track is black where it is open, red or amber at a cross where it is shut or slowed, orange being built, blue planned. Red dots are the district's towns, purple squares works, white dots stations, yellow trains.";
+const LEGEND: &str = "Click to go there, drag to move, wheel to come nearer. Track is black where it is open, red or amber at a cross where it is shut or slowed, orange being built, blue planned. Red dots are towns within the company's reach, purple squares works, white dots stations, yellow trains.";
 
 /// Holds the names written over the large map.
 #[derive(Component)]
@@ -834,7 +846,7 @@ fn show(
         } else {
             *atlas.frame.get_or_insert_with(|| company_frame(&sim, size))
         };
-        let more = pane.survey(sim.land.terrain.seed(), frame, size, scale);
+        let more = pane.survey(&sim.land.terrain, frame, size, scale);
         let moved = pane.painted != Some((frame, size));
         if !(more || moved || now >= pane.next || (!pane.small && atlas.is_changed())) {
             continue;
@@ -847,6 +859,7 @@ fn show(
         let atlas = atlas.bypass_change_detection();
         if !pane.small {
             country::keep_lots(&mut atlas.lots, &sim, sim.generation(), frame, size);
+            country::keep_rivers(&mut atlas.rivers, &sim, sim.generation(), frame, size);
         }
         let scene = Scene {
             sim: Some(&sim),
@@ -855,6 +868,7 @@ fn show(
             towns: &towns,
             chart: atlas.chart.as_ref(),
             lots: if pane.small { &[] } else { atlas.lots.as_ref().map_or(&[], |l| &l.lots) },
+            rivers: atlas.rivers.as_ref().filter(|_| !pane.small),
             frame,
             size,
             scale,
@@ -914,20 +928,27 @@ fn controls_for(atlas: &Atlas) -> Vec<Part> {
 fn name_places(commands: &mut Commands, names: Entity, scene: &Scene, hidden: &[Layer]) {
     /// Metres across past which only towns are named.
     const TOWNS_ONLY: f64 = 90_000.0;
-    /// The company's own towns come before the country's.
+    /// The company's own towns come before the country's, and first the one it began at.
     const OURS: f64 = 1e9;
+    const HOME: f64 = 1e10;
     /// Trouble on the line comes before any town.
     const SLOW: f64 = 1e12;
     const STOPPED: f64 = 1e13;
     let mut wanted = country::labels(scene, hidden);
     if !hidden.contains(&Layer::Places) {
         wanted.extend(scene.sites.iter().filter_map(|site| {
+            let is_home = |town| scene.sim.is_some_and(|sim| sim.home_town() == town);
+            let mut ours = OURS;
             let people = match site.role {
+                SiteRole::Market(town) if is_home(town) => {
+                    ours = HOME;
+                    scene.towns.iter().find(|t| t.id == town).map(|t| t.population)?
+                }
                 SiteRole::Market(town) => scene.towns.iter().find(|t| t.id == town).map(|t| t.population)?,
                 SiteRole::Works if scene.frame.across < TOWNS_ONLY => 0.0,
                 _ => return None,
             };
-            let weight = if people > 0.0 { OURS + people } else { 0.0 };
+            let weight = if people > 0.0 { ours + people } else { 0.0 };
             Some(Label { weight, at: site.at, beside: Some(town_size(people) / 2.0 + 4.0), words: site.name.clone() })
         }));
     }
@@ -955,6 +976,7 @@ fn placed(scene: &Scene, mut wanted: Vec<Label>) -> Vec<(Rect, Label)> {
     const HIGH: f32 = 15.0;
     wanted.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     let room = scene.size / scene.scale;
+    let scale = scale_of(scene).2;
     let mut out: Vec<(Rect, Label)> = Vec::new();
     for label in wanted {
         let at = scene.place(label.at) / scene.scale;
@@ -970,7 +992,7 @@ fn placed(scene: &Scene, mut wanted: Vec<Label>) -> Vec<(Rect, Label)> {
             let moved = at.x - label.beside.unwrap_or_default() - wide;
             spot = Rect::new(moved, spot.min.y, moved + wide, spot.max.y);
         }
-        let inside = spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(room).all();
+        let inside = spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(room).all() && scale.intersect(spot).is_empty();
         if inside && out.iter().all(|(other, _)| other.intersect(spot).is_empty()) {
             out.push((spot, Label { words: name, ..label }));
         }
@@ -1029,9 +1051,11 @@ fn read_out(
         let more = match (founding.words(), sim.country().is_some()) {
             (_, true) => country::key(atlas.frame.map_or(0.0, |frame| frame.across)).to_string(),
             (Some(stage), _) => format!("The country is still being surveyed. {stage}"),
-            _ => "The country beyond the company's own district has not been surveyed.".to_string(),
+            _ => "This game has no country beyond the company's own district.".to_string(),
         };
-        format!("{LEGEND} {more}")
+        let drawn = sim.is_in_country() && !atlas.hidden.contains(&Layer::Water) && atlas.frame.is_some_and(|frame| country::shows_drawn(frame.across));
+        let drawn = if drawn { " Pale lines run from each who draws water to where it comes from, amber where it is short." } else { "" };
+        format!("{LEGEND} {more}{drawn}")
     });
     let words = plain(&words);
     if ***told != words {
@@ -1045,16 +1069,25 @@ fn round_length(most: f64) -> f64 {
     [5.0, 2.0, 1.0].into_iter().map(|n| n * ten).find(|n| *n <= most).unwrap_or(ten)
 }
 
-fn scale_bar(commands: &mut Commands, names: Entity, scene: &Scene) {
+/// The length the scale bar shows, in metres, how long it is in points, and where it lies.
+fn scale_of(scene: &Scene) -> (f64, f32, Rect) {
+    const HIGH: f32 = 22.0;
     let a_point = scene.frame.grain(scene.size) * f64::from(scene.scale);
     let length = round_length(a_point * 160.0);
+    let wide = (length / a_point) as f32;
+    let foot = scene.size / scene.scale - SCALE_IN;
+    (length, wide, Rect::from_corners(foot, foot - Vec2::new(wide, HIGH)))
+}
+
+fn scale_bar(commands: &mut Commands, names: Entity, scene: &Scene) {
+    let (length, wide, _) = scale_of(scene);
     let words = if length >= 1000.0 { format!("{} km", crate::format::count(length / 1000.0)) } else { format!("{length:.0} m") };
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            right: px(10),
-            bottom: px(10),
-            width: px((length / a_point) as f32),
+            right: px(SCALE_IN),
+            bottom: px(SCALE_IN),
+            width: px(wide),
             justify_content: JustifyContent::Center,
             border: UiRect::bottom(px(3)),
             ..default()
@@ -1092,9 +1125,10 @@ mod tests {
 
     #[test]
     fn ground_is_worked_out_where_it_was_asked_for() {
-        let ground = Ground::work_out(7, DVec2::new(-1000.0, -1000.0), 100.0, 21, 21);
+        let land = Terrain::new(7);
+        let ground = Ground::work_out(&land, DVec2::new(-1000.0, -1000.0), 100.0, 21, 21);
         let middle = ground.at(DVec2::ZERO).unwrap();
-        assert_eq!(ground.heights[middle], Generator { seed: 7 }.height(0.0, 0.0));
+        assert_eq!(ground.heights[middle], land.height_at(0.0, 0.0));
         assert!(ground.at(DVec2::new(5000.0, 0.0)).is_none());
         let frame = Frame { middle: DVec2::ZERO, across: 1500.0 };
         assert!(ground.covers(frame, Vec2::new(300.0, 200.0)));

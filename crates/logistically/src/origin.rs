@@ -190,7 +190,7 @@ fn follow(mut origin: ResMut<Origin>, rig: Res<Rig>, mut camera: Single<&mut Glo
     let mut eye = camera.compute_transform();
     eye.translation = new.shown(origin.place(eye.translation));
     **camera = eye.into();
-    debug!("The drawn world is measured from {:.0}, {:.0}", new.0.x, new.0.y);
+    debug!("The camera looks at {:.0}: the drawn world is measured from {:.0}", rig.plan(), new.0);
     *origin = new;
 }
 

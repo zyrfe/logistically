@@ -536,8 +536,17 @@ impl Economy {
         }
     }
 
+    /// Whether a rate is agreed with a railway for one of a business's needs.
+    fn contracted(&self, id: BusinessId, need: usize) -> bool {
+        let b = &self.businesses[id.index()];
+        let n = &b.needs[need];
+        let (from, to) = b.ends(n);
+        let deals = self.by_counterparty.get(&b.party).into_iter().flatten();
+        deals.into_iter().any(|&k| self.deals[k].terms.rate_for(n.commodity, from, to).is_some())
+    }
+
     /// What a prospect still lacks.
-    fn requirements(&self, id: BusinessId) -> Vec<Requirement> {
+    fn requirements(&self, id: BusinessId, alt: &dyn AltTransport) -> Vec<Requirement> {
         let b = &self.businesses[id.index()];
         let mut missing = Vec::new();
         let cash = self.ledger.balance(b.party);
@@ -546,6 +555,9 @@ impl Economy {
         }
         if b.staffing() < tuning::MIN_STAFFING_TO_OPERATE {
             missing.push(Requirement::Labour(b.staffing()));
+        }
+        if b.status.water < tuning::MIN_WATER_TO_OPEN {
+            missing.push(Requirement::Water(b.status.water));
         }
         for (i, n) in b.needs.iter().enumerate() {
             let Some(headroom) = pricing::headroom(b, i, self.counterpart_price(b, i)) else {
@@ -556,38 +568,27 @@ impl Economy {
                 continue;
             }
             let (from, to) = b.ends(n);
-            let by_contract = self
-                .by_counterparty
-                .get(&b.party)
-                .into_iter()
-                .flatten()
-                .any(|&k| {
-                    self.deals[k]
-                        .terms
-                        .rate_for(n.commodity, from, to)
-                        .is_some()
-                });
             let by_alternative = self.alternatives[id.index()][i].is_some_and(|a| a < headroom);
-            if !by_contract && !by_alternative {
+            if !(self.contracted(id, i) && alt.joined_by_rail(from, to)) && !by_alternative {
                 missing.push(Requirement::Transport(i));
             }
         }
         missing
     }
 
-    fn judge_businesses(&mut self, end: GameTime, _alt: &dyn AltTransport) {
+    fn judge_businesses(&mut self, end: GameTime, alt: &dyn AltTransport) {
         for bi in 0..self.businesses.len() {
             let id = BusinessId(bi as u32);
             match self.businesses[bi].stage {
                 Stage::Failed => {}
-                Stage::Prospect => self.judge_prospect(id, end),
+                Stage::Prospect => self.judge_prospect(id, end, alt),
                 Stage::Operating | Stage::Struggling => self.judge_open(id, end),
             }
         }
     }
 
-    fn judge_prospect(&mut self, id: BusinessId, end: GameTime) {
-        let missing = self.requirements(id);
+    fn judge_prospect(&mut self, id: BusinessId, end: GameTime, alt: &dyn AltTransport) {
+        let missing = self.requirements(id, alt);
         let b = &mut self.businesses[id.index()];
         if missing.is_empty() {
             let (party, capital) = (b.party, b.capital_required - b.working_capital.min(b.capital_required));
@@ -608,10 +609,13 @@ impl Economy {
             self.events.push(Event::BusinessFailed(id));
             return;
         }
-        // Lacking transport or money, it goes looking for a railway.
-        let wants_partner = missing
-            .iter()
-            .any(|m| matches!(m, Requirement::Transport(_) | Requirement::Capital(_)));
+        // Lacking transport or money, it goes looking for a railway, unless one has
+        // promised to come.
+        let wants_partner = missing.iter().any(|m| match m {
+            Requirement::Transport(i) => !self.contracted(id, *i),
+            Requirement::Capital(_) => true,
+            _ => false,
+        });
         let asking = self.proposals.iter().any(|p| {
             p.status == crate::deal::ProposalStatus::Open
                 && p.counterparty == Counterparty::Business(id)

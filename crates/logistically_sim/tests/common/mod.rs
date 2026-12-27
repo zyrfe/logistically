@@ -16,6 +16,38 @@ pub fn new_game() -> Simulation {
     Simulation::new(SEED, 1870)
 }
 
+/// What a founding comes to, part by part, to the last bit of every figure: the same seed
+/// must give the same, whoever asks and however many threads there were.
+pub fn founding_digest(sim: &Simulation) -> Vec<(&'static str, u64)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let of = |thing: &dyn std::fmt::Debug| {
+        // With no keys of its own, unlike a HashMap's, so that it is the same in any process.
+        let mut hasher = DefaultHasher::new();
+        format!("{thing:?}").hash(&mut hasher);
+        hasher.finish()
+    };
+    let view = sim.country_view().expect("it is in a country");
+    let country = sim.country().expect("it is in a country");
+    let (home, reach) = (sim.home(), DVec2::splat(15_000.0));
+    let town = |t: &logistically_sim::TownView| (t.id, t.at, t.population, t.plots.iter().map(|p| (p.centre, p.value)).collect::<Vec<_>>());
+    vec![
+        ("home", of(&home)),
+        ("settlements", of(&view.settlements)),
+        ("provinces and borders", of(&(&view.provinces, &view.borders))),
+        ("roads", of(&view.roads)),
+        ("waters", of(&(&view.rivers, &view.lakes, &view.coasts))),
+        ("land taken up", of(&country.settled_land(4_000.0))),
+        ("holdings round home", of(&sim.lots_within(home.at - reach, home.at + reach))),
+        ("holdings and hazards on a line", {
+            let line: Vec<DVec2> = (0..=60).map(|k| home.at + DVec2::new(1_000.0, 400.0) * f64::from(k)).collect();
+            of(&(sim.land_along(&line, None), sim.hazards_along(&line)))
+        }),
+        ("towns and their lots", of(&sim.towns().iter().map(town).collect::<Vec<_>>())),
+        ("businesses", of(&sim.sites())),
+        ("the game as saved", sim.digest()),
+    ]
+}
+
 /// Orders track from the free end nearest `target` until the line ends within a few
 /// hundred metres of it, then runs time until every piece is open. Returns the days
 /// it took.

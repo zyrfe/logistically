@@ -17,9 +17,10 @@
 //! Only arithmetic and square roots are used, never sines or powers, so a seed makes the
 //! same country to the last bit on every machine.
 use crate::{
-    noise::{fbm, hash, home_shape, smoothstep},
+    noise::{bend, fbm, hash, home_shape, perlin, smoothstep},
     terrain::WORLD_HALF,
 };
+use glam::DVec2;
 use std::{
     cell::RefCell,
     cmp::Reverse,
@@ -133,6 +134,17 @@ pub mod tuning {
     /// A river draining more than this cuts its way out through the country round home.
     pub const CUT_THROUGH: f32 = 400.0;
     pub const FLOOD_PLAIN_RISE: f32 = 0.12;
+
+    /// The open country's grid is bent, so that valleys, which run from point to point of
+    /// it, wind and lie at every bearing. One bend is laid over another, each this many
+    /// kilometres across and moving things by up to about so many: the great ones turn
+    /// whole valleys, the least makes a mountain stream twist. A bend over about a third
+    /// of its size would fold the ground over.
+    pub const BENDS: [(f64, f64); 4] = [(64.0, 14.5), (23.0, 5.4), (8.5, 2.0), (4.6, 0.8)];
+    /// The open country's grid goes this much farther than the map, for the bends to draw on.
+    pub const MARGIN: f64 = 1.03;
+    /// Metres between the points at which the bend is worked out beforehand.
+    pub const BEND_CELL: f64 = 1_024.0;
 }
 use tuning::*;
 
@@ -330,7 +342,7 @@ impl Plan {
 
     /// Every point of the finished grid, with pockets of sea that never reach the open
     /// sea made land.
-    fn sites(&self) -> Vec<Site> {
+    fn sites(&self, at: &[DVec2]) -> Vec<Site> {
         let mut sites = vec![Site::default(); SIDE * SIDE];
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(SIDE);
         let rows = SIDE.div_ceil(threads);
@@ -338,8 +350,8 @@ impl Plan {
             for (part, sites) in sites.chunks_mut(rows * SIDE).enumerate() {
                 scope.spawn(move || {
                     for (i, site) in sites.iter_mut().enumerate() {
-                        let (ix, iz) = (i % SIDE, i / SIDE + part * rows);
-                        *site = self.site(ordinate(ix), ordinate(iz));
+                        let at = at[i + part * rows * SIDE];
+                        *site = self.site(at.x, at.y);
                     }
                 });
             }
@@ -376,6 +388,85 @@ fn ordinate(i: usize) -> f64 {
     -WORLD_HALF + i as f64 * (2.0 * WORLD_HALF / CELLS as f64)
 }
 
+/// The bends of the open country, first to last.
+fn bends(seed: u32) -> impl DoubleEndedIterator<Item = impl Fn(DVec2) -> DVec2> {
+    (0..BENDS.len()).map(move |n| {
+        let (size, by) = BENDS[n];
+        let noise = move |at: DVec2, what: usize| {
+            f64::from(perlin(at.x / (1000.0 * size), at.y / (1000.0 * size), seed ^ (0x7B0 + 2 * n + what) as u32))
+        };
+        move |at: DVec2| DVec2::new(noise(at, 0), noise(at, 1)) * (1000.0 * by)
+    })
+}
+
+/// Where each point of the finished grid lies on the ground, in metres.
+fn places(seed: u32, open: bool) -> Vec<DVec2> {
+    let line = |i: usize| ordinate(i) * if open { MARGIN } else { 1.0 };
+    let place = |i: usize| {
+        let at = DVec2::new(line(i % SIDE), line(i / SIDE));
+        // Out through the bends the way the ground came in, the last undone first.
+        let undo = |to: DVec2, bend: &dyn Fn(DVec2) -> DVec2| (0..24).fold(to, |at, _| 0.3 * at + 0.7 * (to - bend(at)));
+        if open { bends(seed).rev().fold(at, |at, bend| undo(at, &bend)) } else { at }
+    };
+    let mut places = vec![DVec2::ZERO; SIDE * SIDE];
+    side_by_side(&mut places, place);
+    places
+}
+
+/// Works out every item from its place in the list, on as many threads as there are.
+fn side_by_side<T: Send>(out: &mut [T], work: impl Fn(usize) -> T + Sync) {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let each = out.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (part, out) in out.chunks_mut(each).enumerate() {
+            let work = &work;
+            scope.spawn(move || out.iter_mut().enumerate().for_each(|(i, out)| *out = work(i + part * each)));
+        }
+    });
+}
+
+/// How the open country is bent, worked out beforehand every [`BEND_CELL`] metres.
+struct Bend {
+    /// For each point how far to the east and south the grid is read, and then the hills.
+    by: Vec<[f32; 4]>,
+}
+
+const BEND_SIDE: usize = (2.0 * WORLD_HALF / BEND_CELL) as usize + 5;
+
+impl Bend {
+    fn new(seed: u32) -> Bend {
+        let mut by = vec![[0.0; 4]; BEND_SIDE * BEND_SIDE];
+        side_by_side(&mut by, |i| {
+            let line = |i: usize| (i as f64 - 2.0) * BEND_CELL - WORLD_HALF;
+            let at = DVec2::new(line(i % BEND_SIDE), line(i / BEND_SIDE));
+            let grid = bends(seed).fold(at, |at, bend| at + bend(at)) - at;
+            let (x, z) = bend(at.x, at.y, seed);
+            [grid.x as f32, grid.y as f32, (x - at.x) as f32, (z - at.y) as f32]
+        });
+        Bend { by }
+    }
+
+    /// How far a place is moved for the grid, and for the hills on it: a smooth curve
+    /// through the neighbourhood of nine points.
+    fn at(&self, x: f64, z: f64) -> [f32; 4] {
+        let place = |v: f64| {
+            let f = ((v + WORLD_HALF) * (1.0 / BEND_CELL) + 2.5).clamp(1.0, BEND_SIDE as f64 - 1.001);
+            let t = (f - f.floor()) as f32;
+            (f as usize - 1, [0.5 * (1.0 - t) * (1.0 - t), 0.5 + t * (1.0 - t), 0.5 * t * t])
+        };
+        let ((ix, cx), (iz, cz)) = (place(x), place(z));
+        let mut sum = [0.0f32; 4];
+        for (j, cz) in cz.iter().enumerate() {
+            let row = &self.by[(iz + j).min(BEND_SIDE - 1) * BEND_SIDE + ix..][..3];
+            for (by, cx) in row.iter().zip(&cx) {
+                let share = cx * cz;
+                sum.iter_mut().zip(by).for_each(|(sum, by)| *sum += share * by);
+            }
+        }
+        sum
+    }
+}
+
 /// The points round one, and how far each is in steps of the grid.
 fn neighbours(i: usize, side: usize) -> impl Iterator<Item = (usize, f32)> {
     const ROUND: [(i32, i32); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
@@ -401,8 +492,16 @@ struct Flow {
 
 const SEA: u32 = u32::MAX;
 
+/// How far one point is from another, in steps of the grid, given where they all lie. On a
+/// grid that is not bent, one or the root of two exactly.
+fn apart(at: &[(f32, f32)], i: usize, j: usize) -> f32 {
+    let (dx, dz) = (at[i].0 - at[j].0, at[i].1 - at[j].1);
+    (dx * dx + dz * dz).sqrt()
+}
+
 /// Runs water from every point to the sea. Hollows fill until they spill.
-fn drain(sites: &[&Site], heights: &[f32], side: usize, spacing: f32) -> Flow {
+/// `at` is where each point lies, in steps of the grid.
+fn drain(sites: &[&Site], at: &[(f32, f32)], heights: &[f32], side: usize, spacing: f32) -> Flow {
     // A height as a whole number that sorts the same way, so that the queue is exact.
     let key = |h: f32| {
         let bits = h.to_bits() as i32;
@@ -430,8 +529,8 @@ fn drain(sites: &[&Site], heights: &[f32], side: usize, spacing: f32) -> Flow {
             rank[i] = order.len() as u32;
             // Down the steepest way among those the water has already come from.
             let mut best = f32::NEG_INFINITY;
-            for (j, far) in neighbours(i, side) {
-                let fall = (level[i] - level[j]) / far;
+            for (j, _) in neighbours(i, side) {
+                let fall = (level[i] - level[j]) / apart(at, i, j);
                 if rank[j] < rank[i] && fall > best {
                     best = fall;
                     to[i] = j as u32;
@@ -456,7 +555,7 @@ fn drain(sites: &[&Site], heights: &[f32], side: usize, spacing: f32) -> Flow {
 /// One round: every point stands above the one it drains to by the grade of its stream.
 /// `ranges` scales the steepness of mountains, and `keep` is how much of the old height
 /// is kept, which stops the streams from swinging about between rounds.
-fn grade(sites: &[&Site], heights: &mut [f32], flow: &Flow, side: usize, spacing: f32, ranges: f32, keep: f32) {
+fn grade(sites: &[&Site], at: &[(f32, f32)], heights: &mut [f32], flow: &Flow, spacing: f32, ranges: f32, keep: f32) {
     // How much of the tablelands' rise each point's stream has climbed on its way up from
     // the sea: a stream that leaves one and comes to another does not climb twice.
     let mut climbed = vec![0.0f32; heights.len()];
@@ -469,8 +568,7 @@ fn grade(sites: &[&Site], heights: &mut [f32], flow: &Flow, side: usize, spacing
             heights[i] = site.home;
             continue;
         }
-        let straight = i % side == to % side || i / side == to / side;
-        let run = if straight { spacing } else { spacing * std::f32::consts::SQRT_2 };
+        let run = spacing * apart(at, i, to);
         let steep = site.steep + site.range * ranges;
         let graded = heights[to].max(SHORE)
             + run * steep / flow.area[i].sqrt()
@@ -481,8 +579,8 @@ fn grade(sites: &[&Site], heights: &mut [f32], flow: &Flow, side: usize, spacing
 }
 
 /// Raises hollows to the level they drain at, except where the ground is home's.
-fn fill(sites: &[&Site], heights: &mut [f32], side: usize, spacing: f32) -> Flow {
-    let flow = drain(sites, heights, side, spacing);
+fn fill(sites: &[&Site], at: &[(f32, f32)], heights: &mut [f32], side: usize, spacing: f32) -> Flow {
+    let flow = drain(sites, at, heights, side, spacing);
     for &i in &flow.order {
         let (i, to) = (i as usize, flow.to[i as usize] as usize);
         heights[i] = heights[i].max(lerp(heights[i], heights[to], sites[i].filled));
@@ -500,6 +598,8 @@ fn summit(heights: &[f32], spacing: f32) -> f32 {
 /// The finished grid.
 pub struct Relief {
     points: Vec<Point>,
+    /// None round the old home, where the grid is as straight as it ever was.
+    bend: Option<Bend>,
 }
 
 /// The country at one point of the grid: its height, and how much the hills and crags too
@@ -526,12 +626,19 @@ impl Relief {
 
     fn from_plan(plan: &Plan) -> Relief {
         let seed = plan.seed;
-        let sites = plan.sites();
+        let places = places(seed, plan.open);
+        let sites = plan.sites(&places);
         let fine: Vec<&Site> = sites.iter().collect();
         let coarse_side = CELLS / 2 + 1;
         let coarse: Vec<&Site> =
             (0..coarse_side * coarse_side).map(|i| &sites[(i / coarse_side) * 2 * SIDE + (i % coarse_side) * 2]).collect();
-        let spacing = (2.0 * WORLD_HALF / CELLS as f64 / 1000.0) as f32;
+        let step = 2.0 * WORLD_HALF / CELLS as f64 * if plan.open { MARGIN } else { 1.0 };
+        let spacing = (step / 1000.0) as f32;
+        let in_steps = |step: f64| move |at: &DVec2| ((at.x / step) as f32, (at.y / step) as f32);
+        let at: Vec<(f32, f32)> = places.iter().map(in_steps(step)).collect();
+        let coarse_at: Vec<(f32, f32)> = (0..coarse_side * coarse_side)
+            .map(|i| in_steps(2.0 * step)(&places[(i / coarse_side) * 2 * SIDE + (i % coarse_side) * 2]))
+            .collect();
 
         // From a rough start, let the streams find their ways and the summits their height.
         let mut heights: Vec<f32> = coarse
@@ -544,8 +651,8 @@ impl Relief {
             .collect();
         let mut ranges = 1.0;
         for round in 0..COARSE_ROUNDS {
-            let flow = drain(&coarse, &heights, coarse_side, spacing * 2.0);
-            grade(&coarse, &mut heights, &flow, coarse_side, spacing * 2.0, ranges, 0.4);
+            let flow = drain(&coarse, &coarse_at, &heights, coarse_side, spacing * 2.0);
+            grade(&coarse, &coarse_at, &mut heights, &flow, spacing * 2.0, ranges, 0.4);
             if round % 4 == 3 {
                 ranges = (ranges * plan.summit / summit(&heights, spacing * 2.0)).clamp(0.3, 4.0);
             }
@@ -561,10 +668,10 @@ impl Relief {
             })
             .collect();
         for round in 0..FINE_ROUNDS {
-            let flow = drain(&fine, &heights, SIDE, spacing);
+            let flow = drain(&fine, &at, &heights, SIDE, spacing);
             ranges = (ranges * (plan.summit / summit(&heights, spacing)).clamp(0.8, 1.25)).clamp(0.3, 4.0);
             let keep = if round + 1 < FINE_ROUNDS { 0.35 } else { 0.0 };
-            grade(&fine, &mut heights, &flow, SIDE, spacing, ranges, keep);
+            grade(&fine, &at, &mut heights, &flow, spacing, ranges, keep);
         }
 
         for (height, site) in heights.iter_mut().zip(&sites) {
@@ -578,7 +685,7 @@ impl Relief {
         // each river its valley through, as deep as it would lie if the ground were the
         // country's alone; then fill whatever hollows are left.
         let given = |i: usize| sites[i].own <= 0.0 || sites[i].sea.is_some();
-        let flow = drain(&fine, &heights, SIDE, spacing);
+        let flow = drain(&fine, &at, &heights, SIDE, spacing);
         let mut bed = heights.clone();
         for &i in &flow.order {
             let (i, to) = (i as usize, flow.to[i as usize] as usize);
@@ -589,7 +696,7 @@ impl Relief {
                 }
             }
         }
-        let flow = fill(&fine, &mut heights, SIDE, spacing);
+        let flow = fill(&fine, &at, &mut heights, SIDE, spacing);
         let mut plain = vec![false; SIDE * SIDE];
         for &i in &flow.order {
             let (i, to) = (i as usize, flow.to[i as usize] as usize);
@@ -615,7 +722,7 @@ impl Relief {
         }
 
         // The floors by home may have been laid lower than home lets them drain.
-        fill(&fine, &mut heights, SIDE, spacing);
+        fill(&fine, &at, &mut heights, SIDE, spacing);
 
         let points = (0..SIDE * SIDE)
             .map(|i| {
@@ -630,12 +737,25 @@ impl Relief {
                 Point { height: heights[i], hills: site.hills * share, crags: site.crags * share, valley: if plain[i] { 1.0 } else { 0.0 } }
             })
             .collect();
-        Relief { points }
+        Relief { points, bend: plan.open.then(|| Bend::new(seed)) }
+    }
+
+    /// The open country at a place, in metres, and the place as the hills on it are bent.
+    /// The grid's lines are bent with the ground and leave no straight crease in it.
+    pub fn open_at(&self, x: f64, z: f64) -> (Point, f64, f64) {
+        let [gx, gz, hx, hz] = self.bend.as_ref().map_or([0.0; 4], |bend| bend.at(x, z));
+        let grid = |v: f64, by: f32| (v + f64::from(by)) * (1.0 / MARGIN);
+        (self.read(grid(x, gx), grid(z, gz), |t| t * t * (3.0 - 2.0 * t)), x + f64::from(hx), z + f64::from(hz))
     }
 
     /// The country at a place, in metres. Heights follow a smooth curve through the grid's
     /// points; beyond the edge of the map the edge goes on.
     pub fn at(&self, u: f64, v: f64) -> Point {
+        self.read(u, v, |t| t)
+    }
+
+    /// `ease` is how what stands on the grid goes from one point to the next.
+    fn read(&self, u: f64, v: f64, ease: impl Fn(f32) -> f32) -> Point {
         let place = |v: f64| {
             let f = ((v + WORLD_HALF) * (CELLS as f64 / (2.0 * WORLD_HALF))).clamp(0.0, CELLS as f64 - 1e-6);
             (f as usize, (f - f.floor()) as f32)
@@ -660,12 +780,59 @@ impl Relief {
             }
             height += cz * sum;
         }
+        let (tx, tz) = (ease(tx), ease(tz));
         let at = |dx: usize, dz: usize| self.points[(iz + dz) * SIDE + ix + dx];
         let between = |value: fn(&Point) -> f32| {
             lerp(lerp(value(&at(0, 0)), value(&at(1, 0)), tx), lerp(value(&at(0, 1)), value(&at(1, 1)), tx), tz)
         };
         Point { height, hills: between(|p| p.hills), crags: between(|p| p.crags), valley: between(|p| p.valley) }
     }
+}
+
+/// The floors of the open country's valleys that drain more than so many square kilometres,
+/// each from its head to where it joins another or meets the sea, as the ground has them:
+/// for measuring which way valleys run.
+pub fn valley_floors(seed: u32, least: f32) -> Vec<Vec<DVec2>> {
+    let plan = Plan::new(seed, true);
+    let places = places(seed, true);
+    let sites = plan.sites(&places);
+    let relief = Relief::from_plan(&plan);
+    let heights: Vec<f32> = relief.points.iter().map(|p| p.height).collect();
+    let step = 2.0 * WORLD_HALF / CELLS as f64 * MARGIN;
+    let at: Vec<(f32, f32)> = places.iter().map(|at| ((at.x / step) as f32, (at.y / step) as f32)).collect();
+    let flow = drain(&sites.iter().collect::<Vec<_>>(), &at, &heights, SIDE, (step / 1000.0) as f32);
+    let on_grid = |i: usize| DVec2::new(ordinate(i % SIDE), ordinate(i / SIDE)) * MARGIN;
+    let bend = relief.bend.as_ref().expect("the open country is bent");
+    let on_ground = |to: DVec2, near: DVec2| {
+        (0..60).fold(near, |at, _| {
+            let [x, z, ..] = bend.at(at.x, at.y);
+            0.4 * at + 0.6 * (to - DVec2::new(f64::from(x), f64::from(z)))
+        })
+    };
+    let mut joined = vec![false; heights.len()];
+    let mut seen = vec![false; heights.len()];
+    for &i in &flow.order {
+        if flow.area[i as usize] > least && flow.to[i as usize] != SEA {
+            joined[flow.to[i as usize] as usize] = true;
+        }
+    }
+    let mut floors = Vec::new();
+    for &i in flow.order.iter().rev().filter(|i| flow.area[**i as usize] > least && !joined[**i as usize]) {
+        let (mut i, mut floor) = (i as usize, Vec::new());
+        while flow.to[i] != SEA {
+            let to = flow.to[i] as usize;
+            floor.extend((0..8).map(|k| {
+                let part = f64::from(k) / 8.0;
+                on_ground(on_grid(i).lerp(on_grid(to), part), places[i].lerp(places[to], part))
+            }));
+            if std::mem::replace(&mut seen[i], true) || seen[to] {
+                break;
+            }
+            i = to;
+        }
+        floors.push(floor);
+    }
+    floors
 }
 
 type Shared = Arc<OnceLock<Relief>>;
@@ -746,10 +913,12 @@ mod tests {
     fn the_large_shape_drains() {
         for (seed, open) in SEEDS.iter().flat_map(|seed| [(*seed, false), (*seed, true)]) {
             let plan = Plan::new(seed, open);
-            let sites = plan.sites();
+            let places = places(seed, open);
+            let sites = plan.sites(&places);
+            let at: Vec<(f32, f32)> = places.iter().map(|at| ((at.x / 2048.0) as f32, (at.y / 2048.0) as f32)).collect();
             let relief = Relief::from_plan(&plan);
             let heights: Vec<f32> = relief.points.iter().map(|p| p.height).collect();
-            let flow = drain(&sites.iter().collect::<Vec<_>>(), &heights, SIDE, 2.048);
+            let flow = drain(&sites.iter().collect::<Vec<_>>(), &at, &heights, SIDE, 2.048);
             let mut level = heights.clone();
             let (mut looked, mut deep) = (0, 0);
             for &i in &flow.order {
@@ -790,8 +959,8 @@ mod tests {
                     alike += usize::from((old - open).abs() < 100.0);
                 }
             }
-            assert!(coast * 500 < far, "seed {seed}: {coast} of {far} are sea in only one");
-            assert!(alike * 100 > far * 75, "seed {seed}: only {alike} of {far} are alike");
+            assert!(coast * 100 < far, "seed {seed}: {coast} of {far} are sea in only one");
+            assert!(alike * 100 > far * 60, "seed {seed}: only {alike} of {far} are alike");
         }
     }
 
@@ -820,6 +989,37 @@ mod tests {
                 let over = steep(from, to);
                 assert!(over < home * 1.2, "seed {seed}, from {from} m: {over} against {home}");
             }
+        }
+    }
+
+    /// The open country's grid is bent and nowhere folded over or crushed, or two places
+    /// would be one, and a valley would run into itself.
+    #[test]
+    fn the_bends_fold_nothing_over() {
+        for seed in SEEDS {
+            let bend = Bend::new(seed);
+            let on_grid = |x: f64, z: f64| {
+                let [gx, gz, ..] = bend.at(x, z);
+                DVec2::new(x + f64::from(gx), z + f64::from(gz))
+            };
+            let mut areas = Vec::new();
+            for k in 0..500 * 500 {
+                let (x, z) = (f64::from(k % 500 - 250) * 2_090.0, f64::from(k / 500 - 250) * 2_090.0);
+                let here = on_grid(x, z);
+                areas.push((on_grid(x + 200.0, z) - here).perp_dot(on_grid(x, z + 200.0) - here) / 40_000.0);
+            }
+            areas.sort_by(f64::total_cmp);
+            eprintln!("seed {seed}: least {:.2}, 1% {:.2}, half {:.2}, 99% {:.2}, most {:.2}", areas[0], areas[2_500], areas[125_000], areas[247_500], areas[249_999]);
+            assert!(areas[0] > 0.02, "seed {seed}: {}", areas[0]);
+            // And each point of the grid was put where the ground reads it, or near it.
+            let places = places(seed, true);
+            let mut off: Vec<f64> = (0..SIDE * SIDE)
+                .filter(|i| places[*i].abs().max_element() < WORLD_HALF)
+                .map(|i| on_grid(places[i].x, places[i].y).distance(DVec2::new(ordinate(i % SIDE), ordinate(i / SIDE)) * MARGIN))
+                .collect();
+            off.sort_by(f64::total_cmp);
+            eprintln!("  points off by {:.0} m, half; {:.0} m, 99%; {:.0} m at most", off[off.len() / 2], off[off.len() * 99 / 100], off[off.len() - 1]);
+            assert!(off[off.len() * 99 / 100] < 400.0, "seed {seed}");
         }
     }
 }

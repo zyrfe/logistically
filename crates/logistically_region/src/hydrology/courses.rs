@@ -400,6 +400,7 @@ fn draw(
         id: RiverId(s as u32),
         rise: source.map_or(Rise::Springs, |l| Rise::Lake(LakeId(l as u32))),
         mouth,
+        dry: points.iter().filter(|p| p.flow.least() <= 0.0).count() * 2 >= points.len(),
         points,
         joined_by: Vec::new(),
     };

@@ -296,7 +296,7 @@ impl Simulation {
                 let sells = self.dealers_sell(market, c);
                 let unsold: f64 = dealers.unsold.iter().map(|u| u.quantity).sum();
                 let (unit, name) = (unit_name(goods.unit), goods.name.to_lowercase());
-                let mut words = format!("The dealers sell {sells:.0}{unit} of {name} a month");
+                let mut words = format!("The dealers sell {}{unit} of {name} a month", crate::trains::thousands(sells));
                 if unsold > 0.5 {
                     words += &format!("; their yards are full, and {unsold:.0}{unit} stands unsold at the station");
                 } else if share < 0.995 {

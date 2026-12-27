@@ -44,6 +44,11 @@ pub const PROSPECT_PATIENCE_MONTHS: u32 = 36;
 /// An operating business whose staffing stays below this fraction struggles, whatever
 /// its cash.
 pub const MIN_STAFFING_TO_OPERATE: f64 = 0.4;
+
+/// A prospect does not open where it could have less than this share of the water it would
+/// use in a year. Judgement: a mill may stand idle through a dry season, but not most of the
+/// year.
+pub const MIN_WATER_TO_OPEN: f64 = 0.5;
 /// Extra unit cost at zero staffing, scaled down linearly to nothing at full staffing:
 /// overtime, poached hands and idle plant make an understaffed works dear.
 pub const UNDERSTAFFED_COST_PENALTY: f64 = 0.6;

@@ -61,6 +61,8 @@ pub enum Limit {
     Customers,
     /// Its deposit is worked out or grows back too slowly.
     Deposit,
+    /// Its river, lake or well gives less than it could use. More trains would not help.
+    Water,
 }
 
 /// A share of a works' time lost, and to what.
@@ -114,6 +116,7 @@ impl Simulation {
                     Cause::Orders => (Limit::Customers, "customers taking no more".into()),
                     Cause::Deposit => (Limit::Deposit, "deposit cut or worked out".into()),
                     Cause::NoRecipe => (Limit::Plant, "plant with nothing to make".into()),
+                    Cause::Water => (Limit::Water, "short of water".into()),
                 };
                 LostView { limit, share: days / m.days, what }
             })

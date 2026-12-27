@@ -144,19 +144,23 @@ struct Left {
     /// give a right over before a settler has them; and what it asks.
     public: usize,
     public_figures: Money,
+    /// What the lawyers want for all who would deal, the government with them.
+    fees: Money,
 }
 
 fn left(view: &ProjectLandView) -> Left {
     let mut left = Left::default();
-    for offer in view.lots.iter().filter(|l| l.state == LandState::Public).filter_map(cheapest) {
+    for (lot, offer) in view.lots.iter().filter(|l| l.state == LandState::Public).filter_map(|l| Some((l, cheapest(l)?))) {
         left.public += 1;
         left.public_figures += offer.figure;
+        left.fees += lot.fees;
     }
     for lot in view.lots.iter().filter(|l| matches!(l.state, LandState::Unasked | LandState::Refused)) {
         match (cheapest(lot).filter(|_| lot.state == LandState::Unasked), &lot.award) {
             (Some(offer), _) => {
                 left.willing += 1;
                 left.figures += offer.figure;
+                left.fees += lot.fees;
                 left.days = left.days.max(offer.days);
             }
             (None, Some(award)) => {
@@ -187,12 +191,14 @@ fn standing(sim: &Sim, project: ProjectId, view: &ProjectLandView, opens: Option
     let mut out = vec![heading("LAND FOR THE LINE")];
     let rules = &sim.rules.country;
     let (left, funds) = (left(view), sim.land.company.funds);
-    let lawyers = |dealings: usize| Money::dollars(rules.conveyancing).scaled(dealings as f64);
     if view.stops_at.is_none() {
         out.push(Block::Text(Words::toned("The company may build on all of it.", Tone::Good)));
         if left.public > 0 {
-            let cost = left.public_figures + lawyers(left.public);
-            let words = format!("{} of public land on it might be taken up by settlers first. A right over them all is {cost}.", plural(left.public, "lot"));
+            let cost = match left.public_figures + left.fees {
+                Money::ZERO => "costs nothing".to_string(),
+                cost => format!("is {cost}"),
+            };
+            let words = format!("{} of public land on it might be taken up by settlers first. A right over them all {cost}.", plural(left.public, "lot"));
             out.push(quiet(&words));
             out.push(Block::Buttons(vec![ask("Deal for the whole line", Ask::Deal(project))]));
         }
@@ -223,9 +229,9 @@ fn standing(sim: &Sim, project: ProjectId, view: &ProjectLandView, opens: Option
     }
     if left.willing > 0 {
         let public = if left.public > 0 { format!(", and {} of public land", plural(left.public, "lot")) } else { String::new() };
-        let (figures, lawyers) = (left.figures + left.public_figures, lawyers(left.willing + left.public));
+        let price = price_words(left.figures + left.public_figures, left.fees);
         out.push(Block::Text(
-            Words::new(format!("{} would deal{public}: {figures} and {lawyers} to the lawyers", plural(left.willing, "owner")))
+            Words::new(format!("{} would deal{public}: {price}", plural(left.willing, "owner")))
                 .then(format!(", {} for the slowest. Each is paid when it is settled.", day_words(left.days)), Tone::Quiet),
         ));
         out.push(Block::Buttons(vec![ask("Deal for the whole line", Ask::Deal(project))]));
@@ -289,6 +295,11 @@ fn lot_words(lot: &LotStateView) -> Words {
         .then(format!("\n  {}. {}", lot.holding, lot.temper), Tone::Quiet)
 }
 
+/// The law is for those who will not deal.
+fn will_not_deal(lot: &LotStateView) -> bool {
+    lot.state == LandState::Refused || (lot.state == LandState::Unasked && lot.offers.is_empty())
+}
+
 /// What an owner offers and what the law would do, each with its button.
 fn terms(project: ProjectId, lot: &LotStateView) -> Vec<Block> {
     if is_clear(lot.state) {
@@ -309,9 +320,7 @@ fn terms(project: ProjectId, lot: &LotStateView) -> Vec<Block> {
     if lot.offers.is_empty() {
         out.push(quiet("  Offers nothing."));
     }
-    // The law is for those who will not deal.
-    let refuses = lot.state == LandState::Refused || (lot.state == LandState::Unasked && lot.offers.is_empty());
-    if let Some(award) = lot.award.as_ref().filter(|_| refuses) {
+    if let Some(award) = lot.award.as_ref().filter(|_| will_not_deal(lot)) {
         let words = format!("  The arbitrators would award {}, in {}", award.figure, day_words(award.days));
         out.push(Block::Row(Words::new(words), vec![ask("Take by law", Ask::TakeByLaw(project, lot.lot))]));
     }
@@ -347,15 +356,23 @@ pub fn order(ask: Ask, sim: &mut Sim) -> Option<String> {
     }
 }
 
+/// "$300 and $25 to the lawyers", "$300", "for nothing".
+fn price_words(figures: Money, fees: Money) -> String {
+    match (figures, fees) {
+        (Money::ZERO, Money::ZERO) => "for nothing".into(),
+        (figures, Money::ZERO) => figures.to_string(),
+        (figures, fees) => format!("{figures} and {fees} to the lawyers"),
+    }
+}
+
 /// What came of asking everybody.
 pub fn dealt_words(dealt: &LineDealt) -> String {
     let mut out = Vec::new();
     if dealt.asked > 0 {
         out.push(format!(
-            "{} asked: {} and {} to the lawyers, {} for the slowest.",
+            "{} asked: {}, {} for the slowest.",
             plural(dealt.asked, "owner"),
-            dealt.figures,
-            dealt.fees,
+            price_words(dealt.figures, dealt.fees),
             day_words(dealt.days)
         ));
     }
@@ -393,6 +410,7 @@ mod tests {
             deal: None,
             offers,
             award,
+            fees: Money::dollars(25.0),
         }
     }
 
@@ -413,10 +431,22 @@ mod tests {
         };
         let left = left(&view);
         assert_eq!((left.willing, left.figures, left.days), (1, Money::dollars(80.0), 47.0), "a lease settles nothing for good");
+        assert_eq!(left.fees, Money::dollars(25.0), "the lawyers' figure is the simulation's, and only for those who would deal");
         assert_eq!((left.compel, left.awards, left.award_days, left.barred), (1, Money::dollars(300.0), 210.0, 1));
         assert_eq!(days_needed(&view, &left, 60.0), 210.0);
         view.charters.push(logistically_sim::CharterWanted { province: 0, title: String::new(), words: String::new(), asked: false });
         assert_eq!(days_needed(&view, &left, 60.0), 270.0, "the law helps only a company with its charter");
+    }
+
+    #[test]
+    fn nobody_is_told_of_a_fee_of_nothing() {
+        let told = |figures, fees| {
+            let (figures, fees) = (Money::dollars(figures), Money::dollars(fees));
+            dealt_words(&LineDealt { asked: 2, figures, fees, days: 30.0, ..LineDealt::default() })
+        };
+        assert_eq!(told(80.0, 50.0), "2 owners asked: $80 and $50 to the lawyers, 30 days for the slowest.");
+        assert_eq!(told(80.0, 0.0), "2 owners asked: $80, 30 days for the slowest.");
+        assert_eq!(told(0.0, 0.0), "2 owners asked: for nothing, 30 days for the slowest.");
     }
 
     #[test]

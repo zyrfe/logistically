@@ -5,7 +5,7 @@ use crate::{
     camera::{MainCamera, Rig},
     origin::{Origin, Pencil, spot},
     palette, projects,
-    reports::{self, Report, held_by},
+    reports::{self, Report, held_by, water},
     served::Served,
     shell::{Filling, Shell, scrolling},
     sheet::{Tone, Words},
@@ -22,7 +22,7 @@ use bevy::{
 };
 use logistically_core::{Money, SiteId, TrainId};
 use logistically_rail::{TrainStatus, Whereabouts};
-use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, TownId};
+use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, TownId, WaterUser};
 
 /// A click this close to something, in pixels, picks it even when it is drawn small.
 const REACH: f32 = 16.0;
@@ -38,8 +38,10 @@ const RATE_MONTHS: u32 = 36;
 const ASK_MORE: u8 = 15;
 /// Journeys to other towns told of on a town's card.
 const MOST_TOLD: usize = 4;
-/// Houses in a company town ordered from the panel.
-const COMPANY_HOUSES: u32 = 20;
+/// Company houses offered where those there are hold every hand, and how many more or fewer
+/// one press of a button makes it.
+const COMPANY_HOUSES: u32 = 10;
+const MORE_HOUSES: u32 = 5;
 
 #[derive(Resource, Default)]
 pub struct Selection {
@@ -309,8 +311,8 @@ fn act(
                         Ok(price) => format!("Bought for {price}. It is the company's now."),
                         Err(why) => why.0,
                     },
-                    Deed::CompanyTown(site) => match sim.build_company_town(site, COMPANY_HOUSES) {
-                        Ok(_) => format!("{COMPANY_HOUSES} company houses are going up beside the works."),
+                    Deed::CompanyTown(site, houses) => match sim.build_company_town(site, houses) {
+                        Ok(_) => format!("{houses} company houses are going up beside the works."),
                         Err(why) => why.0,
                     },
                     Deed::DiscardProject(_) | Deed::DisbandGang(_) | Deed::BuyOutfit(..) => {
@@ -702,6 +704,7 @@ fn works_card(sim: &Sim, served: &Served, selection: &Selection, site: &SiteView
         ),
     };
     body = how_it_runs(sim, served, site, body);
+    body = water::told(sim, WaterUser::Works(site.id), body);
     if !site.holds.is_empty() {
         body += "\n\nIn its own store:";
         for held in &site.holds {
@@ -756,22 +759,38 @@ fn works_card(sim: &Sim, served: &Served, selection: &Selection, site: &SiteView
                 actions: vec![("Yes, buy it".into(), Act::Do(deed)), ("No".into(), Act::Unask)],
             };
         }
-        Some(deed @ Deed::CompanyTown(asked)) if asked == site.id => {
+        Some(deed @ Deed::CompanyTown(asked, houses)) if asked == site.id => {
+            let wanted = sim.houses_wanted(asked);
             body += &format!(
-                "\n\nBuild {COMPANY_HOUSES} company houses beside the works, at the company's cost, so that hands can live where the work is?"
+                "\n\nBuild {houses} company houses and a store beside the works for {}, so that hands can live where the work is? {}",
+                sim.company_town_cost(houses),
+                match wanted {
+                    0 => "There are houses for all its hands already.".to_string(),
+                    1 => "1 more would house all its hands.".to_string(),
+                    n => format!("{n} more would house all its hands."),
+                }
             );
-            return Card {
-                title: site.name.clone(),
-                body,
-                actions: vec![("Yes, build them".into(), Act::Do(deed)), ("No".into(), Act::Unask)],
-            };
+            let other = |houses| Act::Ask(Deed::CompanyTown(asked, houses));
+            let mut actions = vec![
+                ("Yes, build them".into(), Act::Do(deed)),
+                (format!("{MORE_HOUSES} more"), other(houses + MORE_HOUSES)),
+            ];
+            if houses > MORE_HOUSES {
+                actions.push((format!("{MORE_HOUSES} fewer"), other(houses - MORE_HOUSES)));
+            }
+            actions.push(("No".into(), Act::Unask));
+            return Card { title: site.name.clone(), body, actions };
         }
         _ => {}
     }
     if !site.owned_by_player && site.state != "Failed" {
         actions.push(("Buy the business".into(), Act::Ask(Deed::BuyBusiness(site.id))));
     }
-    actions.push(("Build company housing".into(), Act::Ask(Deed::CompanyTown(site.id))));
+    let houses = match sim.houses_wanted(site.id) {
+        0 => COMPANY_HOUSES,
+        n => n,
+    };
+    actions.push(("Build company housing".into(), Act::Ask(Deed::CompanyTown(site.id, houses))));
     Card { title: site.name.clone(), body, actions }
 }
 
@@ -827,9 +846,9 @@ fn service_told(sim: &Sim, served: &Served, site: SiteId, mut body: Words) -> Wo
 fn town_card(sim: &Sim, served: &Served, site: &SiteView, id: TownId) -> Option<Card> {
     let town = sim.towns().into_iter().find(|t| t.id == id)?;
     let mut body: Words = format!(
-        "{}: {:.0} people in {:.0} households\n{:.0}% of its hands are without work",
+        "{}: {} people in {:.0} households\n{:.0}% of its hands are without work",
         town.kind,
-        town.population,
+        crate::format::count(town.population),
         town.households,
         town.unemployment * 100.0
     )
@@ -844,6 +863,7 @@ fn town_card(sim: &Sim, served: &Served, site: &SiteView, id: TownId) -> Option<
             sim.rules.serve_reach / 1000.0
         ),
     };
+    body = water::told(sim, WaterUser::Town(id), body);
     let built = town.plots.iter().filter(|p| p.building.is_some()).count();
     let worth = town.plots.iter().fold(Money::ZERO, |sum, p| sum + p.value);
     body += &format!("\n\nLand: {} plots laid out, {built} built on, assessed at {worth} in all.", town.plots.len());
@@ -893,7 +913,7 @@ fn town_card(sim: &Sim, served: &Served, site: &SiteView, id: TownId) -> Option<
 
 fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
     let terminal = sim.terminal_view(id)?;
-    let mut body = format!("Terminal: {:.0} m of track", terminal.length);
+    let mut body = Words::new(format!("Terminal: {:.0} m of track", terminal.length));
     if terminal.stores.is_empty() {
         body += "\nNo stores yet: they are built for what the first train to call here handles.";
     } else {
@@ -905,6 +925,7 @@ fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
     if !terminal.equipment.is_empty() {
         body += &format!("\n\nEquipment: {}", terminal.equipment.join(", "));
     }
+    body = water::told(sim, WaterUser::Tank(id), body);
     let serves: Vec<String> = terminal.serves.iter().filter_map(|s| sim.site_view(*s)).map(|s| s.name).collect();
     body += &if serves.is_empty() {
         "\n\nNothing within reach of it.".to_string()
@@ -915,7 +936,7 @@ fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
         let names: Vec<String> = terminal.trains_here.iter().map(|t| format!("Train {}", t.0 + 1)).collect();
         body += &format!("\nStanding here: {}", names.join(", "));
     }
-    Some(Card { title: format!("{} terminal", terminal.name), body: body.into(), actions: Vec::new() })
+    Some(Card { title: format!("{} terminal", terminal.name), body, actions: Vec::new() })
 }
 
 fn company_card(sim: &Sim, form: &OrderForm, page: Page) -> Card {

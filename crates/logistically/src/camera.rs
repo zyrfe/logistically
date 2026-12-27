@@ -70,7 +70,11 @@ impl Plugin for CameraPlugin {
 #[derive(Resource)]
 pub struct Offscreen(pub Handle<Image>);
 
-fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images: ResMut<Assets<Image>>) {
+/// The camera at the start of a game, if none is asked for: distance, yaw and pitch.
+const OPENING_VIEW: (f32, f32, f32) = (1400.0, 35.0, 32.0);
+
+/// Where a game is first seen from: the company's yard, or wherever the command line asks.
+pub fn opening(sim: &Sim, launch: &Launch) -> Rig {
     let mut home = sim.land.home;
     match launch.at {
         Some(LookAt::Offset(x, z)) => home += DVec2::new(f64::from(x), f64::from(z)),
@@ -98,13 +102,18 @@ fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images:
         Some(LookAt::Train) | None => {}
     }
     let ground = sim.land.terrain.height_at(home.x, home.y);
-    let (distance, yaw, pitch) = launch.view.unwrap_or((1400.0, 35.0, 32.0));
-    let rig = Rig {
+    let (distance, yaw, pitch) = launch.view.unwrap_or(OPENING_VIEW);
+    Rig {
         focus: spot(home, ground),
         yaw: yaw.to_radians(),
         pitch: pitch.to_radians(),
         distance,
-    };
+    }
+}
+
+fn spawn(mut commands: Commands, sim: Res<Sim>, launch: Res<Launch>, mut images: ResMut<Assets<Image>>) {
+    let rig = opening(&sim, &launch);
+    let distance = rig.distance;
     let camera = commands
         .spawn((
             Name::new("Camera"),

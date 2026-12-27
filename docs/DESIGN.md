@@ -600,9 +600,17 @@ owner; each stands until confirmed or changed.
   riffles, and ice bears a wagon at 25 cm. Up to 30% of a river's flow may be taken at
   any place, half of a lake's outflow, and half of what sinks into 3 km2 round a well.
   Upstream takes first; at one place people come first, then locomotives, then works.
+  Once the land has led the surveyed rivers through its fine ground and filled the lakes
+  on it, `Hydrology::refit` and `refit_lakes` take back the rivers' lines and ends and
+  the lakes' shores and levels as the land holds them, so that towns, borders, long
+  lots, roads, fords and ferries are founded on the water where it lies. A river that
+  comes to the sea first ends there and is missing from the river it was to join; flows,
+  seasons and lakes' outflows otherwise stay as surveyed, and a smaller lake's
+  evaporation is not worked out again.
   Salt water supplies nothing, and wells do not lower rivers. A town uses 25 litres a
-  head a day without mains and 200 with them. There are no drought or flood years. Not
-  yet joined to the simulation, and the rivers are not yet carved into the fine ground.
+  head a day without mains and 200 with them. There are no drought or flood years. A
+  country game's rivers come from this survey (see Rivers in the ground), and its towns,
+  works and engines draw on it (see Water in the simulation).
 - **What holds a works back** (`logistically_industry`, `logistically_sim::records`): a
   works makes the least of what its plant, hands, inputs, store and customers allow, and
   keeps a monthly record of the time each cost it. A full store counts against the
@@ -651,7 +659,7 @@ owner; each stands until confirmed or changed.
   1870. Judgement: the speed of settlement, the chances of sale and foreclosure, tempers,
   asking multiples, days to deal and awards. Hard times for foreclosures are fixed years,
   not the simulation's own. Towns are not yet platted, so land inside a town is priced as
-  farm lots. Not yet joined to the simulation.
+  farm lots.
 - **Hazards along a line** (`logistically_region::hazards`): a line is told of avalanches,
   slides, rockfall, slips and rockfall in its own cuttings, floods, scour at bridges,
   washouts in small hollows, drifts and soft ground, each with where it comes from, how
@@ -669,7 +677,7 @@ owner; each stands until confirmed or changed.
   struck in the same history. Drifts only add snow to the rails. Blown sand, heat, wind
   direction and lake floods are left out, and aspect assumes the northern hemisphere.
   The rates and the shares protections remove are judgement or figures recalled and not
-  looked up, in `hazards::Rules`. Not yet joined to the simulation.
+  looked up, in `hazards::Rules`.
 - **Appraising a line** (`logistically_land::appraisal`, `choices`, `linework`): a planned
   line is appraised by working it through with the rules that will build it, so its cost
   and man-hours are the estimate's. Where a bank would pass 8 m or a cutting 12 m, over
@@ -798,25 +806,71 @@ owner; each stands until confirmed or changed.
   and plains, on a 2 km grid graded so that all of it clear of home drains to the sea or
   off the map. For seed 1870 27% is sea, 5% of the land is over 1,000 m and 59% is
   flatter than 2%. Its numbers are in `relief::tuning`; changing them moves the ground
-  under existing saves. Rivers are not yet carved, and home's own ground has closed
-  hollows that river code must fill. The game draws positions as `f32` from a fixed
-  origin, so close views more than about 100 km from home will jitter in motion (3 px at
-  100 km, 18 px at the map's edge for something 12 m away) until a floating origin is
-  built. After a world is replaced, its ground is laid over several frames behind a
+  under existing saves. In open country the grid is bent by smooth warps of four
+  sizes (`relief::tuning::BENDS`), so that valleys wind and run every way alike (11 to
+  12% of their length in each 2.5 degrees of bearing, where even is 11.1%; it was 26% in
+  the bin nearest the compass points); a bare game's land is not bent. A bare game's
+  home ground has closed hollows that river code must fill. The game draws everything relative to a
+  floating origin (`logistically::origin`), which follows the camera's focus in 2,048 m
+  steps once it is more than 4 km, plus the camera's distance, away. Things are spawned
+  with a `Pose` (an `f64` place), never a raw `Transform`, and lines are drawn with a
+  `Pencil`. The ground's noise is told each layer's offset, so it stays put. From 12 m,
+  a fixed point jumps less than 0.03 px between frames as far out as 510 km (it was 3 px
+  at 300 km). Far off, the snow line comes from a 12 by 12 grid over the map, blended in
+  20 to 90 km from the eye. After a world is replaced, its ground is laid over several frames behind a
   "Surveying..." sheet; scripted runs lay it at once. The sizes of belts, tablelands and
   coasts and the heights of peaks are judgement.
-- **Two kinds of game** (being built): the frozen home and a real country cannot share
-  one ground. Founded on the old home ground, the country's water fills home's closed
-  hollows: for seed 1870 a lake of about 800 km2 lies over home and the logging camp
-  stands in it. So a game is to be one of two kinds, fixed when it is made. A bare game
-  is today's: the frozen home, the simulation's own towns, no country; every test and
-  scripted play is one. A country game is what New Game gives: its ground is the map's
-  relief everywhere with no frozen home and the rivers carved in, its towns are the
-  country's settlements, and the company begins at one of them, chosen near the middle
-  of the map by a rule (a town of some 600 to 3,000 people with neighbours, level ground
-  and a province that charters railways). Settlements become simulated towns when they
-  are near home or the company's line. Where the company begins is the owner's to decide
-  (see Open); this stands until then.
+- **Two kinds of game**: a game is one of two kinds, fixed when it is made and read from
+  its land. A bare game (`Simulation::new`) has the old carved-to-order ground, its own
+  made-up towns and no country; tests and scripted plays use it, and a country can be
+  laid over it only by the named overlay path. A country game (`Simulation::in_country`)
+  is what New Game gives. Its ground is the open terrain with the country's rivers
+  cut into it, its towns are the country's settlements, and towns, borders, holdings and
+  roads are founded on the rivers where they lie. The company begins at a small town
+  (600 to 3,000 people) on gentle ground within 80 km of the middle, in a province that
+  charters railways, with prospects that rails can reach. Settlements within 40 km of
+  home are simulated from the first day, and others once track comes within 20 km; the
+  rest have only a name, a place, people and roads. The country is not saved whole but
+  founded again on loading, and the clock waits for it. All the distances are guesses,
+  kept in `CountryRules`. The two kinds exist because the old home ground has closed
+  hollows that a country's water fills (for seed 1870 a lake of about 800 km2 over
+  home). Where the company begins is the owner's to decide (see Open); this stands until
+  then. A settlement that becomes a simulated town is stood up as if it had been
+  building for twenty years (`Towns::stand_up`), so it has its houses from the first
+  day. A business counts a rate as transport only when open track joins a terminal near
+  each end. Company houses are filled from beyond the map as soon as the company's own
+  train, goods or passenger, runs to the works, and men work from the day they come. A
+  first year played by rule at three seeds opens its line between day 195 and 258, waits
+  half the year on the slowest landowner (the log now says what the gangs' board will
+  cost while they wait), carries 2,700 to 6,100 m3 and still loses $6,000 to $20,000.
+- **Water in the simulation** (`logistically_sim::country::water`): in a country, towns,
+  works and engines draw water from one source each: a river, lake or well in reach (a
+  town 3 km, mains 15, a works 2, a tank 5), whichever serves best. Supply is reckoned by
+  the month, so a seasonal river fails in its dry months. A town takes in no more
+  newcomers than its driest month supports, but nobody dies of thirst; past 5,000 people
+  it lays mains from open water at its own cost, and then needs more than six times as
+  much. A works short of water makes proportionately less and says so in its monthly
+  record, and none is founded where there is less than half a year's need. Every
+  terminal has a tank whose pump and pipe cost the railway a little each month ($11 to
+  $13 at the first homes); a tender holds 7.5 m3, about 62 km, a train does not set out
+  unless it will reach the next tank, and one that runs dry waits 12 hours while its
+  crew carry water. A works or a tank gets at most 20 m3 a day from a well, so thirsty
+  trades, busy stations and mains need a river or lake. A bare game counts no water.
+  At the three homes tried nobody near home is short in the first year: the home is
+  chosen well watered, and of the country's other settlements 42 to 101 would be short,
+  so dryness bites as the company spreads; shortage, mains, dry tanks and stalled trains
+  are so far proved only by tests that change the rules. Every figure is in `WaterRules`
+  and `WORKS_WATER`, and most are guesses. The game shows water on the cards of towns,
+  works and terminals, under Stations (Water), when a terminal is sited, and on the
+  map's Water layer as a line from each user to its source. Sixteen seeds tried at the
+  coarse grain had no town or business short near home in any month, so whether water
+  should press sooner (needs, well yields, or a start in dry country) is open.
+- **Aid in proportion**: what a town and its county give for a line, and the bonds they
+  take, are each at most a quarter of what the line would cost to build: the estimate of
+  a line planned to it, or $13,000 a kilometre where none is (a town of 37,000 had
+  offered over $2 million against $250,000 of starting capital). An offer is fixed when
+  it is posted, so most use the per-kilometre figure. The shares are guesses, and the
+  money scale itself waits on the owner's decision about rates.
 - **Ways to build, and the country in the game** (`logistically::ways`, `founding`,
   `map::country`, `reports::{line, charters}`): a project's Ways to build tab weighs each
   site's rival ways over 10 and 30 years, whose land the line takes, and what threatens
@@ -826,6 +880,39 @@ owner; each stands until confirmed or changed.
   from the project's Land section, and what came of them is under Money, Charters and
   land. Building has Structures (renewals) and Hazards (strikes and guards); closures
   show on the map and the line diagram. The map has layers for land and lots, water,
-  provinces, roads and the country's towns. Until the launcher begins country games (see
-  Two kinds of game), an interactive game is a bare one with a country laid over it, so
-  its ground and its water disagree at home.
+  provinces, roads and the country's towns. New Game, Continue and Load play
+  country games (see Two kinds of game): the launcher takes over the groundwork founded
+  for the seed's picture, and a country game is put in place only when its country is
+  ready, the launcher's page saying how far it has got (20 to 35 seconds on a free
+  machine, founded again on every load). Scripted runs are bare unless `--country` is
+  given. Rivers and lakes are drawn from the land's `Watercourses` (`water.rs`), laid with
+  each patch of ground; `Country::water_months` says when each is dry, and a dry bed
+  shows as sand.
+- **Rivers in the ground** (`logistically_land::watercourses`, `logistically_sim::country::waters`):
+  a game in a country is played on open land with the country's rivers and lakes cut into
+  it. The survey sees the ground every kilometre or two, so each river is first led
+  through the low ground of the fine terrain near its surveyed line (moved about 225 m in
+  the middle case, 2.3 km at most for seeds 1870, 7 and 42), then given a bed, banks, a
+  flood plain and valley sides that sweep along it and widen with depth. Banks and water
+  never rise downstream; the bed may, where a river widens and shoals into the sea. A
+  river that comes to a bay the survey did not see ends there. For seed 1870 the cut at
+  the centre line is 1.0 m in the middle case and 11.2 m at the 99th percentile; 239
+  points of 674,000 are cut more than 40 m and left as gorges. A lake is filled on the
+  fine ground, behind a bar of at most 10 m where the ground would let it out, so it can
+  lie well below its surveyed level (87 m in one case). The cut rivers are worked out
+  from the seed and never saved: a loaded game holds its clock and refuses plans until
+  its country is founded again. Towns, borders, holdings and roads are founded on the
+  rivers where they are cut. The old home land of a bare game is never cut. Known
+  faults: the survey sometimes sends a river over a crest or into a higher valley, which
+  leaves a gorge, or water more than 3 m above the old ground (0.3% of points), and
+  bending the grid made both commoner. Of the 23 to 36 places a seed has cut deeper than
+  40 m, about a third are closed hollows too small to be kept as lakes, a third the
+  survey's route (it reads one point per cell of a kilometre or two) and a third the
+  fitter's. Sounding each cell more finely made more gorges, not fewer, and so did
+  keeping small deep hollows as lakes (2 km2 and 40 m: 79 to 113 lakes a seed, and two
+  to three times the deep cuts, mostly on the rivers leaving them); both were taken out
+  again. A cure would route drainage on ground of 256 m or finer, find the hollows and
+  their ways out there, and start outlet rivers at those ways out; the land's lake fill
+  would then stop where the fine ground runs out and not at the surveyed shore. The
+  depth limits, plain widths and bank slopes are guesses, in `watercourses::tuning`.
+  Fitting adds some 11 CPU seconds to founding.

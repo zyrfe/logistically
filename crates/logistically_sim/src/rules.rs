@@ -459,6 +459,14 @@ pub struct Rules {
     /// brings the depot, but no more than this many.
     pub aid_lot_share: f64,
     pub aid_lots_most: u32,
+    /// Neither the gift nor the bonds are more than this share of what the line to the town
+    /// would cost to build: the estimate of a line planned to it, and beside that, or if
+    /// there is none, so many dollars for each kilometre from the nearest open track. The
+    /// owner has not settled this, nor how much money there is in the game. The figure for a
+    /// kilometre is what the estimate comes to for the 6 km first lines of three countries.
+    pub aid_gift_cost_share: f64,
+    pub aid_bonds_cost_share: f64,
+    pub aid_line_cost_per_km: f64,
     /// Months from the start a town gives the railway to arrive: a base, and more for
     /// each kilometre it lies from home.
     pub aid_deadline_months: f64,
@@ -479,6 +487,8 @@ pub struct Rules {
     pub strikes: StrikeRules,
     /// Renewing what wears out.
     pub upkeep: UpkeepRules,
+    /// Water for towns, works and engines in a country.
+    pub water: WaterRules,
 }
 
 /// How the open line is looked over for hazards, and what putting a strike right takes.
@@ -573,6 +583,165 @@ impl Default for UpkeepRules {
     }
 }
 
+/// What one recipe of the industry data does with water.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WorksWater {
+    pub recipe: &'static str,
+    /// Litres for one run of it.
+    pub litres: f64,
+    /// Share of that which runs back to the river, from 0 to 1.
+    pub returned: f32,
+}
+
+const fn uses(recipe: &'static str, litres: f64, returned: f32) -> WorksWater {
+    WorksWater { recipe, litres, returned }
+}
+
+/// The recipes that need water to make things. One not listed needs only what its hands and
+/// teams drink: diggings, camps, farms' crops, smithies and workshops. All are judgement but
+/// timber, paper and ore, which are the figures of [`logistically_region::supply::Needs`].
+/// Of these the map puts out only the sawmill now, beside the logging camp and the quarry,
+/// which are not listed.
+const WORKS_WATER: &[WorksWater] = &[
+    // Boiler feed: nothing comes back.
+    uses("saw_lumber", 400.0, 0.0),
+    uses("saw_sleepers", 40.0, 0.0),
+    uses("make_plywood", 2_000.0, 0.5),
+    uses("mill_flour", 800.0, 0.0),
+    uses("crush_rock", 100.0, 0.0),
+    uses("spin_and_weave_cotton", 28_000.0, 0.0),
+    // Pulp and paper together come to the 200,000 l a tonne of `Needs::paper`.
+    uses("grind_pulp", 50_000.0, 0.9),
+    uses("cook_sulphite_pulp", 100_000.0, 0.9),
+    uses("cook_kraft_pulp", 100_000.0, 0.9),
+    uses("make_paper", 100_000.0, 0.9),
+    // Ore washed and dressed: `Needs::ore` for each tonne that goes in.
+    uses("dress_copper_ore", 40_000.0, 0.9),
+    uses("float_copper_ore", 60_000.0, 0.9),
+    uses("mine_tin_ore", 10_000.0, 0.9),
+    uses("mine_phosphate", 10_000.0, 0.9),
+    uses("pelletise_taconite", 10_000.0, 0.9),
+    // Cooling and quenching.
+    uses("smelt_pig_iron_hot_blast", 20_000.0, 0.9),
+    uses("smelt_pig_iron", 20_000.0, 0.9),
+    uses("smelt_pig_iron_pellets", 20_000.0, 0.9),
+    uses("puddle_and_roll_rails", 10_000.0, 0.8),
+    uses("puddle_and_roll_bar", 10_000.0, 0.8),
+    uses("puddle_and_roll_plate", 10_000.0, 0.8),
+    uses("bessemer_steel", 10_000.0, 0.8),
+    uses("open_hearth_steel", 10_000.0, 0.8),
+    uses("coke_beehive", 2_000.0, 0.2),
+    uses("coke_byproduct", 4_000.0, 0.5),
+    uses("carbonise_gas_coal", 1_000.0, 0.2),
+    uses("smelt_copper", 10_000.0, 0.8),
+    uses("smelt_copper_electrolytic", 10_000.0, 0.8),
+    uses("smelt_tin", 5_000.0, 0.8),
+    uses("distil_kerosene", 5_000.0, 0.8),
+    // Washing, steeping and process water.
+    uses("work_nitrate", 3_000.0, 0.0),
+    uses("leblanc_soda", 10_000.0, 0.8),
+    uses("solvay_soda", 50_000.0, 0.8),
+    uses("make_woollen_cloth", 100_000.0, 0.8),
+    uses("tan_hides", 50_000.0, 0.8),
+    uses("make_beet_sugar", 15_000.0, 0.5),
+    uses("make_butter_and_cheese", 3_000.0, 0.8),
+    uses("salt_beef", 2_000.0, 0.5),
+    uses("can_beef", 5_000.0, 0.5),
+    uses("make_ice", 1_500.0, 0.2),
+    uses("burn_bricks_in_clamps", 400.0, 0.0),
+    uses("raise_cattle", 40_000.0, 0.0),
+];
+
+/// Who draws water in a country and how much, and what a railway's tanks cost. How sources
+/// share it out is `logistically_region::supply::Rules`, kept here to be changed with the
+/// rest. All judgement unless marked.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WaterRules {
+    pub supply: logistically_region::supply::Rules,
+    pub needs: logistically_region::supply::Needs,
+    /// Metres that people go for water they carry, that a town with mains brings it, and
+    /// that a works and a railway lay pipe for it.
+    pub town_reach: f64,
+    pub mains_reach: f64,
+    pub works_reach: f64,
+    pub tank_reach: f64,
+    /// Cubic metres a day that the one well of a works or a tank brings. A town's people have
+    /// their own.
+    pub well_a_day: f64,
+    /// A town looks for a source with room for so many times its people, and looks again
+    /// when its own has less.
+    pub grows: f64,
+    /// People at which a town builds waterworks, days that takes (each town its own time
+    /// between the two), and people at which it has had them since before the game.
+    pub mains_people: f64,
+    pub mains_days: (i64, i64),
+    pub mains_from_start: f64,
+    /// Share of what mains bring that runs back to the river through the drains.
+    pub mains_returned: f32,
+    /// Litres a day for each hand of a works and the teams they drive.
+    pub hand_a_day: f64,
+    pub works: &'static [WorksWater],
+    /// One who lacks no more than this share is not short.
+    pub short_from: f64,
+    /// Cubic metres in the tender of one engine. Recalled: 2,000 US gallons was usual for a
+    /// 4-4-0 of the 1860s. Set to run 62 km with `Needs::light_engine`.
+    pub tender: f64,
+    /// More of the way to the next water than there is that an engine must have water for.
+    pub kept: f64,
+    /// Cubic metres a railway's tank holds, about 13,000 US gallons, and the least and most
+    /// it is filled by in a day; and how much faster it is filled than engines emptied it
+    /// the month before.
+    pub tank: f64,
+    pub tank_least: f64,
+    pub tank_most: f64,
+    pub tank_spare: f64,
+    /// Dollars a month to keep a pump and for each kilometre of pipe, and for each kilowatt
+    /// hour of pumping: some 10 kg of coal in a small engine.
+    pub pump_month: f64,
+    pub pipe_km_month: f64,
+    pub pump_kwh: f64,
+    /// Hours a crew that ran dry takes to carry water from a stream, and cubic metres they
+    /// bring.
+    pub bail_hours: f64,
+    pub bailed: f64,
+    /// Hours a train waits for a tank to fill before the player is told.
+    pub told_after: f64,
+}
+
+impl Default for WaterRules {
+    fn default() -> Self {
+        Self {
+            supply: Default::default(),
+            needs: Default::default(),
+            town_reach: 3_000.0,
+            mains_reach: 15_000.0,
+            works_reach: 2_000.0,
+            tank_reach: 5_000.0,
+            well_a_day: 20.0,
+            grows: 1.1,
+            mains_people: 5_000.0,
+            mains_days: (400, 1_200),
+            mains_from_start: 20_000.0,
+            mains_returned: 0.6,
+            hand_a_day: 25.0,
+            works: WORKS_WATER,
+            short_from: 0.05,
+            tender: 7.5,
+            kept: 0.1,
+            tank: 50.0,
+            tank_least: 10.0,
+            tank_most: 200.0,
+            tank_spare: 1.25,
+            pump_month: 10.0,
+            pipe_km_month: 8.0,
+            pump_kwh: 0.06,
+            bail_hours: 12.0,
+            bailed: 2.0,
+            told_after: 6.0,
+        }
+    }
+}
+
 /// How the country at large is founded and asked about. Its rivers, towns, provinces,
 /// holdings, roads and hazards have rules of their own in `logistically_region`; these are
 /// what the simulation adds. All are judgement unless marked.
@@ -595,6 +764,9 @@ pub struct CountryRules {
     pub right_of_way: f64,
     /// Metres along a side of the largest rectangle whose lots are given one by one.
     pub nearest_map: f64,
+    /// Metres that a river or a border on the map of the whole country may be drawn from
+    /// where it lies, to be drawn with fewer points.
+    pub map_line_off: f64,
     /// Metres across the squares by which the public land beside a line is measured.
     pub grant_look: f64,
     /// Squares of 8 km whose slopes are kept once read for hazards.
@@ -651,6 +823,13 @@ pub struct CountryRules {
     pub mainland_least: f64,
     pub mainland_reach: f64,
     pub mainland_look: f64,
+    /// The businesses that want transport at the start stand where a railway from home could
+    /// come: looked at this many metres out, in squares so many metres across, over no water
+    /// wider than the last. A timber trestle may be longer than that
+    /// (`logistically_land::Rules::max_trestle_length`), but has its banks to climb to.
+    pub rail_reach: f64,
+    pub rail_look: f64,
+    pub rail_over_water: f64,
     /// Metres from the town within which ground is looked for for the first track, how far
     /// apart the places looked at are, and how many metres of unevenness each metre away
     /// counts for.
@@ -662,6 +841,10 @@ pub struct CountryRules {
     pub home_rough: f64,
     pub home_spare: f64,
     pub home_site_height: f32,
+    /// How far round the town the country should be easy for a railway, and the metres
+    /// between its low ground and its high: the lowest and highest tenth left out.
+    pub home_hills_within: f64,
+    pub home_hills: f64,
     /// How much wider all that is thrown when nothing does, and how often it may be.
     pub home_relax: f64,
     pub home_relaxed_most: u32,
@@ -676,6 +859,12 @@ pub struct CountryRules {
     /// Metres from home to the town that would work the first camp, and its fewest people.
     pub camp_town_distance: (f64, f64),
     pub camp_town_people: f64,
+    /// Years a settlement has stood when it first becomes a simulated town: over so long its
+    /// houses went up. How far from track, metres, the middle of a lot must be to have been
+    /// built on, and how near its lots a works that is only hoped for may stand.
+    pub town_age_years: f64,
+    pub lot_from_track: f64,
+    pub works_from_lots: f64,
 }
 
 impl CountryRules {
@@ -699,6 +888,7 @@ impl Default for CountryRules {
             station_radius: 15_000.0,
             right_of_way: 30.5,
             nearest_map: 30_000.0,
+            map_line_off: 40.0,
             grant_look: 2_048.0,
             hazard_squares: 150,
             leg: 25.0,
@@ -726,12 +916,17 @@ impl Default for CountryRules {
             mainland_least: 4e9,
             mainland_reach: 60_000.0,
             mainland_look: 2_000.0,
+            rail_reach: 30_000.0,
+            rail_look: 100.0,
+            rail_over_water: 300.0,
             home_site_reach: 1_500.0,
             home_site_look: 100.0,
             home_site_apart: 0.005,
             home_rough: 4.0,
             home_spare: 500.0,
             home_site_height: 3.0,
+            home_hills_within: 6_000.0,
+            home_hills: 40.0,
             home_relax: 1.5,
             home_relaxed_most: 6,
             bank: 60.0,
@@ -739,6 +934,9 @@ impl Default for CountryRules {
             simulated_from_track: 20_000.0,
             town_site_reach: 1_000.0,
             camp_town_distance: (4_000.0, 10_000.0),
+            town_age_years: 20.0,
+            lot_from_track: 45.0,
+            works_from_lots: 30.0,
             camp_town_people: 100.0,
         }
     }
@@ -1028,6 +1226,9 @@ impl Default for Rules {
             // for siting the depot there.
             aid_lot_share: 0.5,
             aid_lots_most: 60,
+            aid_gift_cost_share: 0.25,
+            aid_bonds_cost_share: 0.25,
+            aid_line_cost_per_km: 13_000.0,
             aid_deadline_months: 12.0,
             aid_deadline_months_per_km: 1.0,
 
@@ -1038,6 +1239,7 @@ impl Default for Rules {
             country: CountryRules::default(),
             strikes: StrikeRules::default(),
             upkeep: UpkeepRules::default(),
+            water: WaterRules::default(),
         }
     }
 }

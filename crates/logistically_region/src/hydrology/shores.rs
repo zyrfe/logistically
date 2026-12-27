@@ -174,6 +174,6 @@ fn rings(mut pieces: BTreeMap<usize, (usize, DVec2)>) -> Vec<Vec<DVec2>> {
     rings.into_iter().map(|(_, ring)| ring).collect()
 }
 
-fn area(ring: &[DVec2]) -> f64 {
+pub(super) fn area(ring: &[DVec2]) -> f64 {
     (0..ring.len()).map(|i| ring[i].perp_dot(ring[(i + 1) % ring.len()])).sum::<f64>() / 2.0
 }

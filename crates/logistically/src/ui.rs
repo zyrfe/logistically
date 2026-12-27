@@ -47,7 +47,8 @@ pub enum Page {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Deed {
     BuyBusiness(SiteId),
-    CompanyTown(SiteId),
+    /// So many company houses beside a works.
+    CompanyTown(SiteId, u32),
     DiscardProject(ProjectId),
     DisbandGang(GangId),
     BuyOutfit(GangId, OutfitId),

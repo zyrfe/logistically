@@ -2,6 +2,9 @@
 //! it, the simulated towns about it and the businesses that want a line.
 //!
 //! `cargo run --release -p logistically_sim --example homes -- [seeds...] [preview]`
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use glam::DVec2;
 use logistically_core::Span;
 use logistically_sim::{Commission, Grain, Simulation};
@@ -32,6 +35,12 @@ fn main() {
             }
         };
         println!("The rest and the game in {:.1} s", start.elapsed().as_secs_f64());
+        for (stage, seconds) in sim.country().expect("it is in one").timings() {
+            println!("  {:28} {seconds:6.2} s", stage.words());
+        }
+        for (part, digest) in common::founding_digest(&sim) {
+            println!("  digest {digest:016x} {part}");
+        }
         let at = sim.home().at;
         let steps = [200.0, 500.0, 1_000.0, 2_000.0];
         for out in steps {
@@ -42,6 +51,11 @@ fn main() {
             println!("  ground {out} m out: {heights:.0?}");
         }
         let view = sim.country_view().expect("it is in one");
+        let count = |n: usize, what: &str| println!("  {n} points in {what}");
+        count(view.rivers.iter().map(|r| r.points.len()).sum(), "the map's rivers");
+        let all = DVec2::splat(view.half);
+        count(sim.country().expect("it is in one").rivers_within(-all, all).iter().map(|r| r.points.len()).sum(), "the rivers whole");
+        count(view.borders.iter().map(|b| b.line.len()).sum(), "the map's borders");
         let place = view.settlements.iter().find(|s| s.id == home.town).expect("home is one");
         println!("  {:?}: {:?}", place.rank, place.reasons);
         let river = view.rivers.iter().flat_map(|r| r.points.iter().zip(&r.widths)).min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)));

@@ -28,6 +28,7 @@
 //! - `charters`: what the governments give, charge and forbid.
 //! - `waters`: the surveyed rivers and lakes handed over to be cut into the ground, and
 //!   asked about as they lie there.
+//! - `water`: who draws water, from where, and what going short means.
 //! - `words`: laws, titles and tempers in words.
 mod charters;
 mod dealings;
@@ -40,6 +41,7 @@ mod project;
 mod settle;
 pub(crate) mod strikes;
 mod views;
+mod water;
 mod waters;
 mod words;
 
@@ -54,10 +56,12 @@ pub use settle::HomeView;
 pub use strikes::{ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent};
 pub(crate) use strikes::{Reach, Strikes, time_words};
 pub use views::{
-    BorderView, CoastView, CountryView, LakeView, ProvinceView, RiverView, RoadCrossingView, RoadView, SettledLandView,
+    BorderView, CoastView, CountryView, LakeView, ProvinceView, RiverView, RoadCrossingView, RoadView, SettledLandView, WaterMonths,
     SettlementView,
 };
 
+pub(crate) use water::Water;
+pub use water::{WaterNeed, WaterSourceKind, WaterSourceView, WaterUseView, WaterUser, WaterView};
 pub use waters::surveyed_water;
 
 use crate::rules::CountryRules;
@@ -254,20 +258,27 @@ impl Commission {
         let ground = if open { open_ground(seed) } else { Terrain::new(seed) };
         let mut clock = Clock { begun, timings: Vec::new() };
 
-        let (waters, courses, cut) = clock.time(FoundingStage::Rivers, || {
+        let (courses, waters, cut) = clock.time(FoundingStage::Rivers, || {
             let rules = match grain {
                 Grain::Preview => hydrology::Rules::preview(),
                 Grain::Full => hydrology::Rules::default(),
             };
-            let waters = Hydrology::survey(&ground, &sky, WORLD_HALF, &rules);
-            let courses = Courses::of(&waters);
+            let mut waters = Hydrology::survey(&ground, &sky, WORLD_HALF, &rules);
             let cut = if open {
                 let (rivers, lakes) = surveyed_water(&waters);
-                Terrain::carved(Arc::new(Watercourses::fit(seed, WORLD_HALF, &rivers, &lakes)))
+                let fit = Watercourses::fit(seed, WORLD_HALF, &rivers, &lakes);
+                let refused = waters.refit(&waters::fitted(&fit));
+                debug_assert!(refused.is_empty(), "rivers that could not be moved: {refused:?}");
+                let lakes = waters::filled(&fit);
+                let cut = Terrain::carved(Arc::new(fit));
+                let refused = waters.refit_lakes(&lakes, &cut);
+                debug_assert!(refused.is_empty(), "lakes that could not be moved: {refused:?}");
+                cut
             } else {
                 ground.untouched()
             };
-            (waters, courses, cut)
+            // Taken of the rivers and lakes where they now lie, for it is a copy.
+            (Courses::of(&waters), waters, cut)
         });
         let living = viability::Rules::default();
         let mut viability =
@@ -580,6 +591,7 @@ impl Simulation {
         if let Some(rivers) = rivers {
             self.land.terrain.set_watercourses(rivers);
         }
+        self.settle_water();
         self.look_over_line();
         Ok(())
     }

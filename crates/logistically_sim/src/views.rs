@@ -7,7 +7,7 @@ use crate::trains::{Phase, unit_name};
 use crate::{PLAYER, Simulation, TerminalId};
 use glam::DVec2;
 use logistically_core::{CommodityId, Money, SiteId, TownId, TrainId, VehicleId};
-use logistically_economy::{BusinessId, Category, Counterparty, DealId, Direction, ProposalId, ProposalStatus, Requirement, Stage};
+use logistically_economy::{AltTransport, BusinessId, Category, Counterparty, DealId, Direction, ProposalId, ProposalStatus, Requirement, Stage};
 use logistically_industry::Stall;
 use logistically_rail::TrainStatus;
 use logistically_towns::{PlotId, Shortfall};
@@ -125,6 +125,8 @@ pub struct TownView {
     pub unemployment: f64,
     /// People who want to come, as of the last month.
     pub wanted: f64,
+    /// Where its water comes from and how many it supports. Empty in a bare game.
+    pub water: String,
     pub plots: Vec<PlotView>,
 }
 
@@ -356,7 +358,8 @@ impl Simulation {
                 Some(Shortfall::Strike) => ": on strike",
                 _ => "",
             };
-            format!("short of {n:.0} workers{reason}")
+            let remedy = self.remedy_for_hands(v).map(|r| format!("; {r}")).unwrap_or_default();
+            format!("short of {n:.0} workers{reason}{remedy}")
         };
         match b.stage {
             Stage::Prospect => {
@@ -365,9 +368,20 @@ impl Simulation {
                     view.why.push(match *m {
                         Requirement::Capital(short) => format!("short of {short} of capital"),
                         Requirement::Labour(_) => short_of(venture.staffing, venture.shortfall),
+                        Requirement::Water(_) => self.dry_words(venture.site),
                         Requirement::Transport(i) => {
                             let n = &b.needs[i];
                             let what = self.catalog.get(n.commodity).name.to_lowercase();
+                            let agreed = view.needs.get(i).is_some_and(|n| n.contract.is_some());
+                            if agreed && self.our_rails().joined_by_rail(venture.site, n.counterpart) {
+                                view.why.push("a line joins it now: it decides at the month's end".into());
+                                continue;
+                            }
+                            if agreed {
+                                let end = &self.site(n.counterpart).name;
+                                view.why.push(format!("a rate is agreed for its {what}, but no line with a terminal at each end joins it to {end}"));
+                                continue;
+                            }
                             format!("no transport for its {what} ({})", self.site(n.counterpart).name)
                         }
                         Requirement::Market(i) => {
@@ -400,6 +414,7 @@ impl Simulation {
                         Stall::Depleted { .. } => "worked out".into(),
                         Stall::RegrowthLimited { .. } => "cut over; working only what grows back".into(),
                         Stall::NoRecipe => "nothing to make".into(),
+                        Stall::ShortOfWater => self.dry_words(venture.site),
                     });
                 }
                 if venture.staffing < 1.0 && !venture.stalls.contains(&Stall::Understaffed) {
@@ -427,6 +442,7 @@ impl Simulation {
                 station: self.station_of(t.id),
                 unemployment: t.labour.unemployment,
                 wanted: t.wanted,
+                water: self.town_water_words(t.id),
                 plots: self
                     .towns
                     .plots_of(t.id)
@@ -552,7 +568,7 @@ impl Simulation {
         Some(TrainView {
             id,
             name: format!("Train {}", id.0 + 1),
-            status,
+            status: self.thirst_of(id).unwrap_or(status),
             vehicles,
             stops,
             next_stop: service.map(|s| s.next),

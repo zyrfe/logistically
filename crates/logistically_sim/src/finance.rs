@@ -464,6 +464,7 @@ impl Simulation {
                 let km = speed * dt / 1000.0;
                 *self.finance.km_month.entry(t).or_default() += km;
                 *self.finance.km_total.entry(t).or_default() += km;
+                self.burn_water(t, km);
             }
         }
     }
@@ -474,7 +475,7 @@ impl Simulation {
     }
 
     /// Locomotives and other vehicles in a train.
-    fn consist(&self, train: TrainId) -> (f64, f64) {
+    pub(crate) fn consist(&self, train: TrainId) -> (f64, f64) {
         let railway = &self.line.railway;
         let mut locos = 0.0;
         let mut others = 0.0;
@@ -516,6 +517,7 @@ impl Simulation {
         let track = self.open_track_km() * r.track_upkeep_per_km;
         self.charge_for(Money::dollars(track + standing * r.upkeep_per_vehicle), Category::Maintenance, About::Line);
         self.charge_structures();
+        self.charge_tanks();
         let sites: Vec<SiteId> = std::iter::once(self.depot).chain(self.stations.iter().map(|s| s.site)).collect();
         for site in sites {
             if let Some(st) = self.towns.staffing(site) {
