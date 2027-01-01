@@ -184,6 +184,7 @@ impl Plugin for OriginPlugin {
 /// Brings the origin after the camera. The camera's own place in the drawn world goes with
 /// it at once, since the pointer is looked up with it before it is next worked out.
 fn follow(mut origin: ResMut<Origin>, rig: Res<Rig>, mut camera: Single<&mut GlobalTransform, With<MainCamera>>) {
+    let _timed = crate::pace::Timed::new("origin");
     let Some(new) = origin.wanted(rig.plan(), f64::from(rig.distance)) else {
         return;
     };
@@ -196,6 +197,7 @@ fn follow(mut origin: ResMut<Origin>, rig: Res<Rig>, mut camera: Single<&mut Glo
 
 /// Works out where each thing is drawn: those that have moved, or all when the origin has.
 fn stand(origin: Res<Origin>, mut things: Query<(Ref<Pose>, &mut Transform)>) {
+    let _timed = crate::pace::Timed::new("origin");
     let all = origin.is_changed();
     things.par_iter_mut().for_each(|(pose, mut transform)| {
         if all || pose.is_changed() {

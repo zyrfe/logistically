@@ -5,8 +5,7 @@
 //! month under it, and otherwise those of the latest.
 use crate::{
     diagram::Canvas,
-    palette,
-    sheet::Tone,
+    palette, theme,
     ui::plain,
 };
 use bevy::{
@@ -17,12 +16,15 @@ use bevy::{
 };
 
 /// Room for the plot, for the figures beside it and for the months under it, in points.
-const HIGH: f32 = 150.0;
-const FIGURES: f32 = 74.0;
-const MONTHS: f32 = 20.0;
-const GRID: [f32; 3] = [0.17, 0.17, 0.17];
-const ZERO: [f32; 3] = [0.40, 0.40, 0.40];
-const POINTED: [f32; 3] = [0.55, 0.55, 0.55];
+const HIGH: f32 = 100.0;
+const FIGURES: f32 = 64.0;
+const MONTHS: f32 = 18.0;
+/// The plot's ground is [`palette::WELL`]: darker than [`palette::CHART`], on which the
+/// colours of the series were checked, so that each stands out from it a little more.
+const GROUND: [f32; 3] = [0.035, 0.052, 0.045];
+const GRID: [f32; 3] = [0.115, 0.150, 0.132];
+const ZERO: [f32; 3] = [0.45, 0.48, 0.44];
+const POINTED: [f32; 3] = [0.82, 0.68, 0.38];
 /// The widest a bar gets, and the space between two that touch.
 const BAR: f32 = 22.0;
 const BETWEEN: f32 = 2.0;
@@ -98,22 +100,34 @@ pub fn spawn(commands: &mut Commands, entity: Entity, chart: &Chart) {
     commands.entity(entity).insert((
         chart.clone(),
         Painted::default(),
-        Node { flex_direction: FlexDirection::Column, row_gap: px(6), width: percent(100), flex_shrink: 0.0, ..default() },
+        Node { flex_direction: FlexDirection::Column, row_gap: px(5), width: percent(100), flex_shrink: 0.0, ..default() },
     ));
     let top = commands
         .spawn((
-            Node { column_gap: px(18), align_items: AlignItems::Baseline, flex_wrap: FlexWrap::Wrap, ..default() },
+            Node {
+                width: percent(100),
+                margin: UiRect::top(px(6)),
+                column_gap: px(10),
+                align_items: AlignItems::Center,
+                ..default()
+            },
             ChildOf(entity),
         ))
         .id();
-    commands.spawn((
-        Text::new(chart.title),
-        TextFont::from_font_size(palette::HEAD),
-        TextColor(Tone::Heading.colour()),
-        ChildOf(top),
-    ));
+    commands.spawn((theme::caption(chart.title), ChildOf(top)));
+    commands.spawn((theme::hairline(), ChildOf(top)));
     let key = commands
-        .spawn((Node { column_gap: px(16), align_items: AlignItems::Center, ..default() }, ChildOf(top)))
+        .spawn((
+            Node {
+                column_gap: px(16),
+                row_gap: px(2),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                margin: UiRect::left(px(FIGURES)),
+                ..default()
+            },
+            ChildOf(entity),
+        ))
         .id();
     let plot = commands
         .spawn((
@@ -197,16 +211,20 @@ fn slot(count: usize, wide: f32, at: usize) -> (f32, f32) {
 }
 
 fn plot(chart: &Chart, size: Vec2, scale: f32, pointed: Option<usize>) -> Canvas {
-    let mut canvas = Canvas::new(size.x.round() as usize, size.y.round() as usize, palette::CHART);
+    let mut canvas = Canvas::new(size.x.round() as usize, size.y.round() as usize, GROUND);
     canvas.scale = scale;
     let (from, to, step) = range_of(chart);
     let y = |value: f64| ((to - value) / (to - from)) as f32 * (size.y - scale);
     let hair = scale.max(1.0);
     let mut line = from;
     while line <= to + step * 0.01 {
-        let colour = if line.abs() < step * 0.01 { ZERO } else { GRID };
-        canvas.block(Vec2::new(0.0, y(line)), Vec2::new(size.x, y(line) + hair), colour, 1.0);
+        canvas.block(Vec2::new(0.0, y(line)), Vec2::new(size.x, y(line) + hair), GRID, 1.0);
         line += step;
+    }
+    // Bars stand on the line for nothing, and lines run over it.
+    let zero = |canvas: &mut Canvas| canvas.block(Vec2::new(0.0, y(0.0)), Vec2::new(size.x, y(0.0) + hair), ZERO, 1.0);
+    if chart.kind == Kind::Lines {
+        zero(&mut canvas);
     }
     let count = chart.names.len();
     if let Some(at) = pointed {
@@ -239,6 +257,9 @@ fn plot(chart: &Chart, size: Vec2, scale: f32, pointed: Option<usize>) -> Canvas
             }
         }
     }
+    if chart.kind == Kind::Bars {
+        zero(&mut canvas);
+    }
     canvas
 }
 
@@ -246,7 +267,8 @@ fn write(commands: &mut Commands, chart: &Chart, parts: &Parts, wide: f32, point
     let label = |text: String, colour: Color| {
         (
             Text::new(plain(&text)),
-            TextFont::from_font_size(palette::TINY),
+            // What is read off a chart stands out from what names it.
+            if colour == palette::PAPER { theme::strong(palette::TINY) } else { theme::words(palette::TINY) },
             TextColor(colour),
             TextLayout::no_wrap(),
             Pickable::IGNORE,
@@ -309,7 +331,8 @@ fn write(commands: &mut Commands, chart: &Chart, parts: &Parts, wide: f32, point
             ChildOf(entry),
         ));
         let value = series.values.get(at).copied().unwrap_or(0.0);
-        commands.spawn((label(format!("{} {}", series.name, chart.of.write(value)), palette::PAPER), ChildOf(entry)));
+        commands.spawn((label(series.name.to_string(), palette::QUIET), ChildOf(entry)));
+        commands.spawn((label(chart.of.write(value), palette::PAPER), ChildOf(entry)));
     }
 }
 

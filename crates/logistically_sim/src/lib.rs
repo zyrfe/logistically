@@ -88,6 +88,7 @@ pub use country::{
     WaterNeed, WaterSourceKind, WaterSourceView, WaterUseView, WaterUser, WaterView,
     ClosureCause, ClosureView, GuardOffer, HazardRecordLine, HazardRecordView, StrikeEvent,
     BorderView, ClaimView, CoastView, Commission, Country, CountryView, FoundingStage, Grain, Groundwork, HazardView, HazardsView, HolderKind,
+    Feller, Felling, Growth, LineWoodsView, WoodsKindView, WoodsPlaceView, WoodsStretchView, WoodsView, WoodsYearView,
     HomeChoice, HomeTown, HomeView, LakeView, LineLandView, LineProvinceView, LotLandView, ProjectAnswer, ProjectLine, ProvinceView, RemedyView, RightView, RiverView,
     RoadCrossingView, RoadView, SettledLandView, SettlementView, WaterMonths, found_country, prepare_country,
     preview_country,
@@ -274,6 +275,8 @@ pub struct Simulation {
     pub(crate) country_record: Option<country::CountryRecord>,
     /// The company's dealings with the owners of the land and the governments.
     pub(crate) dealings: country::Dealings,
+    /// Who has cut what in the country's forest.
+    pub(crate) woods: country::Woods,
     log: Vec<LogLine>,
     seconds: f64,
     next_hour: GameTime,
@@ -418,6 +421,7 @@ impl Simulation {
             country: None,
             country_record: None,
             dealings: Default::default(),
+            woods: Default::default(),
             log: Vec::new(),
             seconds: now.0 as f64,
             next_hour: GameTime(now.0 - now.0.rem_euclid(3600)) + Span::HOUR,
@@ -532,6 +536,7 @@ impl Simulation {
             self.look_over_structures(month);
             self.strikes_new_month(month);
             self.water_new_month(month);
+            self.woods_new_month();
             self.next_month = self.calendar().next_month_start(month);
         }
         self.run_land_office(now);
@@ -549,6 +554,7 @@ impl Simulation {
         if idle {
             self.feed_idle_gangs();
         } else {
+            self.lay_hewn_sleepers();
             self.square_land_funds();
         }
         self.take_land_events(now);
@@ -590,7 +596,8 @@ impl Simulation {
                     }
                     if let Some(e) = self.land.track.edge(edge) {
                         let length = e.segment.length;
-                        self.note(format!("Track opened: {length:.0} m more of line."));
+                        let hewn = self.railway_felled(edge).map_or_else(String::new, |words| format!(" {words}"));
+                        self.note(format!("Track opened: {length:.0} m more of line.{hewn}"));
                         let _ = self.economy.report_track_built(PLAYER, length / 1000.0, now);
                     }
                 }

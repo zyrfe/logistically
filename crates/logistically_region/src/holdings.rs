@@ -328,6 +328,34 @@ pub struct Coarse {
     pub most: f32,
 }
 
+/// The land taken up in one cell of the coarse field.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Tilled {
+    /// The share that can ever be taken. Nothing in water, or in a reserve.
+    pub most: f32,
+    /// The share that has been, and how many years ago on average.
+    pub taken: f32,
+    pub years: f32,
+}
+
+/// All of it, cell by cell: rows from the north-west corner.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tilth {
+    /// The land runs from minus this to this on both axes.
+    pub half: f64,
+    /// Metres across a cell, and cells along a side.
+    pub cell: f64,
+    pub side: usize,
+    pub cells: Vec<Tilled>,
+}
+
+impl Tilth {
+    /// The middle of a cell.
+    pub fn centre(&self, n: usize) -> DVec2 {
+        (DVec2::new((n % self.side) as f64, (n / self.side) as f64) + 0.5) * self.cell - self.half
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Cell {
     piece: u8,
@@ -338,6 +366,8 @@ struct Cell {
     /// How strongly later things draw people here.
     drawn: f32,
     taken: f32,
+    /// The share taken in every year so far, added up.
+    held: f32,
     surveyed: i16,
     /// How good the land is, 0 to 1, and how much a town near by adds to its price.
     good: f32,
@@ -394,7 +424,7 @@ impl Holdings {
             half,
             corners: (0..provinces.all().len()).map(|i| provinces.shape(i).low.max(DVec2::splat(-half))).collect(),
             bearings: BTreeMap::new(),
-            cells: Field::new(half, rules.cell, Cell { piece: 0, most: 0.0, opens: f32::INFINITY, drawn: 0.0, taken: 0.0, surveyed: NEVER, good: 0.0, town: 0.0 }),
+            cells: Field::new(half, rules.cell, Cell { piece: 0, most: 0.0, opens: f32::INFINITY, drawn: 0.0, taken: 0.0, held: 0.0, surveyed: NEVER, good: 0.0, town: 0.0 }),
             streams,
             rules: rules.clone(),
             provinces,
@@ -552,6 +582,7 @@ impl Holdings {
                 }
                 let (taken, surveyed) = self.year_on(&cell, cell.drawn, cell.taken, next - 1);
                 let cell = &mut self.cells.cells_mut()[i];
+                cell.held += cell.taken;
                 cell.taken = taken;
                 if surveyed && cell.surveyed == NEVER {
                     cell.surveyed = next as i16 - 1;
@@ -684,6 +715,24 @@ impl Holdings {
             taken: self.share(at),
             most: cell.most,
         })
+    }
+
+    /// How much of every cell has been taken up, and for how long.
+    pub fn tilth(&self) -> Tilth {
+        let side = self.cells.side();
+        let governed: Vec<bool> = self.provinces.all().iter().map(|p| p.organised.is_some()).collect();
+        let cells = self.cells.cells().iter().enumerate().map(|(i, cell)| {
+            let kept = || {
+                let at = self.cells.centre(i % side, i / side);
+                self.blocks.iter().any(|b| b.reserve && b.contains(at))
+            };
+            if cell.most <= 0.0 || kept() {
+                return Tilled::default();
+            }
+            let taken = if governed[cell.piece as usize] { cell.taken } else { 0.0 };
+            Tilled { most: cell.most, taken, years: if taken > 0.0 { cell.held / taken } else { 0.0 } }
+        });
+        Tilth { half: self.half, cell: self.cells.cell(), side, cells: cells.collect() }
     }
 
     /// Square metres of dry land, how much of it is surveyed, and how much taken up.

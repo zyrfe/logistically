@@ -11,13 +11,19 @@ use crate::{
     chart::{self, Chart},
     palette,
     sheet::{Tone, Words},
-    ui::{Act, Off, Press, Rest, Tip, plain},
+    theme,
+    ui::{Act, Knob, Off, Press, Rest, Tip, plain},
 };
 use bevy::{picking::hover::Hovered, prelude::*};
 
 /// Between parts, and between columns of a table.
 const GAP: f32 = 8.0;
 const BETWEEN: f32 = 14.0;
+/// Between columns of parts side by side, and the least such a column may be wide.
+const APART: f32 = 26.0;
+const SIDE: f32 = 340.0;
+/// Room for the keys before what they do.
+const CAPS: f32 = 106.0;
 
 /// A button in a panel.
 #[derive(Clone, PartialEq, Debug)]
@@ -25,6 +31,8 @@ pub struct Button {
     pub label: String,
     pub act: Act,
     pub chosen: bool,
+    /// Whether it is the one thing its panel is there to do, and drawn in brass.
+    pub lead: bool,
     /// Why it can do nothing just now, if it cannot.
     pub off: Option<String>,
     pub tip: Option<String>,
@@ -32,7 +40,12 @@ pub struct Button {
 
 impl Button {
     pub fn new(label: impl Into<String>, act: Act) -> Button {
-        Button { label: label.into(), act, chosen: false, off: None, tip: None }
+        Button { label: label.into(), act, chosen: false, lead: false, off: None, tip: None }
+    }
+
+    /// The one a panel leads with. A panel has one at most.
+    pub fn lead(self) -> Button {
+        Button { lead: true, ..self }
     }
 
     pub fn chosen(self, chosen: bool) -> Button {
@@ -108,6 +121,8 @@ pub enum Look {
     Total,
     /// Names the lines below it.
     Group,
+    /// What the whole of a statement comes to: ruled off above and below.
+    Last,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -154,13 +169,35 @@ impl PartialEq for Sorted {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Part {
-    /// The name of the panel, with buttons at the end of its line.
+    /// The name of the panel, with buttons at the end of its line and a rule under it.
+    /// Buttons of which one is chosen are its pages, and lie side by side in a bed; one
+    /// after them stands apart.
     Title(String, Vec<Button>),
+    /// The name of a matter within a panel, in small capitals with a rule after it.
     Head(String),
     Text(Words),
     /// The same in the size of a table's letters, for a narrow panel.
     Small(Words),
+    /// Words in a box edged in amber: something wrong that must not be read past.
+    Warning(Words),
+    /// What a thing is called on the left and what it comes to on the right, line by line,
+    /// as in a ledger.
+    Facts(Vec<(String, Words)>),
+    /// Words with the buttons that act on them at the end of the line.
+    Row(Words, Vec<Button>),
     Buttons(Vec<Button>),
+    /// Buttons that are settings of one thing, side by side in a bed.
+    Choices(Vec<Button>),
+    /// Words at the start of a line and at its end beds of buttons, each the settings of
+    /// one thing.
+    Bar(Words, Vec<Vec<Button>>),
+    /// Figures that sum a matter up, side by side: what each is called over what it is.
+    Figures(Vec<(String, Words)>),
+    /// What keys do: the keys of each line as they are named, in capitals or one by one,
+    /// and what they are for.
+    Keys(Vec<(String, String)>),
+    /// Columns of parts side by side, or one under another where there is no room.
+    Beside(Vec<Vec<Part>>),
     /// Room between one matter and the next.
     Gap,
     Table { columns: Vec<Column>, sorted: Option<Sorted>, lines: Vec<Line> },
@@ -182,6 +219,8 @@ struct Drawn {
     part: Part,
     entity: Entity,
     lines: Vec<DrawnLine>,
+    /// The columns of parts within it, if it is made of them.
+    within: Vec<(Entity, Stack)>,
 }
 
 /// Put this on a column `Node`, and give it what it should hold with [`fill`].
@@ -216,6 +255,7 @@ fn alike(a: &Part, b: &Part) -> bool {
         (Part::Table { columns: a, sorted: s, .. }, Part::Table { columns: b, sorted: t, .. }) => {
             a == b && s == t
         }
+        (Part::Beside(a), Part::Beside(b)) => a.len() == b.len(),
         _ => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
 }
@@ -223,14 +263,49 @@ fn alike(a: &Part, b: &Part) -> bool {
 fn draw(commands: &mut Commands, stack: Entity, part: Part) -> Drawn {
     let entity = commands.spawn(ChildOf(stack)).id();
     let mut lines = Vec::new();
+    let mut within = Vec::new();
     match &part {
         Part::Title(text, buttons) => title(commands, entity, text, buttons),
-        Part::Head(text) => {
-            commands.entity(entity).insert(Node { margin: UiRect::top(px(GAP)), ..default() });
-            write(commands, entity, &Words::toned(text, Tone::Heading), palette::HEAD);
-        }
+        Part::Head(text) => head(commands, entity, text),
         Part::Text(words) => write(commands, entity, words, palette::BODY),
         Part::Small(words) => write(commands, entity, words, palette::SMALL),
+        Part::Warning(words) => {
+            commands.entity(entity).insert((
+                Node {
+                    width: percent(100),
+                    padding: UiRect::axes(px(10), px(6)),
+                    border: UiRect::all(px(theme::EDGE)).with_left(px(3)),
+                    border_radius: BorderRadius::all(px(theme::CORNER)),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(palette::WELL),
+                BorderColor::all(palette::WARN),
+            ));
+            write(commands, entity, words, palette::SMALL);
+        }
+        Part::Facts(facts) => self::facts(commands, entity, facts),
+        // Drawn below, where what it is made of is kept.
+        Part::Row(..) | Part::Bar(..) => {}
+        Part::Figures(figures) => self::figures(commands, entity, figures),
+        Part::Keys(keys) => self::keys(commands, entity, keys),
+        Part::Beside(sides) => {
+            commands.entity(entity).insert(Node {
+                width: percent(100),
+                column_gap: px(APART),
+                row_gap: px(GAP),
+                flex_wrap: FlexWrap::Wrap,
+                flex_shrink: 0.0,
+                ..default()
+            });
+            for parts in sides {
+                let node = Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(SIDE), ..column() };
+                let side = commands.spawn((node, ChildOf(entity))).id();
+                let mut held = Stack::default();
+                fill(commands, side, &mut held, parts.clone());
+                within.push((side, held));
+            }
+        }
         Part::Gap => {
             commands.entity(entity).insert(Node { height: px(2), ..default() });
         }
@@ -243,6 +318,13 @@ fn draw(commands: &mut Commands, stack: Entity, part: Part) -> Drawn {
             });
             for button in buttons {
                 spawn_button(commands, entity, button);
+            }
+        }
+        Part::Choices(buttons) => {
+            commands.entity(entity).insert(Node { align_items: AlignItems::FlexStart, ..default() });
+            let bed = commands.spawn((theme::bed(), ChildOf(entity))).id();
+            for button in buttons {
+                spawn_button(commands, bed, button);
             }
         }
         Part::Table { columns, sorted, lines: rows } => {
@@ -261,15 +343,58 @@ fn draw(commands: &mut Commands, stack: Entity, part: Part) -> Drawn {
         }
         Part::Chart(chart) => chart::spawn(commands, entity, chart),
     }
-    Drawn { part, entity, lines }
+    if let Part::Row(words, buttons) = &part {
+        lines.push(row(commands, entity, words, buttons));
+    }
+    if let Part::Bar(words, beds) = &part {
+        lines.push(bar(commands, entity, words, beds));
+    }
+    Drawn { part, entity, lines, within }
 }
 
 fn amend(commands: &mut Commands, drawn: &mut Drawn, part: Part) {
     match (&drawn.part, &part) {
         (_, Part::Title(text, buttons)) => title(commands, drawn.entity, text, buttons),
-        (_, Part::Head(text)) => write(commands, drawn.entity, &Words::toned(text, Tone::Heading), palette::HEAD),
+        (_, Part::Head(text)) => head(commands, drawn.entity, text),
         (_, Part::Text(words)) => write(commands, drawn.entity, words, palette::BODY),
-        (_, Part::Small(words)) => write(commands, drawn.entity, words, palette::SMALL),
+        (_, Part::Small(words) | Part::Warning(words)) => write(commands, drawn.entity, words, palette::SMALL),
+        (_, Part::Facts(facts)) => self::facts(commands, drawn.entity, facts),
+        (Part::Row(was, old), Part::Row(words, buttons)) => {
+            // The buttons stay while only the words change: a press is lost if its button
+            // goes away between the mouse going down and coming up.
+            if old == buttons {
+                if was != words
+                    && let Some(text) = drawn.lines.first().and_then(|line| line.texts.first())
+                {
+                    write(commands, *text, words, palette::SMALL);
+                }
+            } else {
+                drawn.lines = vec![row(commands, drawn.entity, words, buttons)];
+            }
+        }
+        (Part::Bar(was, old), Part::Bar(words, beds)) => {
+            if old != beds {
+                drawn.lines = vec![bar(commands, drawn.entity, words, beds)];
+            } else if was != words
+                && let Some(text) = drawn.lines.first().and_then(|line| line.texts.first())
+            {
+                write(commands, *text, words, palette::SMALL);
+            }
+        }
+        (_, Part::Figures(figures)) => self::figures(commands, drawn.entity, figures),
+        (_, Part::Keys(keys)) => self::keys(commands, drawn.entity, keys),
+        (_, Part::Beside(sides)) => {
+            for ((side, held), parts) in drawn.within.iter_mut().zip(sides) {
+                fill(commands, *side, held, parts.clone());
+            }
+        }
+        (_, Part::Choices(buttons)) => {
+            commands.entity(drawn.entity).despawn_children();
+            let bed = commands.spawn((theme::bed(), ChildOf(drawn.entity))).id();
+            for button in buttons {
+                spawn_button(commands, bed, button);
+            }
+        }
         (_, Part::Chart(chart)) => {
             commands.entity(drawn.entity).insert(chart.clone());
         }
@@ -296,7 +421,7 @@ fn amend(commands: &mut Commands, drawn: &mut Drawn, part: Part) {
                     }
                     (Some(there), _) => {
                         // A line of another make: its cells are drawn again in its place.
-                        commands.entity(there.entity).despawn_children();
+                        commands.entity(there.entity).despawn_children().insert(line_box(line.look));
                         let texts = draw_cells(commands, there.entity, columns, line);
                         dress(commands, there.entity, i, line);
                         drawn.lines[i].texts = texts;
@@ -316,16 +441,219 @@ fn amend(commands: &mut Commands, drawn: &mut Drawn, part: Part) {
 fn title(commands: &mut Commands, entity: Entity, text: &str, buttons: &[Button]) {
     commands.entity(entity).despawn_children().insert(Node {
         width: percent(100),
-        column_gap: px(6),
+        flex_direction: FlexDirection::Column,
+        row_gap: px(7),
+        flex_shrink: 0.0,
+        ..default()
+    });
+    let line = commands
+        .spawn((
+            Node {
+                width: percent(100),
+                column_gap: px(6),
+                row_gap: px(6),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            ChildOf(entity),
+        ))
+        .id();
+    commands.spawn((
+        Node { flex_grow: 1.0, margin: UiRect::right(px(10)), ..default() },
+        Text::new(plain(text)),
+        theme::display(palette::TITLE),
+        TextColor(palette::PAPER),
+        TextLayout::no_wrap(),
+        Pickable::IGNORE,
+        ChildOf(line),
+    ));
+    // Pages lie in a bed; what comes after them, to close the panel, stands apart.
+    let pages = match buttons.iter().rposition(|button| button.chosen) {
+        Some(last) if last + 1 == buttons.len() => buttons.len(),
+        Some(_) => buttons.len() - 1,
+        None => 0,
+    };
+    if pages > 0 {
+        let bed = commands.spawn((theme::bed(), ChildOf(line))).id();
+        for button in &buttons[..pages] {
+            spawn_button(commands, bed, button);
+        }
+    }
+    for button in &buttons[pages..] {
+        spawn_button(commands, line, button);
+    }
+    commands.spawn((theme::double_rule(), ChildOf(entity)));
+}
+
+fn head(commands: &mut Commands, entity: Entity, text: &str) {
+    commands.entity(entity).despawn_children().insert(Node {
+        width: percent(100),
+        margin: UiRect::top(px(GAP)),
+        column_gap: px(10),
+        align_items: AlignItems::Center,
+        flex_shrink: 0.0,
+        ..default()
+    });
+    commands.spawn((theme::caption(&plain(text)), ChildOf(entity)));
+    commands.spawn((theme::hairline(), ChildOf(entity)));
+}
+
+fn facts(commands: &mut Commands, entity: Entity, facts: &[(String, Words)]) {
+    commands.entity(entity).despawn_children().insert(Node {
+        width: percent(100),
+        flex_direction: FlexDirection::Column,
+        row_gap: px(2),
+        flex_shrink: 0.0,
+        ..default()
+    });
+    for (name, value) in facts {
+        let line = commands
+            .spawn((
+                Node {
+                    width: percent(100),
+                    column_gap: px(BETWEEN),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::FlexStart,
+                    ..default()
+                },
+                ChildOf(entity),
+            ))
+            .id();
+        commands.spawn((
+            Text::new(plain(name)),
+            theme::words(palette::SMALL),
+            TextColor(palette::QUIET),
+            Node { flex_shrink: 0.0, ..default() },
+            Pickable::IGNORE,
+            ChildOf(line),
+        ));
+        let figure = commands
+            .spawn((TextLayout::justify(Justify::Right), Node { flex_shrink: 1.0, ..default() }, ChildOf(line)))
+            .id();
+        write(commands, figure, value, palette::SMALL);
+    }
+}
+
+/// Words, and the buttons that act on them at the end of the line.
+fn row(commands: &mut Commands, entity: Entity, words: &Words, buttons: &[Button]) -> DrawnLine {
+    commands.entity(entity).despawn_children().insert(Node {
+        width: percent(100),
+        column_gap: px(BETWEEN),
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        flex_shrink: 0.0,
+        ..default()
+    });
+    let text = commands.spawn((Node { flex_shrink: 1.0, ..default() }, ChildOf(entity))).id();
+    write(commands, text, words, palette::SMALL);
+    let end = commands
+        .spawn((Node { column_gap: px(6), flex_shrink: 0.0, align_items: AlignItems::Center, ..default() }, ChildOf(entity)))
+        .id();
+    for button in buttons {
+        spawn_button(commands, end, button);
+    }
+    DrawnLine { entity: end, texts: vec![text] }
+}
+
+/// Words, and beds of buttons at the end of the line.
+fn bar(commands: &mut Commands, entity: Entity, words: &Words, beds: &[Vec<Button>]) -> DrawnLine {
+    commands.entity(entity).despawn_children().insert(Node {
+        width: percent(100),
+        column_gap: px(BETWEEN),
         row_gap: px(6),
         flex_wrap: FlexWrap::Wrap,
         align_items: AlignItems::Center,
+        flex_shrink: 0.0,
         ..default()
     });
-    let name = commands.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(entity))).id();
-    write(commands, name, &Words::new(text), palette::TITLE);
-    for button in buttons {
-        spawn_button(commands, entity, button);
+    let text = commands.spawn((Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(SIDE / 2.0), ..default() }, ChildOf(entity))).id();
+    write(commands, text, words, palette::SMALL);
+    for buttons in beds {
+        let bed = commands.spawn((theme::bed(), ChildOf(entity))).id();
+        for button in buttons {
+            spawn_button(commands, bed, button);
+        }
+    }
+    DrawnLine { entity, texts: vec![text] }
+}
+
+fn figures(commands: &mut Commands, entity: Entity, figures: &[(String, Words)]) {
+    commands.entity(entity).despawn_children().insert((
+        Node {
+            width: percent(100),
+            padding: UiRect::axes(px(12), px(7)),
+            column_gap: px(BETWEEN),
+            row_gap: px(6),
+            flex_wrap: FlexWrap::Wrap,
+            border: UiRect::all(px(theme::EDGE)),
+            border_radius: BorderRadius::all(px(theme::CORNER)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(palette::WELL),
+        BorderColor::all(palette::RULE),
+    ));
+    for (i, (name, value)) in figures.iter().enumerate() {
+        if i > 0 {
+            commands.spawn((theme::divider(), ChildOf(entity)));
+        }
+        let one = commands
+            .spawn((Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_basis: px(0), ..default() }, ChildOf(entity)))
+            .id();
+        commands.spawn((
+            Text::new(plain(name)),
+            theme::words(palette::TINY),
+            TextColor(palette::QUIET),
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
+            ChildOf(one),
+        ));
+        // Every run of it is strong, whatever its tone.
+        let text = value.0.iter().map(|(text, _)| plain(text)).collect::<String>();
+        let tone = value.0.first().map_or(Tone::Plain, |(_, tone)| *tone);
+        commands.spawn((
+            Text::new(text),
+            theme::strong(palette::TITLE),
+            TextColor(tone.colour()),
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
+            ChildOf(one),
+        ));
+    }
+}
+
+fn keys(commands: &mut Commands, entity: Entity, keys: &[(String, String)]) {
+    commands.entity(entity).despawn_children().insert(Node {
+        width: percent(100),
+        flex_direction: FlexDirection::Column,
+        row_gap: px(5),
+        flex_shrink: 0.0,
+        ..default()
+    });
+    for (names, does) in keys {
+        // The keys stay beside the first line of what they do, however many it runs to.
+        let node = Node { column_gap: px(BETWEEN), align_items: AlignItems::FlexStart, ..default() };
+        let line = commands.spawn((node, ChildOf(entity))).id();
+        let caps = commands
+            .spawn((Node { width: px(CAPS), column_gap: px(4), align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }, ChildOf(line)))
+            .id();
+        for name in names.split(' ') {
+            // "1 to 8", "Middle drag": a small word is not a key.
+            if name.starts_with(|c: char| c.is_lowercase()) {
+                commands.spawn((Text::new(name), theme::words(palette::SMALL), TextColor(palette::QUIET), ChildOf(caps)));
+            } else {
+                commands.spawn((theme::keycap(name), ChildOf(caps)));
+            }
+        }
+        commands.spawn((
+            Text::new(plain(does)),
+            theme::words(palette::SMALL),
+            TextColor(palette::PAPER),
+            Node { flex_shrink: 1.0, ..default() },
+            Pickable::IGNORE,
+            ChildOf(line),
+        ));
     }
 }
 
@@ -335,33 +663,25 @@ fn write(commands: &mut Commands, entity: Entity, words: &Words, size: f32) {
     let (first, tone) = runs.next().cloned().unwrap_or((String::new(), Tone::Plain));
     commands.entity(entity).despawn_children().insert((
         Text::new(plain(&first)),
-        TextFont::from_font_size(size),
+        tone.face(size),
         TextColor(tone.colour()),
         Pickable::IGNORE,
     ));
     for (text, tone) in runs {
-        commands.spawn((TextSpan::new(plain(text)), TextFont::from_font_size(size), TextColor(tone.colour()), ChildOf(entity)));
+        commands.spawn((TextSpan::new(plain(text)), tone.face(size), TextColor(tone.colour()), ChildOf(entity)));
     }
 }
 
 pub fn spawn_button(commands: &mut Commands, parent: Entity, button: &Button) -> Entity {
-    let rest = if button.off.is_some() { palette::BUTTON_OFF } else { palette::BUTTON };
-    let ink = if button.off.is_some() { palette::FAINT } else { palette::PAPER };
+    let off = button.off.is_some();
+    let knob = Knob { chosen: button.chosen, lead: button.lead };
+    let face = if button.lead { theme::strong(palette::SMALL) } else { theme::words(palette::SMALL) };
     let mut made = commands.spawn((
-        Node { padding: UiRect::axes(px(10), px(4)), border_radius: BorderRadius::all(px(4)), flex_shrink: 0.0, ..default() },
-        BackgroundColor(rest),
-        Rest(rest),
-        Outline::new(px(1.5), px(0), if button.chosen { palette::LEVEL } else { Color::NONE }),
-        Hovered::default(),
+        theme::button_node(10.0, 3.0),
+        knob.dress(off),
         Press(button.act),
         ChildOf(parent),
-        children![(
-            Text::new(plain(&button.label)),
-            TextFont::from_font_size(palette::SMALL),
-            TextColor(ink),
-            TextLayout::no_wrap(),
-            Pickable::IGNORE,
-        )],
+        children![(Text::new(plain(&button.label)), face, TextColor(knob.ink(off)), TextLayout::no_wrap(), Pickable::IGNORE)],
     ));
     if let Some(why) = &button.off {
         made.insert((Off(plain(why)), Tip(plain(why))));
@@ -398,21 +718,20 @@ fn headings(commands: &mut Commands, table: Entity, columns: &[Column], sorted: 
     let row = commands
         .spawn((
             Node { border: UiRect::bottom(px(1)), align_items: AlignItems::FlexEnd, ..row_node() },
-            BorderColor::all(palette::RULE),
+            BorderColor::all(palette::EDGE),
             ChildOf(table),
         ))
         .id();
     for (i, column) in columns.iter().enumerate() {
         let by = sorted.filter(|s| s.by == i);
-        // The typeface has no arrows small enough to read, so letters stand in for them.
-        let mark = by.map_or("", |s| if s.down { " v" } else { " ^" });
+        let mark = by.map_or("", |s| if s.down { " \u{25bc}" } else { " \u{25b2}" });
         let mut made = commands.spawn((
             frame(column),
             ChildOf(row),
             children![(
                 Text::new(format!("{}{mark}", plain(&column.head))),
-                TextFont::from_font_size(palette::SMALL),
-                TextColor(if by.is_some() { palette::PAPER } else { palette::QUIET }),
+                theme::strong(palette::TINY),
+                TextColor(if by.is_some() { palette::BRASS_LIT } else { palette::QUIET }),
                 TextLayout::justify(if column.right { Justify::Right } else { Justify::Left }),
                 Pickable::IGNORE,
             )],
@@ -431,20 +750,28 @@ fn headings(commands: &mut Commands, table: Entity, columns: &[Column], sorted: 
 
 fn draw_line(commands: &mut Commands, table: Entity, columns: &[Column], at: usize, line: &Line) -> DrawnLine {
     let entity = commands.spawn((Hovered::default(), ChildOf(table))).id();
-    let mut node = row_node();
-    match line.look {
-        Look::Plain => {}
-        Look::Total => node.border = UiRect::top(px(1)),
-        Look::Group => node.padding.top = px(10),
-    }
-    commands.entity(entity).insert((node, BorderColor::all(palette::RULE)));
+    commands.entity(entity).insert(line_box(line.look));
     let texts = draw_cells(commands, entity, columns, line);
     dress(commands, entity, at, line);
     DrawnLine { entity, texts }
 }
 
+/// The box of a line, with the rules that go with how it looks.
+fn line_box(look: Look) -> impl Bundle {
+    let mut node = row_node();
+    match look {
+        Look::Plain => {}
+        Look::Total => node.border = UiRect::top(px(1)),
+        Look::Group => node.padding.top = px(10),
+        Look::Last => node.border = UiRect::vertical(px(1)).with_bottom(px(2)),
+    }
+    let rule = if look == Look::Last { palette::EDGE } else { palette::BUTTON_EDGE };
+    (node, BorderColor::all(rule))
+}
+
 fn draw_cells(commands: &mut Commands, row: Entity, columns: &[Column], line: &Line) -> Vec<Entity> {
     let mut texts = Vec::new();
+    let summed = matches!(line.look, Look::Total | Look::Last);
     for (column, cell) in columns.iter().zip(&line.cells) {
         let space = commands.spawn((frame(column), Pickable::IGNORE, ChildOf(row))).id();
         // A long name goes on to a second line; a figure is never broken.
@@ -456,7 +783,7 @@ fn draw_cells(commands: &mut Commands, row: Entity, columns: &[Column], line: &L
             commands
                 .spawn((
                     Text::new(plain(&cell.text)),
-                    TextFont::from_font_size(palette::SMALL),
+                    if summed { theme::strong(palette::SMALL) } else { cell.tone.face(palette::SMALL) },
                     TextColor(cell.tone.colour()),
                     layout,
                     Pickable::IGNORE,
@@ -473,6 +800,7 @@ fn dress(commands: &mut Commands, entity: Entity, at: usize, line: &Line) {
     let rest = match (line.picked, line.look) {
         (true, _) => palette::PICKED,
         (false, Look::Plain) if at % 2 == 1 => palette::STRIPE,
+        (false, Look::Last) => palette::WELL,
         _ => Color::NONE,
     };
     let mut entity = commands.entity(entity);

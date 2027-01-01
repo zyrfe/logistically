@@ -328,6 +328,7 @@ fn speed_keys(keys: Res<ButtonInput<KeyCode>>, mut sim: ResMut<Sim>) {
 }
 
 pub fn tick(time: Res<Time>, mut sim: ResMut<Sim>) {
+    let _timed = crate::pace::Timed::new("simulation");
     let real = f64::from(time.delta_secs());
     let asked = (sim.speed.rate() * real).min(MOST_HOURS_PER_FRAME * 3600.0);
     if asked <= 0.0 || real <= 0.0 || sim.held {
@@ -372,7 +373,9 @@ struct SnowSurvey {
 }
 
 fn snow_lines(climate: &SnowTold, at: GameTime) -> Vec<Option<f32>> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // Half the machine: the game is being played meanwhile, and with every thread taken
+    // its frames came late for as long as this went on.
+    let threads = (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).max(1);
     let mut lines = vec![None; SnowAfar::COUNT];
     let share = SnowAfar::COUNT.div_ceil(threads);
     std::thread::scope(|scope| {
@@ -395,6 +398,8 @@ fn snow_afar(
     launch: Res<Launch>,
     rig: Res<crate::camera::Rig>,
     line: Res<crate::ground::SnowLine>,
+    open: Res<crate::shell::Open>,
+    pace: Res<crate::pace::Pace>,
     mut afar: ResMut<SnowAfar>,
     mut survey: Local<SnowSurvey>,
 ) {
@@ -409,14 +414,15 @@ fn snow_afar(
     }
     let now = sim.now();
     if survey.work.is_none()
-        && rig.distance > SNOW_AFAR_FROM
+        && (rig.distance > SNOW_AFAR_FROM || open.0 == Some(crate::shell::Filling::Map))
         && survey.known.is_none_or(|known| now - known >= SNOW_AFAR_EVERY)
         && let Some((_, climate)) = &survey.climate
     {
         let climate = climate.clone();
         survey.work = Some((now, std::thread::spawn(move || snow_lines(&*climate, now))));
     }
-    if let Some((at, work)) = survey.work.take_if(|(_, work)| launch.scripted() || work.is_finished()) {
+    let waits = launch.scripted() && !pace.is_timing();
+    if let Some((at, work)) = survey.work.take_if(|(_, work)| waits || work.is_finished()) {
         survey.known = Some(at);
         for (i, line) in work.join().unwrap_or_default().into_iter().enumerate() {
             SnowAfar::note(afar.reborrow(), i, line);
@@ -424,28 +430,57 @@ fn snow_afar(
     }
 }
 
+/// The working out of the snow line where the camera looks. In country the climate has not
+/// been asked about this winter it reckons the winter through first, which can take a
+/// good part of a second: it is done on a thread of its own, with a copy of the climate,
+/// and the ground keeps the line it had until the answer comes.
+#[derive(Default)]
+struct SnowNear {
+    since: f32,
+    climate: Option<(u32, Arc<SnowTold>)>,
+    work: Option<JoinHandle<Option<f64>>>,
+}
+
 /// Tells the ground the height above which snow lies where the camera is looking, from
-/// the simulation's climate.
+/// the simulation's climate. A run that plays a script waits for it, so that its pictures
+/// are always the same.
 fn snow_line(
     time: Res<Time>,
     sim: Res<Sim>,
+    launch: Res<Launch>,
+    pace: Res<crate::pace::Pace>,
     rig: Res<crate::camera::Rig>,
     mut line: ResMut<crate::ground::SnowLine>,
-    mut since: Local<f32>,
-    mut told: Local<Option<u32>>,
+    mut near: Local<SnowNear>,
 ) {
-    *since += time.delta_secs();
-    if *told == Some(sim.generation) && *since < SNOW_EVERY {
+    let near = &mut *near;
+    let mut tell = |lies: Option<f64>| {
+        let lies = lies.map(|height| height as f32);
+        if line.0 != lies {
+            line.0 = lies;
+        }
+    };
+    let fresh = near.climate.as_ref().is_none_or(|(world, _)| *world != sim.generation);
+    if fresh {
+        // An answer on its way is about the world before this one.
+        near.work = None;
+        let sky = sim.climate().clone();
+        near.climate = Some((sim.generation, Arc::new(move |at, place: DVec2| sky.snow_line(at, place.x, place.y))));
+    }
+    if let Some(work) = near.work.take_if(|work| work.is_finished()) {
+        tell(work.join().ok().flatten());
+    }
+    near.since += time.delta_secs();
+    if (!fresh && near.since < SNOW_EVERY) || near.work.is_some() {
         return;
     }
-    *since = 0.0;
-    *told = Some(sim.generation);
-    let lies = sim
-        .climate()
-        .snow_line(sim.now(), rig.focus.x, rig.focus.z)
-        .map(|height| height as f32);
-    if line.0 != lies {
-        line.0 = lies;
+    near.since = 0.0;
+    let (now, at) = (sim.now(), rig.plan());
+    if launch.scripted() && !pace.is_timing() {
+        tell(sim.climate().snow_line(now, at.x, at.y));
+    } else if let Some((_, climate)) = &near.climate {
+        let climate = climate.clone();
+        near.work = Some(std::thread::spawn(move || climate(now, at)));
     }
 }
 

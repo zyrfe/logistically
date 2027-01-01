@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 use logistically_core::{Ground, Money, SiteId, TownId};
 use logistically_economy::{BusinessSpec, Need};
-use logistically_industry::Deposit;
 use logistically_land::Patch;
 use logistically_towns::{Origin, P2, PlatPlan, PlotId, Tenure, TownSite};
 
@@ -320,11 +319,8 @@ impl Simulation {
         let tier_index = works_kind.best_tier_in(year).unwrap_or(0);
         let tier = works_kind.tiers[tier_index].clone();
         let works_id = works_kind.id;
-        let deposit = recipe
-            .extracts
-            .and_then(|(d, _)| data.deposit_kind(d))
-            .cloned()
-            .map(|d| Deposit::generate(&d, &mut self.rng));
+        let extracted = recipe.extracts.and_then(|(d, _)| data.deposit_kind(d)).cloned();
+        let deposit = extracted.map(|d| self.deposit_at(&d, at));
 
         let place = self.country_name_for(at, kind.suffix).unwrap_or_else(|| self.place_name());
         let name = format!("{place} {}", kind.suffix);

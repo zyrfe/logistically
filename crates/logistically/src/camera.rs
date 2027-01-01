@@ -193,6 +193,7 @@ fn steer(
     mut rig: ResMut<Rig>,
     camera: Single<(&mut Pose, &mut DistanceFog), With<MainCamera>>,
 ) {
+    let _timed = crate::pace::Timed::new("camera");
     let (mut camera, mut fog) = camera.into_inner();
     let dt = time.delta_secs();
     let held = |codes: &[KeyCode]| codes.iter().any(|c| keys.pressed(*c));

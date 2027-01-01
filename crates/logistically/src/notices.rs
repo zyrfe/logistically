@@ -6,6 +6,7 @@ use crate::{
     reports::{Report, go_to, tone},
     shell::{Filling, Shell},
     sim::Sim,
+    theme,
     ui::{Act, Press, Rest, plain},
 };
 use bevy::{
@@ -21,6 +22,10 @@ const STAYS: f32 = 10.0;
 const TROUBLE_STAYS: f32 = 25.0;
 const FADES: f32 = 1.2;
 const WIDTH: f32 = 520.0;
+/// The band down the side of a notice, and the room its day takes, so that the words of one
+/// under another line up.
+const BAND: f32 = 3.0;
+const DAY: f32 = 40.0;
 
 #[derive(Component)]
 struct Board;
@@ -29,7 +34,16 @@ struct Board;
 struct Notice {
     text: String,
     until: f32,
-    ink: Color,
+    /// The colour of the band down its side: brass, or the colour of trouble.
+    band: Color,
+    /// How much of it is there to see, from all of it at 1 to none at 0.
+    shown: f32,
+}
+
+impl Notice {
+    fn edge(&self) -> BorderColor {
+        BorderColor { left: self.band.with_alpha(self.shown), ..BorderColor::all(palette::EDGE.with_alpha(self.shown)) }
+    }
 }
 
 /// Lines of the log already looked at, of which world.
@@ -60,7 +74,7 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
         ChildOf(shell.left),
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: px(5),
+            row_gap: px(6),
             // Down at the foot, whatever is above.
             margin: UiRect::top(auto()),
             max_width: px(WIDTH),
@@ -108,23 +122,37 @@ fn put_up(
         }
         added += 1;
         let ink = tone(news.weight).colour();
+        let band = if news.weight == Weight::Trouble { ink } else { palette::BRASS };
         let act = go_to(news.about).unwrap_or(Act::Open(Filling::Report(Report::News)));
+        let date = sim.calendar().date(news.time);
+        let notice = Notice { text: text.clone(), until: now + stays(news.weight), band, shown: 1.0 };
+        let edge = notice.edge();
         commands.spawn((
-            Notice { text: text.clone(), until: now + stays(news.weight), ink },
+            notice,
             Press(act),
             Hovered::default(),
             Rest(palette::SOLID),
-            BackgroundColor(palette::SOLID),
-            BorderColor { left: ink, ..BorderColor::all(Color::NONE) },
+            theme::panel(),
             Node {
+                column_gap: px(8),
                 padding: UiRect::axes(px(10), px(6)),
-                border: UiRect::left(px(3)),
-                border_radius: BorderRadius::all(px(4)),
-                ..default()
+                border: UiRect::all(px(theme::EDGE)).with_left(px(BAND)),
+                ..theme::panel_node(Node::default())
             },
             ChildOf(*board),
-            children![(Text::new(text), TextFont::from_font_size(palette::SMALL), TextColor(ink), Pickable::IGNORE)],
-        ));
+            children![
+                (
+                    Text::new(format!("{} {}", date.day, date.month_name())),
+                    theme::words(palette::SMALL),
+                    TextColor(palette::QUIET),
+                    TextLayout::no_wrap(),
+                    Node { width: px(DAY), flex_shrink: 0.0, ..default() },
+                    Pickable::IGNORE,
+                ),
+                (Text::new(text), theme::words(palette::SMALL), TextColor(ink), Pickable::IGNORE),
+            ],
+        ))
+        .insert(edge);
     }
     let mut there: Vec<(f32, Entity)> = notices.iter().map(|(entity, notice)| (notice.until, entity)).collect();
     there.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -136,11 +164,11 @@ fn put_up(
 fn take_down(
     mut commands: Commands,
     time: Res<Time>,
-    mut notices: Query<(Entity, &mut Notice, &Hovered, &mut BackgroundColor, &Children)>,
+    mut notices: Query<(Entity, &mut Notice, &Hovered, &mut BackgroundColor, &mut BorderColor, &mut BoxShadow, &Children)>,
     mut inks: Query<&mut TextColor>,
 ) {
     let now = time.elapsed_secs();
-    for (entity, mut notice, hovered, mut back, children) in &mut notices {
+    for (entity, mut notice, hovered, mut back, mut edge, mut shadow, children) in &mut notices {
         // One being read stays.
         if hovered.get() {
             notice.until = notice.until.max(now + FADES * 2.0);
@@ -148,11 +176,20 @@ fn take_down(
         let left = ((notice.until - now) / FADES).clamp(0.0, 1.0);
         if left <= 0.0 {
             commands.entity(entity).despawn();
-        } else if left < 1.0 && !hovered.get() {
-            back.0 = palette::SOLID.with_alpha(palette::SOLID.alpha() * left);
+        } else if left != notice.shown {
+            for cast in &mut shadow.0 {
+                let alpha = cast.color.alpha() * left / notice.shown;
+                cast.color.set_alpha(alpha);
+            }
+            notice.shown = left;
+            *edge = notice.edge();
+            // Under the pointer it has the colour of a button that can be pressed.
+            if !hovered.get() {
+                back.0 = palette::SOLID.with_alpha(left);
+            }
             for child in children {
                 if let Ok(mut ink) = inks.get_mut(*child) {
-                    ink.0 = notice.ink.with_alpha(left);
+                    ink.0.set_alpha(left);
                 }
             }
         }

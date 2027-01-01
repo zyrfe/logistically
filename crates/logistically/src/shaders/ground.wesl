@@ -1,5 +1,5 @@
 // The surface of the ground. What kind of ground a point is comes from the weights the
-// mesh carries (see `Weights` in `ground.rs`), its height and its slope at this very
+// mesh carries (see `Weights` in `ground.rs` and `Land` in `ground/land.rs`), its height and its slope at this very
 // pixel; what that kind looks like is made here from noise.
 //
 // The colours are in `palette.rs`. Every other number that sets the look is a constant
@@ -10,9 +10,11 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions,
     mesh_view_bindings::{globals, view},
+    view_transformations::position_world_to_clip,
 };
-import package::shaders::noise::{Layer, beds, layer, shown};
+import package::shaders::noise::{Layer, beds, hash, layer, shown};
 
 // ---- Numbers to tune -------------------------------------------------------------
 
@@ -46,9 +48,46 @@ const JOINT_DARK: f32 = 0.32;
 
 // Woods: the floor under trees gives way to the look of their tops between these
 // distances from the eye, since the trees themselves are only drawn near by.
-const CANOPY_FROM: f32 = 1800.0;
-const CANOPY_FULL: f32 = 4500.0;
+const CANOPY_FROM: f32 = 1500.0;
+const CANOPY_FULL: f32 = 4000.0;
 const CANOPY_RELIEF: f32 = 0.55;
+// How far the tops are lightened and darkened by crowns and stands: for the lowest trees,
+// and how much more for the tallest; and how dark the gaps between crowns are.
+const CANOPY_SHADE: f32 = 0.40;
+const CANOPY_ROUGH: f32 = 0.50;
+const CANOPY_GAPS: f32 = 0.22;
+// How much of the snow lying under trees their tops hide, seen from too far for the trees:
+// leafless ones, and evergreens. And how much more ground than their own they hide, standing
+// up as they do, as a power of the share that is open.
+const CANOPY_HIDES: vec2<f32> = vec2(0.84, 0.98);
+const CANOPY_LEANS: f32 = 2.5;
+// Trees standing apart are drawn as dots while a stand this many metres wide can be made
+// out; past that the ground takes their share of its colour.
+const STANDS_APART: f32 = 46.0;
+// Where fields are too small to be told apart they are scattered through the forest, as
+// many as there are: how sharp their edges are, and how widely the noise they are cut from
+// is spread.
+const FIELD_EDGE: f32 = 0.07;
+const FIELD_SPREAD: f32 = 0.13;
+// How many metres of them must be made out for that, before their share is laid evenly.
+const FIELDS_APART: f32 = 200.0;
+// The trees left standing in farmland. Must match `RegrowthRules::lone`.
+const LONE: f32 = 0.02;
+// Farmland: how far one field goes from another toward pasture or stubble, for each part of
+// its colour, how much lighter or darker it may be, and how dark the hedges between are and
+// half how wide, in metres.
+const FIELD_CROP: vec3<f32> = vec3(-0.16, -0.05, -0.11);
+const FIELD_SHADE: f32 = 0.08;
+const HEDGE_SHADE: f32 = 0.24;
+const HEDGE: f32 = 2.5;
+// The litter of a cutting.
+const SLASH_SHADE: f32 = 0.75;
+
+// Seen from far off, real slopes and the drift of the grass from lush to dry are too faint
+// to tell plains from hills. Between these distances from the eye slopes come to be shaded
+// this many times as steep, and the dryness to be that of the country at large.
+const FROM_AFAR: vec2<f32> = vec2(60000.0, 260000.0);
+const STOOD_UP: f32 = 3.0;
 
 // The shore, by height above the sea and by distance from it.
 const SAND_TO: f32 = 2.1;
@@ -105,7 +144,6 @@ struct Ground {
     straw: vec4<f32>,
     soil: vec4<f32>,
     litter: vec4<f32>,
-    canopy: vec4<f32>,
     rock: vec4<f32>,
     rock_dark: vec4<f32>,
     rock_pale: vec4<f32>,
@@ -151,9 +189,93 @@ fn snow_line(at: vec2<f32>, away: f32) -> f32 {
     return mix(ground.snow_line, mix(north, south, f.y), far);
 }
 
+// What `ground.rs` asks for of a mesh, in `GroundExtension::specialize`.
+struct GroundVertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @if(VERTEX_UVS_A)
+    @location(2) uv: vec2<f32>,
+    @location(5) color: vec4<f32>,
+    @location(8) crowns: vec4<f32>,
+    @location(9) open: vec4<f32>,
+    @location(10) stand: vec4<f32>,
+    @location(11) winter: vec4<f32>,
+};
+
+struct GroundPoint {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A)
+    @location(2) uv: vec2<f32>,
+    // How dry it is here (g), and in the country at large (r); dug (b) and tipped (a).
+    @location(5) color: vec4<f32>,
+    // The tops of the trees, as the root of their colour, and the share of ground under them.
+    @location(8) crowns: vec4<f32>,
+    // The same for open ground that is not meadow.
+    @location(9) open: vec4<f32>,
+    // How tall the trees are (r), farmland (g), fresh cuttings (b), and the share of all the
+    // ground that is in fields too small to be told apart (a).
+    @location(10) stand: vec4<f32>,
+    // The tops where snow lies, as the root of their colour, and the share of them in leaf.
+    @location(11) winter: vec4<f32>,
+};
+
+// The fields of farmland, laid in rows like bricks in a wall, each row shifted its own way:
+// two numbers in -1 to 1 for the field a place is in, and how near its hedge the place is.
+fn field(at: vec2<f32>, l: Layer, pixel: f32) -> vec3<f32> {
+    let size = l.shape.z;
+    let strength = shown(size, pixel);
+    if strength <= 0.0 {
+        return vec3(0.0);
+    }
+    let c = l.shape.x;
+    let s = l.shape.y;
+    var p = vec2(c * at.x - s * at.y, s * at.x + c * at.y) / size + l.origin.xy;
+    let first = vec2<i32>(l.origin.zw);
+    p.x += 0.5 * hash(vec2(i32(floor(p.y)) + first.y, 7919));
+    var cell = vec2<i32>(floor(p)) + first;
+    var f = fract(p);
+    // Some take up two places in their row.
+    let odd = cell.x & 1;
+    if hash(vec2(cell.x - odd, cell.y + 1543)) > -0.1 {
+        cell.x -= odd;
+        f.x = select(min(f.x, 0.5), max(f.x, 0.5), odd == 1);
+    }
+    let edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * size;
+    let hedge = (1.0 - smoothstep(HEDGE, HEDGE + 1.5 + pixel, edge)) * min(2.0 * HEDGE / pixel, 1.0);
+    return strength * vec3(hash(cell), hash(cell + vec2(0, 4099)), hedge);
+}
+
+@vertex
+fn vertex(in: GroundVertex) -> GroundPoint {
+    var out: GroundPoint;
+    let place = mesh_functions::get_world_from_local(in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(place, vec4(in.position, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
+@if(VERTEX_UVS_A)
+    out.uv = in.uv;
+    out.color = in.color;
+    out.crowns = in.crowns;
+    out.open = in.open;
+    out.stand = in.stand;
+    out.winter = in.winter;
+    return out;
+}
+
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var pbr = pbr_input_from_standard_material(in, is_front);
+fn fragment(in: GroundPoint, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var seen: VertexOutput;
+    seen.position = in.position;
+    seen.world_position = in.world_position;
+    seen.world_normal = in.world_normal;
+@if(VERTEX_UVS_A)
+    seen.uv = in.uv;
+@if(VERTEX_COLORS)
+    seen.color = in.color;
+    var pbr = pbr_input_from_standard_material(seen, is_front);
     let world = in.world_position.xyz;
     let at = world.xz;
     let height = world.y;
@@ -166,14 +288,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let pixel = max(mix(small, max(across, along), EDGE_ON), 0.001);
     let pixel_up = max(max(abs(dpdx(height)), abs(dpdy(height))), 0.001);
 
-    let up = normalize(in.world_normal);
+    let afar = smoothstep(FROM_AFAR.x, FROM_AFAR.y, away);
+    let stood = 1.0 + (STOOD_UP - 1.0) * afar;
+    let up = normalize(normalize(in.world_normal) * vec3(stood, 1.0, stood));
     let steep = 1.0 - up.y;
     let slope = length(up.xz) / max(up.y, 0.05);
 
-@if(VERTEX_COLORS)
     let weights = in.color;
-@else
-    let weights = vec4(0.0, 0.5, 0.0, 0.0);
+    let dryness = mix(weights.g, weights.r, afar);
 
     // Noise from the scale of a valley down to that of a tuft, used by every ground.
     let n900 = layer(at, ground.layers[N900], pixel);
@@ -190,7 +312,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let grain = n2.x * 0.3 + n08.x * 0.35 + n03.x * 0.4 + n01.x * 0.4;
 
     // Grass, from lush through olive to straw.
-    let dry = weights.g + (n900.x * 0.6 + n310.x * 0.5) * GRASS_BROAD
+    let dry = dryness + (n900.x * 0.6 + n310.x * 0.5) * GRASS_BROAD
         + (n120.x * 0.6 + n46.x * 0.55) * GRASS_FIELD
         + (n17.x * 0.55 + n7.x * 0.5) * GRASS_PATCH
         + (n2.x * 0.5 + n08.x * 0.5) * GRASS_TUFT;
@@ -204,17 +326,48 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var relief = (n2.yz * 0.45 + n08.yz * 0.4 + n03.yz * 0.4 + n01.yz * 0.4) * TUFT_RELIEF + n7.yz * 0.05;
     var roughness = 0.95;
 
-    // Woods. The broad weight is cut to a ragged edge.
-    let wooded = smoothstep(0.30, 0.62, weights.r + ragged * 0.35 + n120.x * 0.22 + n310.x * 0.15);
+    // Ground that is not meadow: grassland, scrub and desert, farmland, a fresh cutting.
+    if in.open.a > 0.0 {
+        let litter = n7.x * 0.45 + n2.x * 0.45 + n17.x * 0.35;
+        let tone = 1.0 - (dry - dryness) * 0.55 + grain * TUFT_SHADE
+            + litter * SLASH_SHADE * in.stand.b;
+        var laid = in.open.rgb * in.open.rgb * max(tone, 0.4);
+        if in.stand.g > 0.0 {
+            let lot = field(at, ground.layers[N120], pixel);
+            laid *= 1.0 + in.stand.g * (lot.x * FIELD_CROP + lot.y * FIELD_SHADE - lot.z * HEDGE_SHADE);
+        }
+        colour = mix(colour, laid, in.open.a);
+    }
+
+    // The share of the ground under trees. Fields are cut out of the forest where they are.
+    var canopy = in.crowns.a;
+    let farmed = in.stand.a;
+    if farmed > 0.004 && farmed < 0.996 {
+        let odds = log((1.0 - farmed) / farmed) * FIELD_SPREAD;
+        let there = smoothstep(-FIELD_EDGE, FIELD_EDGE, n310.x * 0.75 + n120.x * 0.45 - odds);
+        let fields = mix(farmed, there, shown(FIELDS_APART, pixel));
+        canopy *= (1.0 - (1.0 - LONE) * fields) / (1.0 - (1.0 - LONE) * farmed);
+    }
+
+    // Woods. Near by, their share of the ground is cut to a ragged edge or to single trees.
+    let cut_out = smoothstep(0.30, 0.62, canopy + ragged * 0.35 + n120.x * 0.22 + n310.x * 0.15);
+    let wooded = mix(min(canopy, 1.0), cut_out, shown(STANDS_APART, pixel));
+    let tops = smoothstep(CANOPY_FROM, CANOPY_FULL, away);
+    var canopy_tone = vec3(1.0);
     if wooded > 0.0 {
-        let tops = smoothstep(CANOPY_FROM, CANOPY_FULL, away);
+        let tint = in.crowns.rgb * in.crowns.rgb;
         let mossy = smoothstep(-0.35, 0.25, n17.x * 0.3 + n7.x * 0.45 + n2.x * 0.4 + n120.x * 0.2 + 0.12);
-        var floor_colour = mix(ground.litter.rgb, ground.lush.rgb * 0.8, mossy);
+        var floor_colour = mix(ground.litter.rgb, tint * 1.1, mossy * 0.75);
         floor_colour *= 1.0 + grain * 0.5;
-        let clumps = n46.x * 0.45 + n17.x * 0.5 + n120.x * 0.3;
-        let canopy_colour = ground.canopy.rgb * (1.0 + clumps * 0.45);
-        colour = mix(colour, mix(floor_colour, canopy_colour, tops), wooded);
-        relief = mix(relief, mix(relief * 0.6, (n46.yz + n17.yz) * 0.25 * CANOPY_RELIEF, tops), wooded);
+        // Crowns, clumps of them, and stands of one kind among another.
+        let rough = CANOPY_SHADE + CANOPY_ROUGH * in.stand.r;
+        let clumps = n46.x * 0.40 + n17.x * 0.45 + n7.x * 0.35 + n120.x * 0.25;
+        let gaps = smoothstep(0.05, 0.55, -clumps);
+        let stands = n310.x * 0.5 + n120.x * 0.4 + n900.x * 0.3;
+        canopy_tone = (1.0 + clumps * rough - gaps * CANOPY_GAPS) * (1.0 + stands * vec3(0.24, 0.16, 0.06));
+        colour = mix(colour, mix(floor_colour, tint * canopy_tone, tops), wooded);
+        let bumps = (n46.yz + n17.yz + n7.yz * 0.6) * 0.25 * CANOPY_RELIEF * (0.7 + in.stand.r);
+        relief = mix(relief, mix(relief * 0.6, bumps, tops), wooded);
     }
 
     // Stony soil where the turf thins, then rock.
@@ -321,12 +474,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lies = smoothstep(
         -SNOW_SOFT,
         SNOW_SOFT,
-        height - snow_line(at, away) + (weights.g - 0.5) * SNOW_BROAD + ragged * SNOW_FINE,
+        height - snow_line(at, away) + (dryness - 0.5) * SNOW_BROAD + ragged * SNOW_FINE,
     );
     let snowy = lies * (1.0 - smoothstep(SNOW_SLIDES.x, SNOW_SLIDES.y, steep + ragged * 0.06 + ledges.x * 0.03));
     if snowy > 0.0 {
-        colour = mix(colour, ground.snow.rgb * (1.0 + n7.x * 0.02), snowy);
-        relief = mix(relief, n7.yz * 0.05 + n2.yz * 0.04, snowy);
+        // The tops of the trees stand above it.
+        let above = tops * mix(CANOPY_HIDES.x, CANOPY_HIDES.y, in.winter.a) * (1.0 - pow(1.0 - wooded, CANOPY_LEANS));
+        let winter = in.winter.rgb * in.winter.rgb * canopy_tone;
+        colour = mix(colour, mix(ground.snow.rgb * (1.0 + n7.x * 0.02), winter, above), snowy);
+        relief = mix(relief, n7.yz * 0.05 + n2.yz * 0.04, snowy * (1.0 - above));
         tilt *= 1.0 - snowy;
         roughness = mix(roughness, 0.7, snowy);
     }

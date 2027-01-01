@@ -1,6 +1,7 @@
 //! What the ground, the sea and the water inland are made of: the materials `terrain_view.rs` draws with.
 //!
-//! The mesh says what kind of ground each vertex is ([`Weights`]); the shader in
+//! The mesh says what kind of ground each vertex is ([`Weights`]) and what stands on it
+//! ([`land`]); the shader in
 //! `shaders/ground.wesl` turns that, the height and the slope at each pixel into grass,
 //! woodland floor, rock, sand, worked earth or snow. Colours are in `palette.rs`; the
 //! other numbers that set the look are at the top of each shader. The shaders are built
@@ -13,11 +14,14 @@ use crate::{
 use bevy::{
     asset::embedded_asset,
     math::DVec2,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat},
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
     shader::{ShaderRef, load_shader_library},
 };
+
+pub mod land;
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundExtension>;
 pub type SeaMaterial = ExtendedMaterial<StandardMaterial, SeaExtension>;
@@ -37,6 +41,14 @@ const SNOW_AFAR: (f32, f32) = (-150.0, 4_500.0);
 /// `SNOW_PLACES` in `shaders/ground.wesl`.
 pub const SNOW_PLACES: usize = 12;
 const SNOW_VECTORS: usize = SNOW_PLACES * SNOW_PLACES / 4;
+/// Metres from where the camera looks between which the country's own snow lines take over
+/// from the camera's. Must match `SNOW_AFAR` in `shaders/ground.wesl`.
+const SNOW_AFAR_FROM: (f32, f32) = (20_000.0, 90_000.0);
+
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// The layers of noise the ground is drawn with: how far across the features of each are,
 /// in metres, and how far it is turned, in radians, so that no two line up. In the order
@@ -63,10 +75,10 @@ const SEA_LAYERS: [(f64, f64); 5] = [(260.0, 0.7), (23.0, 0.3), (8.5, 1.1), (3.1
 /// follows from height and slope alone is left to the shader.
 #[derive(Clone, Copy, Debug)]
 pub struct Weights {
-    /// How thickly wooded, 0 to 1.
-    pub woods: f32,
     /// Lush (0) to dry (1), over kilometres.
     pub dry: f32,
+    /// The same as it is drawn from far off: high ground and whole regions are drier.
+    pub dry_afar: f32,
     /// Whether the railway has dug here.
     pub dug: bool,
     /// Whether it has tipped here.
@@ -76,7 +88,27 @@ pub struct Weights {
 impl Weights {
     pub fn packed(self) -> [f32; 4] {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
-        [self.woods, self.dry, flag(self.dug), flag(self.filled)]
+        [self.dry_afar, self.dry, flag(self.dug), flag(self.filled)]
+    }
+}
+
+/// What stands on a vertex: the tops of the trees and the share of the ground under them,
+/// the open ground and how far it is not meadow, and how tall the trees are with the shares
+/// that are fields and fresh cuttings and those too small to be told apart;
+/// then the colour of the tops in snow and how far they are evergreen. Colours are carried as
+/// their square roots, for the dark ones to be told apart in a byte.
+pub const CROWNS: MeshVertexAttribute = MeshVertexAttribute::new("Ground_Crowns", 0x6C6F_6701, VertexFormat::Unorm8x4);
+pub const OPEN: MeshVertexAttribute = MeshVertexAttribute::new("Ground_Open", 0x6C6F_6702, VertexFormat::Unorm8x4);
+pub const STAND: MeshVertexAttribute = MeshVertexAttribute::new("Ground_Stand", 0x6C6F_6703, VertexFormat::Unorm8x4);
+pub const WINTER: MeshVertexAttribute = MeshVertexAttribute::new("Ground_Winter", 0x6C6F_6704, VertexFormat::Unorm8x4);
+
+impl land::Land {
+    /// The values of [`CROWNS`], [`OPEN`], [`STAND`] and [`WINTER`].
+    pub fn packed(&self) -> [[u8; 4]; 4] {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let tint = |c: Vec3, share: f32| [byte(c.x.max(0.0).sqrt()), byte(c.y.max(0.0).sqrt()), byte(c.z.max(0.0).sqrt()), byte(share)];
+        let stand = [self.rough, self.fields, self.slash, self.scattered].map(byte);
+        [tint(self.crowns, self.canopy), tint(self.open, self.bare), stand, tint(self.winter, self.evergreen)]
     }
 }
 
@@ -124,6 +156,25 @@ impl SnowAfar {
         if (afar.0[i] - line).abs() > SNOW_STEP {
             afar.0[i] = line;
         }
+    }
+
+    /// The height above which snow lies at a place, for a camera that looks at `eye` and
+    /// has `near` for its own snow line: that one near by and the country's own far off,
+    /// mixed as the ground's shader mixes them. Nothing here asks the climate anything.
+    pub fn line_at(&self, at: DVec2, eye: DVec2, near: SnowLine) -> f32 {
+        let far = smoothstep(SNOW_AFAR_FROM.0, SNOW_AFAR_FROM.1, at.distance(eye) as f32);
+        if far <= 0.0 {
+            return near.height();
+        }
+        let last = (SNOW_PLACES - 1) as f64;
+        let p = ((at / (2.0 * logistically_land::WORLD_HALF) + 0.5).clamp(DVec2::ZERO, DVec2::ONE) * last).as_vec2();
+        let cell = p.floor().min(Vec2::splat(last as f32 - 1.0));
+        let (f, i) = (p - cell, (cell.x as usize, cell.y as usize));
+        let line = |dx: usize, dz: usize| self.0[(i.1 + dz) * SNOW_PLACES + i.0 + dx];
+        let north = line(0, 0) + (line(1, 0) - line(0, 0)) * f.x;
+        let south = line(0, 1) + (line(1, 1) - line(0, 1)) * f.x;
+        let afar = north + (south - north) * f.y;
+        near.height() + (afar - near.height()) * far
     }
 
     fn packed(&self) -> [Vec4; SNOW_VECTORS] {
@@ -179,7 +230,6 @@ pub struct GroundUniform {
     straw: Vec4,
     soil: Vec4,
     litter: Vec4,
-    canopy: Vec4,
     rock: Vec4,
     rock_dark: Vec4,
     rock_pale: Vec4,
@@ -204,8 +254,35 @@ pub struct GroundExtension {
 }
 
 impl MaterialExtension for GroundExtension {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://logistically/shaders/ground.wesl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://logistically/shaders/ground.wesl".into()
+    }
+
+    /// The places must match `GroundVertex` in `shaders/ground.wesl`.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let mut carried = vec![
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+            Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
+            CROWNS.at_shader_location(8),
+            OPEN.at_shader_location(9),
+            STAND.at_shader_location(10),
+            WINTER.at_shader_location(11),
+        ];
+        if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
+            carried.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(2));
+        }
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&carried)?];
+        Ok(())
     }
 
     // The ground casts no shadows and the game draws no prepass.
@@ -381,7 +458,6 @@ pub fn ground_material() -> GroundMaterial {
                 straw: c(palette::DRY_GRASS),
                 soil: c(palette::STONY_SOIL),
                 litter: c(palette::LEAF_LITTER),
-                canopy: c(palette::WOODS),
                 rock: c(palette::ROCK),
                 rock_dark: c(palette::DARK_ROCK),
                 rock_pale: c(palette::PALE_ROCK),

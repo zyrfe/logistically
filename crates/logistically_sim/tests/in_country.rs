@@ -149,6 +149,12 @@ fn the_first_year_of_a_company_in_a_country_can_be_played() {
     assert!(told.first_load_after.is_some() && told.carried > 0.0, "{story}");
     assert!(sim.cash() > Money::ZERO, "{}: {story}", sim.cash());
     assert!(sim.land_rights().len() > 1);
+    // What the camp shipped was felled round it, and the line was cut through forest.
+    let woods = sim.woods_view().expect("it is in a country");
+    let camp = woods.places.iter().find(|p| p.site == told.works).expect("the camp is in the account");
+    assert!(camp.cut_ever.timber >= told.carried && camp.cut_ever.hectares > 0.0, "{camp:?}, {} carried", told.carried);
+    let railway = woods.ever.iter().find(|(who, _)| *who == Feller::Railway).unwrap().1;
+    assert!(railway.hectares > 0.0, "{:?}", woods.ever);
     // The gangs were taken on before the land was had, and the company was told what that costs.
     let told_of = |what: &str| sim.log().iter().any(|l| l.text.contains(what));
     assert!(told_of("board will cost $80 each working day they wait, up to $"), "{story}");

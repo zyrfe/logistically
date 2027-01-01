@@ -1,9 +1,11 @@
 //! What the company earns, spends, owns and owes.
-use super::{Ask, Key, List, Made, View, number, word};
+use super::{Ask, Key, List, Made, ROUND, View, note, number, word};
 use crate::{
     chart::{Chart, Kind, Of, Series},
     format::{count, quantity, share, sum},
+    palette,
     sheet::{Tone, Words},
+    sim::Sim,
     table::{Button, Cell, Column, Line, Look, Part, cell, toned},
     ui::{Act, Pick},
 };
@@ -13,8 +15,13 @@ use logistically_sim::{PeriodView, Reckoning, StatementLine, StatementView};
 /// Letters given to what a line is called, and to each column of figures.
 const LABEL: usize = 30;
 const FIGURE: usize = 11;
-/// Points a column of figures takes, with the room before it.
-const COLUMN: f32 = FIGURE as f32 * 7.8 + 14.0;
+/// Points a letter takes, and a column of figures with the room before it.
+const LETTER: f32 = palette::SMALL * palette::LETTER;
+const COLUMN: f32 = (FIGURE as f32 + 0.5) * LETTER + 14.5;
+/// Points taken by what the lines of a statement are called.
+const NAMES: f32 = (LABEL as f32 + 0.5) * LETTER + 16.0;
+/// The narrowest these pages get: room for the buttons that turn them.
+const NARROWEST: f32 = 900.0;
 /// Months a chart goes back at most.
 const MONTHS: usize = 36;
 
@@ -33,21 +40,32 @@ fn table(columns: Vec<Column>, lines: Vec<Line>) -> Part {
     Part::Table { columns, sorted: None, lines }
 }
 
+/// How wide the money pages are: enough for a statement of every month there has been.
+pub fn wide(sim: &Sim) -> f32 {
+    let columns = sim.statements_by(Reckoning::Month).len() + 1;
+    (ROUND + NAMES + columns as f32 * COLUMN).max(NARROWEST)
+}
+
 pub fn overview(view: &View) -> Vec<Part> {
     let sim = view.sim;
     let mut history = sim.history();
     history.drain(..history.len().saturating_sub(MONTHS));
     let credit = sim.credit();
     let sheet = sim.balance_sheet();
-    let mut words = Words::new(format!("Cash {}", credit.cash))
-        .then(format!("     Owes {}     Worth {}", credit.debt, sheet.worth), Tone::Plain)
-        .then(format!("     The bank would lend {} more", credit.can_borrow), Tone::Quiet);
+    let amount = |name: &str, amount: Money| {
+        (name.to_string(), Words::toned(amount.to_string(), if amount < Money::ZERO { Tone::Warn } else { Tone::Plain }))
+    };
+    let mut parts = vec![Part::Figures(vec![
+        amount("Cash", credit.cash),
+        amount("Owes", credit.debt),
+        amount("Worth", sheet.worth),
+        amount("The bank would still lend", credit.can_borrow),
+    ])];
     if let Some(standing) = crate::inspect::standing_words(&credit.standing) {
-        words = words.then(format!("\n{standing}"), Tone::Warn);
+        parts.push(Part::Text(Words::toned(standing, Tone::Warn)));
     }
-    let mut parts = vec![Part::Text(words)];
     if history.iter().filter(|month| month.closed).count() == 0 {
-        parts.push(Part::quiet("Charts of the company's months begin once the first has closed."));
+        parts.push(note("Charts of the company's months begin once the first has closed."));
         return parts;
     }
     let names: Vec<String> =
@@ -63,27 +81,34 @@ pub fn overview(view: &View) -> Vec<Part> {
         series("Worth without land", 1, &|m| m.worth.as_dollars()),
         series("Debt", 2, &|m| m.debt.as_dollars()),
     ]));
-    parts.push(chart("Trading profit by month", Kind::Bars, Of::Money, vec![series("Profit", 0, &|m| m.profit.as_dollars())]));
-    parts.push(chart("Earned and spent by month", Kind::Lines, Of::Money, vec![
-        series("Earned", 0, &|m| m.earned.as_dollars()),
-        series("Spent running it", 1, &|m| m.spent.as_dollars()),
+    // What it made of its trade on the left, and on the right what it did for it.
+    parts.push(Part::Beside(vec![
+        vec![
+            chart("Trading profit by month", Kind::Bars, Of::Money, vec![series("Profit", 0, &|m| m.profit.as_dollars())]),
+            chart("Earned and spent by month", Kind::Lines, Of::Money, vec![
+                series("Earned", 0, &|m| m.earned.as_dollars()),
+                series("Spent running it", 1, &|m| m.spent.as_dollars()),
+            ]),
+        ],
+        vec![
+            chart("Freight and mail delivered", Kind::Bars, Of::Tonnes, vec![series("Delivered", 2, &|m| m.tonnes)]),
+            chart("Passengers carried", Kind::Bars, Of::People, vec![series("Passengers", 0, &|m| m.passengers)]),
+        ],
     ]));
-    parts.push(chart("Freight and mail delivered", Kind::Bars, Of::Tonnes, vec![series("Delivered", 2, &|m| m.tonnes)]));
-    parts.push(chart("Passengers carried", Kind::Bars, Of::People, vec![series("Passengers", 0, &|m| m.passengers)]));
-    parts.push(Part::quiet("Worth here is cash and what the line and its rolling stock cost, less debt. The balance sheet adds land."));
+    parts.push(note("Worth without land is cash and what the line and its rolling stock cost, less debt. The balance sheet adds land."));
     parts
 }
 
-/// The buttons that choose how long a column covers, and the periods that fit.
-fn periods(view: &View) -> (Part, Vec<PeriodView>) {
+/// Words with the buttons that choose how long a column covers, and the periods that fit.
+fn periods(view: &View, words: &str) -> (Part, Vec<PeriodView>) {
     let choices = [(Reckoning::Month, "Months"), (Reckoning::Quarter, "Quarters"), (Reckoning::Year, "Fiscal years")];
     let buttons = choices
         .map(|(by, label)| Button::new(label, Act::Report(Ask::Reckon(by))).chosen(by == view.desk.reckoning));
     let mut periods = view.sim.statements_by(view.desk.reckoning);
     // One column is kept for the whole time since the start.
-    let fit = ((view.wide - LABEL as f32 * 7.8) / COLUMN) as usize;
+    let fit = ((view.wide - NAMES) / COLUMN) as usize;
     periods.drain(..periods.len().saturating_sub(fit.saturating_sub(1).max(1)));
-    (Part::Buttons(buttons.to_vec()), periods)
+    (Part::Bar(Words::toned(words, Tone::Quiet), vec![buttons.to_vec()]), periods)
 }
 
 /// Every line any of the statements has, in the order first met, with what each has of it.
@@ -133,8 +158,13 @@ fn heads(periods: &[PeriodView]) -> Vec<String> {
     heads
 }
 
+/// A total that is what the whole statement was for.
+fn last(line: Line) -> Line {
+    line.look(Look::Last)
+}
+
 pub fn income(view: &View) -> Vec<Part> {
-    let (buttons, periods) = periods(view);
+    let (buttons, periods) = periods(view, "The fiscal year runs from 1 January.");
     let whole = view.sim.statement_since_start();
     let columns: Vec<&StatementView> = periods.iter().map(|p| &p.statement).chain([&whole]).collect();
     let n = columns.len();
@@ -147,16 +177,16 @@ pub fn income(view: &View) -> Vec<Part> {
     // They are always below nothing, which is no cause for alarm.
     costs.cells.iter_mut().for_each(|cell| cell.tone = Tone::Plain);
     lines.push(costs);
-    lines.push(total("Trading profit", &columns, |s| s.trading_profit));
+    lines.push(last(total("Trading profit", &columns, |s| s.trading_profit)));
     vec![
         buttons,
         table(figures(heads(&periods)), lines),
-        Part::quiet("The fiscal year runs from 1 January. Building, land and borrowing are not income: see the cash flow."),
+        note("Building, land and borrowing are not income: see the cash flow."),
     ]
 }
 
 pub fn cash(view: &View) -> Vec<Part> {
-    let (buttons, periods) = periods(view);
+    let (buttons, periods) = periods(view, "Everything paid in and out, trade or not.");
     let whole = view.sim.statement_since_start();
     let columns: Vec<&StatementView> = periods.iter().map(|p| &p.statement).chain([&whole]).collect();
     let mut lines = vec![total("Cash at the start", &columns, |s| s.opening_cash).look(Look::Plain)];
@@ -164,8 +194,8 @@ pub fn cash(view: &View) -> Vec<Part> {
     lines.push(total("  Trading profit", &columns, |s| s.trading_profit).look(Look::Plain));
     lines.push(group("Building, land and finance", columns.len()));
     lines.extend(section(&columns, |s| &s.capital));
-    lines.push(total("Change in cash", &columns, |s| s.net_change));
-    lines.push(total("Cash at the end", &columns, |s| s.closing_cash));
+    lines.push(last(total("Change in cash", &columns, |s| s.net_change)));
+    lines.push(total("Cash at the end", &columns, |s| s.closing_cash).look(Look::Plain));
     vec![buttons, table(figures(heads(&periods)), lines)]
 }
 
@@ -173,7 +203,7 @@ pub fn balance(view: &View) -> Vec<Part> {
     let b = view.sim.balance_sheet();
     let line = |name: &str, amount: Money| Line::new(vec![cell(format!("  {name}")), money(amount)]);
     let sum = |name: &str, amount: Money| Line::new(vec![cell(name), money(amount)]).look(Look::Total);
-    let lines = vec![
+    let owns = vec![
         group("What it owns", 1),
         line("Cash", b.cash),
         line("Track, stations and works, at cost", b.track_and_works),
@@ -185,19 +215,22 @@ pub fn balance(view: &View) -> Vec<Part> {
         line("Bank loans", b.loans),
         line("Bonds", b.bonds),
         sum("Debts", b.loans + b.bonds),
-        sum("The company's worth", b.worth),
+        last(sum("The company's worth", b.worth)),
+    ];
+    let from = vec![
         group("Where its worth came from", 1),
         line("Paid in by its founders", b.paid_in),
         line("Aid from towns", b.aid),
         line("Trading profits kept", b.profits),
         line("Land sold and held, less land bought", b.from_land),
         line("Everything else", b.other),
-        sum("The company's worth", b.worth),
+        last(sum("The company's worth", b.worth)),
     ];
     vec![
-        Part::quiet(format!("As it stands on {}.", view.sim.calendar().date(view.sim.now()))),
-        table(vec![Column::words("", 44), Column::figure("", 14)], lines),
-        Part::quiet("Nothing is written down for age: track and rolling stock stand at what they cost."),
+        note(format!("As it stands on {}.", view.sim.calendar().date(view.sim.now()))),
+        // The two sides of the sheet, which come to the same.
+        Part::Beside([owns, from].map(|lines| vec![table(vec![Column::rest("", 32), Column::figure("", 12)], lines)]).to_vec()),
+        note("Nothing is written down for age: track and rolling stock stand at what they cost."),
     ]
 }
 
@@ -239,11 +272,11 @@ pub fn by_train(view: &View) -> Made {
         );
     }
     if list.rows.is_empty() {
-        return (vec![Part::quiet("No train belongs to the company yet. Order one from the company's card (C).")], None);
+        return (vec![Part::quiet("No trains yet. Order an engine and wagons from the company's card (C).")], None);
     }
     let (mut parts, sorted) = list.done(view);
     let line = sim.line_account();
-    parts.push(Part::quiet(format!(
+    parts.push(note(format!(
         "The line itself has cost {} to build. Upkeep of the track is not shared out among the trains.",
         line.built_for
     )));
@@ -289,6 +322,6 @@ pub fn by_route(view: &View) -> Made {
     }
     let routes = count(list.rows.len() as f64);
     let (mut parts, sorted) = list.done(view);
-    parts.insert(0, Part::quiet(format!("What has been carried, on {routes} routes. Press a line to go to where it comes from.")));
+    parts.insert(0, note(format!("What has been carried, on {routes} routes. Press a line to go to where it comes from.")));
     (parts, sorted)
 }

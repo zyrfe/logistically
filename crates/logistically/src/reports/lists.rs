@@ -1,5 +1,5 @@
 //! Lists of what the company runs, serves and builds.
-use super::{Ask, Key, List, Made, View, number, word};
+use super::{Ask, Key, List, Made, View, note, number, word};
 use crate::{
     format::{change, count, day, load, quantity, share, worth_telling},
     projects,
@@ -43,7 +43,7 @@ pub fn trains(view: &View) -> Made {
     let sim = view.sim;
     let trains = sim.trains();
     if trains.is_empty() {
-        return (vec![Part::quiet("The company has no trains. Order one from its card (C): locomotives, a tender and wagons.")], None);
+        return (vec![Part::quiet("No trains yet. Order an engine, its tender and wagons from the company's card (C).")], None);
     }
     let mut list = List::new(
         vec![
@@ -102,25 +102,27 @@ pub fn trains(view: &View) -> Made {
             view.selection.pick == Some(pick),
         );
     }
-    list.done(view)
+    let (mut parts, sorted) = list.done(view);
+    parts.insert(0, note("Press a line to go to a train, and a heading to sort by it."));
+    (parts, sorted)
 }
 
 pub fn stations(view: &View) -> Made {
     let sim = view.sim;
     let terminals = sim.terminals();
     if terminals.is_empty() {
-        return (vec![Part::quiet("There are no stations yet. Take up the Terminal tool (B) and click open track near a town or a works.")], None);
+        return (vec![Part::quiet("No stations yet. Take up the Terminal tool (B) and click open track near a town or a works.")], None);
     }
     let mut list = List::new(
         vec![
             Column::words("Station", 16),
             Column::rest("Waiting there", 24).tip("What its stores hold now"),
+            Column::rest("Serves", 20),
             Column::figure("Has waited", 10).tip("The longest any goods stood lately before a train took them, on average"),
             Column::figure("Calls a week", 12),
             Column::figure("Paid, last", 10).tip("What the railway was paid last month for goods sent from here and brought here"),
-            Column::rest("Serves", 20),
         ],
-        (4, true),
+        (5, true),
     );
     let flows = sim.traffic();
     for terminal in terminals {
@@ -149,26 +151,27 @@ pub fn stations(view: &View) -> Made {
                         (number(held), toned(waiting.join(", "), if full { Tone::Warn } else { Tone::Plain }))
                     }
                 },
+                if serves.is_empty() { (Key::None, toned("nothing in reach", Tone::Warn)) } else { text(serves.join(", ")) },
                 waited.map_or_else(nothing, |days| figure(days, format!("{days:.1} days"))),
                 calls.map_or_else(nothing, |calls| figure(calls, format!("{calls:.0}"))),
                 figure(paid.as_dollars(), crate::format::sum(paid)),
-                if serves.is_empty() { (Key::None, toned("nothing in reach", Tone::Warn)) } else { text(serves.join(", ")) },
             ],
             Some(Act::GoTo(pick)),
             view.selection.pick == Some(pick),
         );
     }
     let (mut parts, sorted) = list.done(view);
-    parts.push(Part::quiet("Goods in amber have nearly filled their store: what is brought to a full store is turned away."));
+    parts.insert(0, note("Press a line to go to a station, and a heading to sort by it."));
+    parts.push(note("Goods in amber have nearly filled their store: what is brought to a full store is turned away."));
     (parts, sorted)
 }
 
-/// The buttons that leave out what the railway does not serve.
-fn served(view: &View) -> Part {
-    Part::Buttons(vec![
+/// How many there are, and the buttons that leave out what the railway does not serve.
+fn served(view: &View, words: String) -> Part {
+    Part::Bar(Words::toned(words, Tone::Quiet), vec![vec![
         Button::new("All", Act::Report(Ask::Served(false))).chosen(!view.desk.served),
         Button::new("On the line", Act::Report(Ask::Served(true))).chosen(view.desk.served),
-    ])
+    ]])
 }
 
 fn away(view: &View, at: bevy::math::DVec2) -> (Key, Cell) {
@@ -182,16 +185,20 @@ pub fn industry(view: &View) -> Made {
         vec![
             Column::words("Business", 25),
             Column::words("Kind", 14),
-            Column::figure("Ran at", 7).tip("Share of its plant's full output, last month"),
             Column::words("Held back by", 12).tip("What cost it most last month. Amber is what trains can mend"),
             Column::rest("How it stands", 22),
-            Column::figure("Carried", 8).tip("Share of what it needs moved that the railway moves"),
             Column::words("Terms", 12),
+            Column::figure("Ran at", 7).tip("Share of its plant's full output, last month"),
+            Column::figure("Carried", 8).tip("Share of what it needs moved that the railway moves"),
             Column::figure("Away", 8).tip("From where the company began"),
         ],
         (7, false),
     );
-    for site in sim.sites().into_iter().filter(|s| s.role == SiteRole::Works) {
+    let works: Vec<_> = sim.sites().into_iter().filter(|s| s.role == SiteRole::Works).collect();
+    let reached = works.iter().filter(|site| site.served_by.is_some()).count();
+    let known = if works.len() == 1 { "1 business".to_string() } else { format!("{} businesses", works.len()) };
+    let head = served(view, format!("{known}, {reached} on the line. Press a line to go to one."));
+    for site in works {
         if view.desk.served && site.served_by.is_none() {
             continue;
         }
@@ -221,14 +228,14 @@ pub fn industry(view: &View) -> Made {
             vec![
                 text(site.name.clone()),
                 text(site.what.clone()),
-                month.map_or_else(nothing, |m| figure(m.ran, share(m.ran))),
                 month.map_or_else(nothing, |m| {
                     let (what, tone) = held_by(m.limit);
                     (word(what), toned(what, tone))
                 }),
                 text(held),
-                carried.map_or_else(nothing, |part| figure(part, share(part.min(1.0)))),
                 (word(terms.0), toned(terms.0, terms.1)),
+                month.map_or_else(nothing, |m| figure(m.ran, share(m.ran))),
+                carried.map_or_else(nothing, |part| figure(part, share(part.min(1.0)))),
                 away(view, site.at),
             ],
             Some(Act::GoTo(pick)),
@@ -237,10 +244,10 @@ pub fn industry(view: &View) -> Made {
     }
     if list.rows.is_empty() {
         let words = "No business is within reach of a station yet. Build a terminal (B) near one.";
-        return (vec![served(view), Part::quiet(words)], None);
+        return (vec![head, Part::quiet(words)], None);
     }
     let (mut parts, sorted) = list.done(view);
-    parts.insert(0, served(view));
+    parts.insert(0, head);
     (parts, sorted)
 }
 
@@ -249,19 +256,24 @@ pub fn towns(view: &View) -> Made {
     let mut list = List::new(
         vec![
             Column::words("Town", 16),
+            Column::rest("What it lacks", 24),
+            Column::words("Water", 14).tip("How it stands for water. Its Water page is under Stations (H)"),
             Column::figure("People", 8),
             Column::figure("Month", 7).tip("People more than at the last month's end"),
             Column::figure("Year", 8).tip("People more than a year ago, or than when the count began"),
             Column::figure("No work", 8).tip("Share of its hands without work"),
-            Column::words("Water", 14).tip("How it stands for water. Its Water page is under Stations (H)"),
-            Column::rest("What it lacks", 24),
             Column::figure("Away", 8).tip("From where the company began"),
         ],
         (7, false),
     );
     let aid = sim.aid_offers();
     let water = sim.water();
-    for town in sim.towns() {
+    let towns = sim.towns();
+    let people: f64 = towns.iter().map(|town| town.population).sum();
+    let reached = towns.iter().filter(|town| town.station.is_some()).count();
+    let known = projects::plural(towns.len(), "town");
+    let head = served(view, format!("{known}, {} people in all, {reached} with a station. Press a line to go to one.", count(people)));
+    for town in towns {
         if view.desk.served && town.station.is_none() {
             continue;
         }
@@ -289,15 +301,15 @@ pub fn towns(view: &View) -> Made {
         list.row(
             vec![
                 text(town.name.clone()),
-                figure(town.population, count(town.population)),
-                growth.map_or_else(nothing, |g| grown(g.since_last_month)),
-                growth.map_or_else(nothing, |g| grown(g.over_year)),
-                figure(town.unemployment, share(town.unemployment)),
+                if lacks.is_empty() { (Key::None, toned("nothing", Tone::Quiet)) } else { text(lacks.join("; ")) },
                 drawn.map_or_else(nothing, |one| {
                     let stands = super::water::standing(sim, &water, one);
                     (word(&stands.words()), toned(stands.words(), stands.tone()))
                 }),
-                if lacks.is_empty() { (Key::None, toned("nothing", Tone::Quiet)) } else { text(lacks.join("; ")) },
+                figure(town.population, count(town.population)),
+                growth.map_or_else(nothing, |g| grown(g.since_last_month)),
+                growth.map_or_else(nothing, |g| grown(g.over_year)),
+                figure(town.unemployment, share(town.unemployment)),
                 away(view, town.at),
             ],
             Some(Act::GoTo(pick)),
@@ -305,10 +317,10 @@ pub fn towns(view: &View) -> Made {
         );
     }
     if list.rows.is_empty() {
-        return (vec![served(view), Part::quiet("No town has a station yet. Build a terminal (B) on track near one.")], None);
+        return (vec![head, Part::quiet("No town has a station yet. Build a terminal (B) on track near one.")], None);
     }
     let (mut parts, sorted) = list.done(view);
-    parts.insert(0, served(view));
+    parts.insert(0, head);
     (parts, sorted)
 }
 
@@ -320,16 +332,21 @@ pub fn building(view: &View) -> Vec<Part> {
     let company = &land.company;
     let spoil = company.spoil / land.rules.spoil_limit.max(1.0);
     let mut parts = vec![
-        Part::Text(
-            Words::new(format!("Track: {} open, {} building, {} on order", far(open), far(going), far(planned)))
-                .then(
-                    format!("\nEarth: {} m3 cut, {} m3 filled, {} m3 brought in", count(company.cut), count(company.fill), count(company.borrowed)),
-                    Tone::Quiet,
-                )
-                .then(
-                    format!("\nSpoil on hand {} m3: digging stops at {}", count(company.spoil), count(land.rules.spoil_limit)),
-                    if spoil > 0.8 { Tone::Warn } else { Tone::Quiet },
-                ),
+        Part::Figures(vec![
+            ("Track open".into(), Words::new(far(open))),
+            ("Building".into(), Words::new(far(going))),
+            ("On order".into(), Words::new(far(planned))),
+            ("Spoil on hand".into(), Words::toned(format!("{} m³", count(company.spoil)), if spoil > 0.8 { Tone::Warn } else { Tone::Plain })),
+        ]),
+        Part::Small(
+            Words::toned(
+                format!("Earth: {} m³ cut, {} m³ filled, {} m³ brought in. ", count(company.cut), count(company.fill), count(company.borrowed)),
+                Tone::Quiet,
+            )
+            .then(
+                format!("Digging stops when the spoil on hand comes to {} m³.", count(land.rules.spoil_limit)),
+                if spoil > 0.8 { Tone::Warn } else { Tone::Quiet },
+            ),
         ),
         Part::Head("Projects".into()),
     ];
@@ -398,7 +415,7 @@ pub fn building(view: &View) -> Vec<Part> {
     }
     parts.push(Part::Buttons(vec![
         Button::new("Hire, equip and disband gangs", Act::Project(projects::Ask::All)),
-        Button::new("Plan a new line", Act::Project(projects::Ask::New)),
+        Button::new("Plan a new line", Act::Project(projects::Ask::New)).lead(),
     ]));
     parts
 }
@@ -415,15 +432,15 @@ pub fn contracts(view: &View) -> Vec<Part> {
     }
     for ask in asks {
         let until = ask.expires.map_or(String::new(), |at| format!(", open until {}", day(&calendar, at)));
-        let mut words = Words::new(format!("{}: {}", ask.from, ask.terms))
+        let mut words = Words::toned(ask.from.clone(), Tone::Heading)
+            .then(format!("\n{}", ask.terms), Tone::Plain)
             .then(format!("\nPut on {}{until}", day(&calendar, ask.made)), Tone::Quiet);
         if !ask.reasons.is_empty() {
             words = words.then(format!(". {}", ask.reasons.join("; ")), Tone::Quiet);
         }
-        parts.push(Part::Text(words));
         let mut buttons = vec![Button::new(format!("Sign with {}", ask.from), Act::Accept(ask.id))];
         buttons.extend(ask.site.map(|site| Button::new("See it", Act::GoTo(Pick::Site(site)))));
-        parts.push(Part::Buttons(buttons));
+        parts.push(Part::Row(words, buttons));
         parts.push(Part::Gap);
     }
     parts.push(Part::Head("Aid from towns".into()));
@@ -459,7 +476,7 @@ pub fn contracts(view: &View) -> Vec<Part> {
             Column::figure("Away", 8),
         ];
         parts.push(Part::Table { columns, sorted: None, lines });
-        parts.push(Part::quiet("Press a town to go to it; its card has the button that accepts."));
+        parts.push(note("Press a town to go to it; its card has the button that accepts."));
     }
     parts.push(Part::Head("Contracts".into()));
     let signed = sim.contracts();
@@ -493,11 +510,9 @@ pub fn contracts(view: &View) -> Vec<Part> {
         ];
         parts.push(Part::Table { columns, sorted: None, lines });
     }
-    if let Some(mail) = sim.mail_view() {
-        parts.push(Part::Head("The mail".into()));
-        parts.push(Part::Text(Words::new(mail.words)));
-    }
-    parts.push(Part::Buttons(vec![
+    parts.push(Part::Head("The mail".into()));
+    let mail = sim.mail_view().map_or_else(|| Words::toned("The railway carries no mail yet.", Tone::Quiet), |mail| Words::new(mail.words));
+    parts.push(Part::Row(mail, vec![
         Button::new("Offer to carry the mail", Act::MailContract)
             .only_if(sim.mail_view().is_none(), "The railway carries the mail under contract already"),
     ]));
@@ -518,7 +533,7 @@ pub fn at_work(sim: &crate::sim::Sim) -> Vec<Part> {
     }
     let (spoil, most) = (sim.land.company.spoil, sim.land.rules.spoil_limit);
     if spoil > 0.8 * most {
-        let words = format!("Spoil on hand {} m3: digging stops at {}. Tip some (G)", count(spoil), count(most));
+        let words = format!("Spoil on hand {} m³: digging stops at {}. Tip some (G)", count(spoil), count(most));
         lines.push(Line::new(vec![toned(words, Tone::Warn)]).act(Act::Take(crate::tool::Mode::Tip)));
     }
     if lines.is_empty() {

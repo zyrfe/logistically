@@ -539,7 +539,16 @@ impl World {
 
     /// The same with the company's first track centred on a place its caller has chosen, and
     /// running along `heading`. The place must be dry, and is graded level.
-    pub fn beginning_at(mut terrain: Terrain, home: DVec2, heading: f64, start_year: i32) -> Self {
+    pub fn beginning_at(terrain: Terrain, home: DVec2, heading: f64, start_year: i32) -> Self {
+        let cover = Cover::new(terrain.seed());
+        Self::beginning_with(terrain, cover, home, heading, start_year)
+    }
+
+    /// The same with trees and rocks its caller has made ready, such as a cover with a forest
+    /// set ([`Cover::with_forest`]), which the first track is then cleared through. The cover
+    /// must be of the terrain's own seed. It is told the year the game starts in.
+    pub fn beginning_with(mut terrain: Terrain, mut cover: Cover, home: DVec2, heading: f64, start_year: i32) -> Self {
+        cover.set_year(start_year);
         let rules = Rules::default();
         let mut track = TrackGraph::default();
         let level = terrain.height_at(home.x, home.y);
@@ -559,7 +568,6 @@ impl World {
         );
         let first = track.add_node(segment.start, level, segment.heading);
         track.extend(first, Side::Forward, segment, Survey::default(), EdgeState::Open);
-        let mut cover = Cover::new(terrain.seed());
         clearing::clear_built(&mut cover, &terrain, &segment, &rules);
         Self {
             cover,

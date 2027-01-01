@@ -497,6 +497,14 @@ impl Works {
         self.deposit.as_ref()
     }
 
+    /// Sets what is left in its deposit: see [`Deposit::measure`]. Production is not
+    /// advanced: call [`Works::advance`] up to the present first.
+    pub fn measure_deposit(&mut self, left: f64) {
+        if let Some(deposit) = &mut self.deposit {
+            deposit.measure(left);
+        }
+    }
+
     /// The stock a commodity is kept in here.
     pub fn stock(&self, commodity: CommodityId) -> Option<StockId> {
         self.slots

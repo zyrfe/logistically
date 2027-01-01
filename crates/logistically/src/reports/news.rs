@@ -1,9 +1,9 @@
 //! Everything that has happened, and what the keys do.
-use super::{Ask, View};
+use super::{Ask, View, note};
 use crate::{
     format::day,
     sheet::Tone,
-    table::{Button, Column, Line, Part, cell, toned},
+    table::{Button, Column, Line, Part, toned},
     ui::{Act, Pick},
 };
 use logistically_sim::{NewsKind, NewsPlace, Weight};
@@ -33,10 +33,10 @@ pub fn history(view: &View) -> Vec<Part> {
     buttons.extend(
         NewsKind::ALL.map(|kind| Button::new(kind.name(), Act::Report(Ask::Only(Some(kind)))).chosen(only == Some(kind))),
     );
-    let mut parts = vec![Part::Buttons(buttons)];
+    let mut parts = vec![Part::Choices(buttons)];
     let news: Vec<_> = view.sim.news_since(0).into_iter().filter(|n| only.is_none_or(|kind| kind == n.kind)).collect();
     if news.is_empty() {
-        parts.push(Part::quiet(match only {
+        parts.push(note(match only {
             None => "Nothing has happened yet.".to_string(),
             Some(kind) => format!("No news of {} yet.", kind.name().to_lowercase()),
         }));
@@ -97,12 +97,12 @@ pub fn keys() -> Vec<Part> {
     ];
     let mut parts = Vec::new();
     for (name, keys) in groups {
-        parts.push(Part::Head(name.into()));
-        parts.push(Part::Table {
-            columns: vec![Column::words("", 12), Column::rest("", 30)],
-            sorted: None,
-            lines: keys.into_iter().map(|(key, does)| Line::new(vec![toned(key, Tone::Heading), cell(does)])).collect(),
-        });
+        parts.push(vec![
+            Part::Head(name.into()),
+            Part::Keys(keys.into_iter().map(|(key, does)| (key.to_string(), does.to_string())).collect()),
+        ]);
     }
-    parts
+    // The company's keys are as many as all the others.
+    let company = parts.split_off(parts.len() - 1);
+    vec![Part::Beside(vec![parts.concat(), company.concat()])]
 }

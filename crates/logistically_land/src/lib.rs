@@ -14,6 +14,9 @@
 //! - [`earthworks`]: fitting the ground to an alignment, and measuring what that moves.
 //! - [`cover`]: the trees and rocks standing on the land, and the stages they go through
 //!   as they are cleared.
+//! - [`forest`]: what grows where by nature, from the climate and the lie of the ground.
+//! - [`openings`]: ground that towns and farms keep open.
+//! - [`woodland`]: the forest as it is now, with what is open, cut and growing back.
 //! - [`geology`]: earth over rock, and how a cut parts into the two.
 //! - [`squares`]: the squares of ground that both are worked out in.
 //! - [`clearing`]: which trees and rocks stand in the way of a line, and what becomes of
@@ -40,12 +43,14 @@ pub mod choices;
 pub mod clearing;
 pub mod cover;
 pub mod earthworks;
+pub mod forest;
 pub mod gangs;
 pub mod geology;
 pub mod lie;
 pub mod linework;
 pub mod materials;
 pub mod noise;
+pub mod openings;
 pub mod practice;
 pub mod project;
 pub mod relief;
@@ -56,6 +61,7 @@ pub mod tally;
 pub mod terrain;
 pub mod track;
 pub mod watercourses;
+pub mod woodland;
 pub mod world;
 
 pub use alignment::Segment;
@@ -65,15 +71,17 @@ pub use appraisal::{
 pub use choices::{Build, CannotChoose, Country, Crossing, Offer, Site, SiteKind, WhyNot};
 pub use clearing::Clearing;
 pub use cover::{
-    ClearingRules, Cover, CoverRules, Equipment, Form, Kind, Patch, RockStage, SizeClass, Species, Stage, Thing, ThingId,
-    Toil, TreeStage, Work,
+    Changed, ClearingRules, Cover, CoverRules, Cut, Equipment, Form, Kind, Patch, REGION, Region, RockStage, SizeClass,
+    Species, Stage, Thing, ThingId, Toil, TreeStage, Want, Work, region_of,
 };
 pub use earthworks::{Existing, Formation, Profile, Strip, Survey, Volumes};
+pub use forest::{Biome, Footing, Forest, ForestRules, Stand};
 pub use gangs::{Forecast, Gang, GangId, GangStatus, HeldUp, JobForecast, ManHours, Stint, WorkPattern};
 pub use geology::{Dug, Geology, GeologyRules, Strata};
 pub use lie::{Earth, Section};
 pub use linework::{Category, Danger, LineWork, WorkKind};
 pub use materials::{Material, Materials};
+pub use openings::{Opening, SettledGrid};
 pub use practice::{Bill, Limit, Placed, Practice, Quantity, Upkeep};
 pub use project::{
     Brought, Estimate, MassBalance, OtherWork, PieceEstimate, Planned, Project, ProjectId, ProjectNews, ProjectState, Refusal,
@@ -86,6 +94,7 @@ pub use tally::{Costs, Tally};
 pub use terrain::{CELL, Mark, SampleRect, Sampler, StoredTile, TILE, Terrain, WORLD_HALF};
 pub use track::{Edge, EdgeId, EdgeState, End, Node, NodeId, Side, TrackGraph};
 pub use watercourses::{Water, WaterKind, Watercourses};
+pub use woodland::{BLOCK, BLOCK_HECTARES, RegrowthRules, StandState, Standing, Woodland};
 pub use world::{
     Anchor, Attach, Built, Company, Event, Job, JobStatus, Piece, Pose, Problem, Proposal,
     Quote, Railhead, TrackPoint, World,

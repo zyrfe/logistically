@@ -36,9 +36,9 @@ fn charter_parts(view: &View, charters: &[CharterView]) -> Vec<Part> {
     let calendar = view.sim.calendar();
     for c in charters {
         let (words, tone) = if c.held { (format!("granted {}", day(&calendar, c.due)), Tone::Good) } else { (c.words.clone(), Tone::Warn) };
-        let track = if c.track > 0.0 { format!("     {} of line open", distance(c.track)) } else { String::new() };
+        let track = if c.track > 0.0 { format!(", with {} of line open", distance(c.track)) } else { String::new() };
         parts.push(Part::Text(
-            Words::new(format!("{}: ", c.title)).then(words, tone).then(track, Tone::Plain).then(format!("\n{}", c.terms.join(" ")), Tone::Quiet),
+            Words::toned(format!("{}  ", c.title), Tone::Heading).then(words, tone).then(track, Tone::Plain).then(format!("\n{}", c.terms.join(" ")), Tone::Quiet),
         ));
     }
     parts

@@ -17,13 +17,15 @@ use crate::{
     camera::{self, MainCamera, Rig},
     country::{self, Country},
     founding::{self, Drawn, Founding, Groundworks, Laid, Waiting},
+    map::surveying::{self, Outing, Party},
     map::portrait::{self, Portrait},
     origin::Pose,
     palette, saves,
     saves::{Listed, View},
     sim::{self, Sim, Speed},
+    theme,
     tool::{Mode, Tool, thousands},
-    ui::{Act, Press, Veiled, plain},
+    ui::{Act, Knob, Press, Veiled, plain},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -35,6 +37,7 @@ use bevy::{
     picking::hover::Hovered,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    text::{FontWeight, LetterSpacing},
 };
 use logistically_sim::{Grain, Simulation};
 use std::{
@@ -189,7 +192,7 @@ pub struct Launcher {
     said: Option<(String, bool)>,
     errand: Option<Errand>,
     countries: VecDeque<Shown>,
-    survey: Option<(u32, JoinHandle<Country>)>,
+    survey: Option<(u32, JoinHandle<(Country, Party)>)>,
     /// The rivers, towns and provinces of the seed on show, being found or found: the game
     /// is given it if it is begun with that seed.
     groundwork: Option<Groundworks<Portrait>>,
@@ -217,6 +220,8 @@ struct Shown {
     country: Country,
     picture: Handle<Image>,
     towns: Towns,
+    /// The surveyors seen at work on the picture until its towns are found.
+    party: Arc<Party>,
 }
 
 /// Its rivers, towns and provinces.
@@ -500,7 +505,7 @@ impl Plugin for LauncherPlugin {
             .add_systems(Startup, (spawn, begin))
             .add_systems(First, arrive)
             .add_systems(PreUpdate, hear.after(crate::script::Played))
-            .add_systems(Update, (act, survey, show, mark).chain().after(sim::tick))
+            .add_systems(Update, (act, survey, show, surveying::work, mark).chain().after(sim::tick))
             .add_systems(Update, turn_of_month.after(sim::tick))
             .add_systems(Update, (veil, drift))
             .add_systems(PostUpdate, open_on_escape)
@@ -940,13 +945,17 @@ fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
         && let Some((seed, job)) = launcher.survey.take()
     {
         // A map that cannot be drawn is still a seed that can be passed over.
-        let country = job.join().unwrap_or_else(|_| Country {
-            seed,
-            facts: vec!["Its map could not be drawn.".into()],
-            pixels: vec![40; country::SIDE * country::SIDE * 4].into(),
+        let (country, party) = job.join().unwrap_or_else(|_| {
+            let country = Country {
+                seed,
+                facts: vec!["Its map could not be drawn.".into()],
+                pixels: vec![40; country::SIDE * country::SIDE * 4].into(),
+                heights: Arc::default(),
+            };
+            (country, Party::idle())
         });
         let picture = images.add(image(country::SIDE, country.pixels.to_vec()));
-        launcher.countries.push_back(Shown { country, picture, towns: Towns::None });
+        launcher.countries.push_back(Shown { country, picture, towns: Towns::None, party: party.into() });
         if launcher.countries.len() > COUNTRIES {
             launcher.countries.pop_front();
         }
@@ -955,7 +964,15 @@ fn survey(mut launcher: ResMut<Launcher>, mut images: ResMut<Assets<Image>>) {
         let seed = launcher.seed;
         let wanted = [seed, seed.wrapping_add(1), seed.wrapping_sub(1)];
         let missing = wanted.into_iter().find(|seed| launcher.countries.iter().all(|shown| shown.country.seed != *seed));
-        launcher.survey = missing.map(|seed| (seed, std::thread::spawn(move || country::look_at(seed))));
+        launcher.survey = missing.map(|seed| {
+            // The surveyors to be seen on its picture are worked out along with it.
+            let look = move || {
+                let country = country::look_at(seed);
+                let party = Party::of(&country.heights, &country.pixels, MAP);
+                (country, party)
+            };
+            (seed, std::thread::spawn(look))
+        });
     }
 }
 
@@ -1012,54 +1029,149 @@ fn lay_groundwork(launcher: &mut Launcher, images: &mut Assets<Image>) {
 /// A piece of a page.
 #[derive(Clone, PartialEq, Debug)]
 enum Item {
-    Text { words: String, size: f32, colour: Color },
-    /// A button, or one that cannot be pressed now if it has nothing to ask.
-    Button { label: String, ask: Option<Ask>, width: Option<f32> },
-    /// What is being typed, in a box.
-    Field { words: String, width: f32 },
+    Text { words: String, face: Face, size: f32, colour: Color, justify: Justify },
+    /// What a group of things is, with a hairline after it.
+    Caption(String),
+    /// The rule under the name of a page, and the one between two groups.
+    DoubleRule,
+    Hairline,
+    /// A button, or one that cannot be pressed now if it has nothing to ask. A note goes
+    /// under its label.
+    Button { label: String, note: Option<String>, ask: Option<Ask>, cut: Cut },
+    /// What can be typed, sunk into the page, as wide as said or as there is room for.
+    Field { words: String, caret: bool, width: Option<f32> },
+    /// Figures side by side, each under its caption.
+    Ledger(Vec<(&'static str, String)>),
     Row(Vec<Item>),
-    /// Things at the two ends of a line, with a ruled ground.
-    Entry(Vec<Item>, Vec<Item>),
-    Column { items: Vec<Item>, width: Option<f32>, gap: f32 },
-    /// A picture of a country, with names on it.
-    Map { picture: Option<Handle<Image>>, names: Vec<(Rect, String, bool)> },
+    /// A row as wide as the page, shared out among what is in it.
+    Share(Vec<Item>),
+    /// Settings of one thing, joined together.
+    Bed(Vec<Item>),
+    /// Things at the two ends of a line.
+    Ends(Vec<Item>, Vec<Item>),
+    /// The same on a ground of its own, lit while Enter would load it.
+    Entry { words: Vec<Item>, choices: Vec<Item>, load: Ask },
+    /// Things under one another from the left, at least so tall.
+    Column { items: Vec<Item>, gap: f32, least: f32 },
+    /// Takes up the height left over in a column, so that what follows is at its foot.
+    Spring,
+    /// A picture of a country, with names on it, or with surveyors at work on it.
+    Map { picture: Option<Handle<Image>>, names: Vec<(Rect, String, bool)>, party: Option<Outing> },
+}
+
+/// What a line of words is set in: see `theme.rs`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Face {
+    Words,
+    Strong,
+    Display,
+    Aside,
+}
+
+/// How a button is cut.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cut {
+    /// To its words.
+    Fit,
+    /// To its share of the row it is in.
+    Share,
+    /// As wide as there is room for, with large words: the lines of a menu.
+    Menu,
 }
 
 /// A whole page.
 #[derive(Clone, PartialEq, Debug, Default)]
 struct Sketch {
     /// The game's name over the page, and what goes in the corner.
-    title: bool,
+    masthead: Option<Masthead>,
     corner: String,
     width: f32,
     items: Vec<Item>,
-    /// What Enter presses at first.
+    /// What Enter presses at first. It is the button the page leads with.
     first: Option<Ask>,
 }
 
-const BIG: f32 = 22.0;
-const BODY: f32 = 15.0;
-const SMALL: f32 = 13.0;
-/// How wide the buttons of a menu are, and the picture of a map.
-const MENU_BUTTON: f32 = 280.0;
+/// The game's name is large on the title screen, and makes way for the pages behind it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Masthead {
+    Full,
+    Small,
+}
+
+// Sizes of type larger than a panel's own: the game's name, large and small, and what is
+// said under it; the name of a page, and of a country to choose; the lines of a menu; and
+// how far a country has got.
+const MASTHEAD: f32 = 84.0;
+const MASTHEAD_SMALL: f32 = 44.0;
+const TAGLINE: f32 = 22.0;
+/// How wide the emblem over the name is on the title screen.
+const EMBLEM: f32 = 300.0;
+const HEADING: f32 = 24.0;
+const COUNTRY: f32 = 30.0;
+const MENU_LINE: f32 = 17.0;
+const STAGE: f32 = 17.0;
+
+/// Room between the letters of the game's name, as a share of their height.
+const MASTHEAD_SPACING: f32 = 0.05;
+
+// How wide the pages are: a menu, a question, a list, and a new game's sheet.
+const MENU_PAGE: f32 = 360.0;
+const DIALOG_PAGE: f32 = 440.0;
+const LIST_PAGE: f32 = 860.0;
+const SHEET_PAGE: f32 = 980.0;
+/// Room inside a page's edge, between its two lines, and between one thing and the next.
+const PAGE_PAD: f32 = 22.0;
+const PAGE_INSET: f32 = 4.0;
+const PAGE_GAP: f32 = 10.0;
+/// How wide the picture of a map is.
 const MAP: f32 = 420.0;
+/// How tall what is said beside it is: room for every fact, the longest on two lines, so
+/// that the buttons at its foot stay where they are as the facts come in.
+const SHEET_COLUMN: f32 = 470.0;
+/// How tall a saved game's line is, and the room between two.
+const ENTRY: f32 = 56.0;
+const ENTRY_GAP: f32 = 6.0;
+/// How wide the box for a seed is: the longest there is, and the caret.
+const SEED_FIELD: f32 = 118.0;
+
+fn set(face: Face, words: impl AsRef<str>, size: f32, colour: Color) -> Item {
+    Item::Text { words: plain(words.as_ref()), face, size, colour, justify: Justify::Left }
+}
 
 fn text(words: impl AsRef<str>, size: f32, colour: Color) -> Item {
-    Item::Text { words: plain(words.as_ref()), size, colour }
+    set(Face::Words, words, size, colour)
+}
+
+/// Words in the middle of a page, however many lines they take.
+fn centred(face: Face, words: impl AsRef<str>, size: f32, colour: Color) -> Item {
+    Item::Text { words: plain(words.as_ref()), face, size, colour, justify: Justify::Center }
+}
+
+/// The name of a page, ruled off.
+fn heading(words: impl AsRef<str>) -> [Item; 2] {
+    [centred(Face::Display, words, HEADING, palette::BRASS_LIT), Item::DoubleRule]
+}
+
+fn cut(label: &str, ask: Option<Ask>, cut: Cut) -> Item {
+    Item::Button { label: label.into(), note: None, ask, cut }
 }
 
 fn button(label: &str, ask: Ask) -> Item {
-    Item::Button { label: label.into(), ask: Some(ask), width: None }
+    cut(label, Some(ask), Cut::Fit)
 }
 
-fn wide(label: &str, ask: Option<Ask>) -> Item {
-    Item::Button { label: label.into(), ask, width: Some(MENU_BUTTON) }
+fn shared(label: &str, ask: Ask) -> Item {
+    cut(label, Some(ask), Cut::Share)
+}
+
+fn wide(label: &str, ask: Ask) -> Item {
+    cut(label, Some(ask), Cut::Menu)
 }
 
 /// The line that says what came of the last thing asked, if anything did.
 fn said(launcher: &Launcher) -> Option<Item> {
     let (words, bad) = launcher.said.as_ref()?;
-    Some(text(words, SMALL, if *bad { palette::WARN } else { palette::LEVEL }))
+    Some(centred(Face::Words, words, palette::SMALL, if *bad { palette::WARN } else { palette::GOOD }))
 }
 
 /// What is said while a world is being fetched.
@@ -1074,9 +1186,9 @@ fn waiting(launcher: &Launcher) -> Option<String> {
 /// What a saved game's head tells, on one line.
 fn header_words(header: &logistically_sim::SaveHeader) -> String {
     let month = MONTHS[(header.month.clamp(1, 12) - 1) as usize];
-    let company = if header.company.is_empty() { String::new() } else { format!("{}   ", header.company) };
+    let company = if header.company.is_empty() { String::new() } else { format!("{}  ·  ", header.company) };
     format!(
-        "{company}{} {month} {}   {}   {:.1} km of track   {} train{}",
+        "{company}{} {month} {}  ·  {}  ·  {:.1} km of track  ·  {} train{}",
         header.day,
         header.year,
         header.funds,
@@ -1084,6 +1196,17 @@ fn header_words(header: &logistically_sim::SaveHeader) -> String {
         thousands(header.trains as f64),
         if header.trains == 1 { "" } else { "s" },
     )
+}
+
+/// The same of the game being played, under captions.
+fn ledger(header: &logistically_sim::SaveHeader) -> Item {
+    let month = MONTHS[(header.month.clamp(1, 12) - 1) as usize];
+    Item::Ledger(vec![
+        ("Date", format!("{} {month} {}", header.day, header.year)),
+        ("Cash", header.funds.to_string()),
+        ("Track", format!("{:.1} km", header.track_km)),
+        ("Trains", thousands(header.trains as f64)),
+    ])
 }
 
 const MONTHS: [&str; 12] = [
@@ -1102,7 +1225,7 @@ fn leaving(launcher: &Launcher) -> Option<[Item; 2]> {
     };
     let words = format!("This game has gone on since it was last saved. Save it before {what}?");
     Some([
-        text(words, BODY, palette::WARN),
+        centred(Face::Words, words, palette::BODY, palette::WARN),
         Item::Row(vec![
             button("Save first", Ask::SaveAndLeave),
             button("Leave without saving", Ask::LeaveAnyway),
@@ -1113,60 +1236,69 @@ fn leaving(launcher: &Launcher) -> Option<[Item; 2]> {
 
 fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketch {
     let mut items = Vec::new();
-    let mut sketch = Sketch { title: launcher.at_title, width: 360.0, ..default() };
+    let mut sketch = Sketch { width: DIALOG_PAGE, ..default() };
     if launcher.at_title {
-        sketch.corner = format!("Version {}   Map seed {}", env!("CARGO_PKG_VERSION"), sim.land.terrain.seed());
+        sketch.masthead = Some(if page == Page::Title { Masthead::Full } else { Masthead::Small });
+        sketch.corner = format!("Version {}  ·  Map seed {}", env!("CARGO_PKG_VERSION"), sim.land.terrain.seed());
     }
     if let Some(words) = waiting(launcher) {
-        sketch.width = 470.0;
         let stage = launcher.errand.as_ref().and_then(|errand| errand.watch.progress());
+        let note = "A country takes about a minute: its rivers, its towns, who owns the land, and the roads between them.";
         items.extend([
-            text(words, BIG, palette::PAPER),
-            text(stage.unwrap_or_else(|| " ".into()), BODY, palette::PAPER),
-            text("A country takes about a minute: its rivers, its towns, who owns the land, and the roads between them", SMALL, palette::QUIET),
+            centred(Face::Display, words, HEADING, palette::BRASS_LIT),
+            Item::Hairline,
+            // The line is kept for the stage before there is one.
+            centred(Face::Aside, stage.unwrap_or_else(|| " ".into()), STAGE, palette::PAPER),
+            centred(Face::Words, note, palette::SMALL, palette::QUIET),
+            Item::Hairline,
             button("Cancel", Ask::Back),
         ]);
         return Sketch { items, first: Some(Ask::Back), ..sketch };
     }
     match page {
         Page::Title => {
+            sketch.width = MENU_PAGE;
             let newest = launcher.newest();
+            let note = newest.map(|save| {
+                let on = save.header.as_ref().map(|h| format!(", {} {}", MONTHS[(h.month.clamp(1, 12) - 1) as usize], h.year));
+                plain(&format!("{}{}", save.name, on.unwrap_or_default()))
+            });
+            let why = match newest {
+                Some(_) => None,
+                None if launcher.saves.is_empty() => Some("There is no saved game yet"),
+                None => Some("No saved game can be loaded"),
+            };
+            items.push(Item::Button { label: "Continue".into(), note, ask: newest.map(|_| Ask::Continue), cut: Cut::Menu });
+            items.extend(why.map(|why| centred(Face::Words, why, palette::SMALL, palette::QUIET)));
             items.extend([
-                wide("New Game", Some(Ask::NewGame)),
-                wide("Continue", newest.map(|_| Ask::Continue)),
-                match newest {
-                    Some(save) => {
-                        let on = save.header.as_ref().map(|h| format!(", {} {}", MONTHS[(h.month.clamp(1, 12) - 1) as usize], h.year));
-                        text(format!("{}{}", save.name, on.unwrap_or_default()), SMALL, palette::QUIET)
-                    }
-                    None if launcher.saves.is_empty() => text("There is no saved game yet", SMALL, palette::QUIET),
-                    None => text("No saved game can be loaded", SMALL, palette::QUIET),
-                },
-                wide("Load Saved Game", Some(Ask::Saves)),
-                wide("Quit", Some(Ask::Quit)),
+                wide("New Game", Ask::NewGame),
+                Item::Hairline,
+                wide("Load Saved Game", Ask::Saves),
+                Item::Hairline,
+                wide("Quit", Ask::Quit),
             ]);
             items.extend(said(launcher));
             sketch.first = Some(if newest.is_some() { Ask::Continue } else { Ask::NewGame });
         }
         Page::NewGame => {
-            sketch.width = 940.0;
+            sketch.width = SHEET_PAGE;
             let homeless = matches!(launcher.country().map(|shown| &shown.towns), Some(Towns::Found { has_home: false, .. }));
             sketch.first = Some(if homeless { Ask::Seed(1) } else { Ask::Start });
             new_game(launcher, sim, homeless, &mut items);
         }
         Page::Saves => {
-            sketch.width = 880.0;
+            sketch.width = LIST_PAGE;
             sketch.first = Some(Ask::Back);
             list(launcher, now, &mut items, &mut sketch.first);
         }
         Page::Menu => {
             let header = sim.save_header();
             let seed = sim.land.terrain.seed();
-            items.extend([
-                text(country::name_of(seed), BIG, palette::PAPER),
-                text(header_words(&header), SMALL, palette::QUIET),
-            ]);
-            sketch.width = 470.0;
+            items.extend(heading(country::name_of(seed)));
+            if !header.company.is_empty() {
+                items.push(centred(Face::Aside, &header.company, palette::BODY, palette::QUIET));
+            }
+            items.extend([ledger(&header), Item::Hairline]);
             if let Some(question) = leaving(launcher) {
                 items.extend(question);
                 sketch.first = Some(Ask::SaveAndLeave);
@@ -1176,33 +1308,33 @@ fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketc
                     None => "Not saved under a name yet".into(),
                 };
                 items.extend([
-                    wide("Back to the Game", Some(Ask::Resume)),
-                    wide("Save", Some(Ask::Save)),
-                    text(own, SMALL, palette::QUIET),
-                    wide("Save As", Some(Ask::SaveAs)),
-                    wide("Load Saved Game", Some(Ask::Saves)),
-                    wide("Title Screen", Some(Ask::ToTitle)),
-                    wide("Quit", Some(Ask::Quit)),
+                    wide("Back to the Game", Ask::Resume),
+                    Item::Share(vec![wide("Save", Ask::Save), wide("Save As", Ask::SaveAs)]),
+                    // What came of saving is said where it was asked for, in place of
+                    // where it would go, so that nothing under it moves.
+                    said(launcher).unwrap_or_else(|| centred(Face::Words, own, palette::SMALL, palette::QUIET)),
+                    Item::Hairline,
+                    wide("Load Saved Game", Ask::Saves),
+                    Item::Hairline,
+                    Item::Share(vec![shared("Title Screen", Ask::ToTitle), shared("Quit", Ask::Quit)]),
                 ]);
-                items.extend(said(launcher));
                 sketch.first = Some(Ask::Resume);
             }
         }
         Page::Name => {
-            sketch.width = 470.0;
-            items.extend([
-                text("Save this game as", BIG, palette::PAPER),
-                Item::Field { words: format!("{}_", launcher.name), width: 400.0 },
-            ]);
-            if launcher.asking == Some(Asking::Replace) {
+            let asked = launcher.asking == Some(Asking::Replace);
+            items.extend(heading("Save this game as"));
+            items.push(Item::Field { words: launcher.name.clone(), caret: !asked, width: None });
+            if asked {
+                let words = "There is a saved game of that name already. Write over it?";
                 items.extend([
-                    text("There is a saved game of that name already. Write over it?", BODY, palette::WARN),
+                    centred(Face::Words, words, palette::BODY, palette::WARN),
                     Item::Row(vec![button("Yes, write over it", Ask::Replace), button("No", Ask::No)]),
                 ]);
                 sketch.first = Some(Ask::No);
             } else {
                 items.extend(said(launcher));
-                items.push(Item::Row(vec![button("Save it", Ask::SaveNamed), button("Back", Ask::Back)]));
+                items.push(Item::Share(vec![wide("Save it", Ask::SaveNamed), button("Back", Ask::Back)]));
                 sketch.first = Some(Ask::SaveNamed);
             }
         }
@@ -1213,58 +1345,82 @@ fn page_of(page: Page, launcher: &Launcher, sim: &Sim, now: SystemTime) -> Sketc
 
 fn new_game(launcher: &Launcher, sim: &Sim, homeless: bool, items: &mut Vec<Item>) {
     let ready = launcher.country();
-    let seed = launcher.typed.as_ref().map_or_else(|| launcher.seed.to_string(), |typed| format!("{typed}_"));
+    let seed = launcher.typed.clone().unwrap_or_else(|| launcher.seed.to_string());
     let (month, day) = sim.rules.opening_day;
     let opening = format!("The game begins on {day} {} {START_YEAR}", MONTHS[(month.clamp(1, 12) - 1) as usize]);
-    let mut column = vec![
-        text(country::name_of(launcher.seed), 28.0, palette::PAPER),
-        text("Map seed", SMALL, palette::QUIET),
-        Item::Row(vec![
-            button("Previous", Ask::Seed(-1)),
-            Item::Field { words: seed, width: 130.0 },
-            button("Next", Ask::Seed(1)),
-            button("Random", Ask::AnySeed),
-        ]),
-        text("Type a number, or press the left and right arrows", SMALL, palette::QUIET),
-    ];
+    let fact = |words: &String| text(words, palette::BODY, palette::PAPER);
+    let to_come = |words: &str| text(words, palette::BODY, palette::QUIET);
+    let mut facts = Vec::new();
     match ready {
         Some(shown) => {
-            column.extend(shown.country.facts.iter().map(|fact| text(fact, BODY, palette::PAPER)));
+            facts.extend(shown.country.facts.iter().map(fact));
             match &shown.towns {
-                Towns::Found { facts, .. } => column.extend(facts.iter().map(|fact| text(fact, BODY, palette::PAPER))),
-                Towns::Failed => column.push(text("Its towns could not be found.", BODY, palette::QUIET)),
+                Towns::Found { facts: more, .. } => facts.extend(more.iter().map(fact)),
+                Towns::Failed => facts.push(to_come("Its towns could not be found.")),
                 Towns::None => {
                     // Room is kept for what is to come, so that the buttons stay where they are.
-                    let stage = launcher.groundwork.as_ref().and_then(Groundworks::words);
-                    column.push(text(stage.unwrap_or_else(|| "Its towns are to be found...".into()), BODY, palette::QUIET));
-                    column.extend((1..portrait::FACTS).map(|_| text(" ", BODY, palette::QUIET)));
+                    let stage = match &launcher.groundwork {
+                        Some(groundwork) => groundwork.words(),
+                        // It would have begun by now, were others not still at work for
+                        // seeds that were passed over.
+                        None => (launcher.since.1.elapsed().as_secs_f32() >= STOPPED_AT)
+                            .then(|| "Waiting on the survey of the last country...".into()),
+                    };
+                    facts.push(to_come(&stage.unwrap_or_else(|| "Its towns are to be found...".into())));
+                    facts.extend((1..portrait::FACTS).map(|_| to_come(" ")));
                 }
             }
         }
-        None => column.push(text("Surveying the country...", BODY, palette::QUIET)),
+        None => facts.push(to_come("Surveying the country...")),
     }
-    // Choices to come (how hard, how much money, where to begin) go here, above the date.
-    column.push(text(opening, BODY, palette::PAPER));
+    let mut column = vec![
+        set(Face::Display, country::name_of(launcher.seed), COUNTRY, palette::BRASS_LIT),
+        Item::DoubleRule,
+        Item::Caption("Map seed".into()),
+        Item::Row(vec![
+            Item::Bed(vec![
+                button("Previous", Ask::Seed(-1)),
+                Item::Field { words: seed, caret: launcher.typed.is_some(), width: Some(SEED_FIELD) },
+                button("Next", Ask::Seed(1)),
+            ]),
+            button("Random", Ask::AnySeed),
+        ]),
+        text("Type a number, or press the left and right arrows", palette::SMALL, palette::QUIET),
+        Item::Caption("The country".into()),
+        Item::Column { items: facts, gap: 3.0, least: 0.0 },
+        // Choices to come (how hard, how much money, where to begin) go here, above the date.
+        Item::Spring,
+        Item::Hairline,
+        text(opening, palette::BODY, palette::QUIET),
+    ];
     column.extend(said(launcher));
-    let start = Item::Button { label: "Start the Game".into(), ask: (!homeless).then_some(Ask::Start), width: None };
-    column.push(Item::Row(vec![start, button("Back", Ask::Back)]));
-    items.push(Item::Row(vec![
+    let start = cut("Start the Game", (!homeless).then_some(Ask::Start), Cut::Menu);
+    column.push(Item::Share(vec![start, button("Back", Ask::Back)]));
+    items.push(Item::Share(vec![
         Item::Map {
             picture: ready.map(|shown| shown.picture.clone()),
             names: match ready.map(|shown| &shown.towns) {
                 Some(Towns::Found { names, .. }) => names.clone(),
                 _ => Vec::new(),
             },
+            // Something to watch until its towns are found.
+            party: ready
+                .filter(|shown| matches!(shown.towns, Towns::None) && shown.party.has_work())
+                .map(|shown| Outing { party: shown.party.clone(), since: launcher.since.1 }),
         },
-        Item::Column { items: column, width: Some(460.0), gap: 11.0 },
+        Item::Column { items: column, gap: 8.0, least: SHEET_COLUMN },
     ]));
 }
 
 fn list(launcher: &Launcher, now: SystemTime, items: &mut Vec<Item>, first: &mut Option<Ask>) {
-    items.push(text("Saved games", BIG, palette::PAPER));
+    items.extend(heading("Saved games"));
     if launcher.saves.is_empty() {
-        items.push(text("There are none yet. In a game, Esc opens the menu to save it.", BODY, palette::QUIET));
+        items.extend([
+            centred(Face::Aside, "There are none yet", STAGE, palette::PAPER),
+            centred(Face::Words, "In a game, Esc opens the menu to save it.", palette::BODY, palette::QUIET),
+        ]);
     }
+    let mut entries = Vec::new();
     let shown = launcher.saves.iter().enumerate().skip(launcher.from).take(PER_PAGE);
     for (i, save) in shown {
         let (what, colour) = match &save.header {
@@ -1272,12 +1428,15 @@ fn list(launcher: &Launcher, now: SystemTime, items: &mut Vec<Item>, first: &mut
             Err(why) => (why.clone(), palette::WARN),
         };
         let words = vec![
-            text(format!("{}   {}", save.name, saves::ago(save.when, now)), BODY, palette::PAPER),
-            text(what, SMALL, colour),
+            Item::Row(vec![
+                set(Face::Strong, &save.name, palette::BODY, palette::PAPER),
+                text(saves::ago(save.when, now), palette::SMALL, palette::QUIET),
+            ]),
+            text(what, palette::SMALL, colour),
         ];
         let choices = if launcher.asking == Some(Asking::Delete(i)) {
             *first = Some(Ask::No);
-            vec![text("Delete?", BODY, palette::WARN), button("Yes", Ask::YesDelete(i)), button("No", Ask::No)]
+            vec![text("Delete?", palette::BODY, palette::WARN),button("Yes", Ask::YesDelete(i)), button("No", Ask::No)]
         } else {
             let load = save.header.is_ok().then(|| button("Load", Ask::Load(i)));
             if load.is_some() && *first == Some(Ask::Back) {
@@ -1285,7 +1444,13 @@ fn list(launcher: &Launcher, now: SystemTime, items: &mut Vec<Item>, first: &mut
             }
             load.into_iter().chain([button("Delete", Ask::Delete(i))]).collect()
         };
-        items.push(Item::Entry(words, choices));
+        entries.push(Item::Entry { words, choices, load: Ask::Load(i) });
+    }
+    let paged = launcher.saves.len() > PER_PAGE;
+    if !entries.is_empty() {
+        // The last page is as tall as the others, so that the foot stays where it is.
+        let least = if paged { PER_PAGE as f32 * (ENTRY + ENTRY_GAP) - ENTRY_GAP } else { 0.0 };
+        items.push(Item::Column { items: entries, gap: ENTRY_GAP, least });
     }
     if let Some(question) = leaving(launcher) {
         items.extend(question);
@@ -1293,18 +1458,17 @@ fn list(launcher: &Launcher, now: SystemTime, items: &mut Vec<Item>, first: &mut
         return;
     }
     items.extend(said(launcher));
-    let mut foot = vec![button("Back", Ask::Back)];
-    if launcher.from > 0 {
-        foot.push(button("Newer", Ask::Turn(false)));
-    }
-    if launcher.from + PER_PAGE < launcher.saves.len() {
-        foot.push(button("Older", Ask::Turn(true)));
-    }
-    if launcher.saves.len() > PER_PAGE {
+    let mut paging = Vec::new();
+    if paged {
         let last = (launcher.from + PER_PAGE).min(launcher.saves.len());
-        foot.push(text(format!("{} to {last} of {}", launcher.from + 1, launcher.saves.len()), SMALL, palette::QUIET));
+        let place = format!("{} to {last} of {}", launcher.from + 1, launcher.saves.len());
+        paging.extend([
+            text(place, palette::SMALL, palette::QUIET),
+            cut("Newer", (launcher.from > 0).then_some(Ask::Turn(false)), Cut::Fit),
+            cut("Older", (last < launcher.saves.len()).then_some(Ask::Turn(true)), Cut::Fit),
+        ]);
     }
-    items.push(Item::Row(foot));
+    items.extend([Item::Hairline, Item::Ends(vec![button("Back", Ask::Back)], paging)]);
 }
 
 // ---- Drawing it -----------------------------------------------------------------------
@@ -1313,11 +1477,16 @@ fn list(launcher: &Launcher, now: SystemTime, items: &mut Vec<Item>, first: &mut
 #[derive(Component, Clone, Copy)]
 struct Choice(Ask);
 
+/// A saved game's line, lit while Enter would do this to it.
+#[derive(Component, Clone, Copy)]
+struct Line(Ask);
+
 /// Builds the page when what it should hold has changed.
 fn show(
     mut commands: Commands,
     mut launcher: ResMut<Launcher>,
     sim: Res<Sim>,
+    art: Res<theme::Art>,
     root: Single<(Entity, &mut Node, &mut BackgroundColor), With<Root>>,
     mut drawn: Local<Option<Sketch>>,
 ) {
@@ -1328,10 +1497,10 @@ fn show(
     let (root, mut node, mut back) = root.into_inner();
     commands.entity(root).despawn_children();
     node.display = if wanted.is_some() { Display::Flex } else { Display::None };
-    back.0 = if launcher.at_title { Color::NONE } else { Color::srgba(0.0, 0.0, 0.0, 0.45) };
+    back.0 = if launcher.at_title { Color::NONE } else { Color::srgba(0.0, 0.0, 0.0, 0.6) };
     let mut choices = Vec::new();
     if let Some(sketch) = &wanted {
-        build(&mut commands, root, sketch, &mut choices);
+        build(&mut commands, root, sketch, &art, &mut choices);
         if launcher.focus.is_none_or(|focus| !choices.contains(&focus)) {
             launcher.focus = sketch.first.filter(|first| choices.contains(first)).or(choices.first().copied());
         }
@@ -1340,166 +1509,280 @@ fn show(
     *drawn = wanted;
 }
 
-fn build(commands: &mut Commands, root: Entity, sketch: &Sketch, choices: &mut Vec<Ask>) {
-    if sketch.title {
-        // Over the open sky, or whatever is there: a shadow keeps it apart.
-        let shadow = TextShadow { offset: Vec2::splat(3.0), color: Color::srgba(0.0, 0.0, 0.0, 0.65) };
-        commands.spawn((
-            Text::new("LOGISTICALLY"),
-            TextFont::from_font_size(68.0),
-            TextColor(palette::PAPER),
-            TextLayout::no_wrap(),
-            shadow,
-            Pickable::IGNORE,
-            ChildOf(root),
-        ));
-        commands.spawn((
-            Text::new("A railway company, and the country it opens up"),
-            TextFont::from_font_size(18.0),
-            TextColor(palette::PAPER),
-            TextLayout::no_wrap(),
-            TextShadow { offset: Vec2::splat(1.5), ..shadow },
-            Node { margin: UiRect::bottom(px(22)), ..default() },
-            Pickable::IGNORE,
-            ChildOf(root),
-        ));
+fn build(commands: &mut Commands, root: Entity, sketch: &Sketch, art: &theme::Art, choices: &mut Vec<Ask>) {
+    if let Some(size) = sketch.masthead {
+        masthead(commands, root, size, art);
         commands.spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: px(16),
                 bottom: px(16),
-                padding: UiRect::axes(px(10), px(4)),
-                border_radius: BorderRadius::all(px(4)),
+                padding: UiRect::axes(px(8), px(2)),
+                border_radius: BorderRadius::all(px(theme::CORNER)),
                 ..default()
             },
-            BackgroundColor(palette::LABEL),
-            children![(Text::new(&sketch.corner), TextFont::from_font_size(SMALL), TextColor(palette::PAPER))],
+            BackgroundColor(palette::LABEL.with_alpha(0.5)),
+            children![(Text::new(&sketch.corner), theme::words(palette::TINY), TextColor(palette::QUIET))],
             ChildOf(root),
         ));
     }
     // Over a game the names of places would show through it, behind its own words.
-    let shade = if sketch.title { 0.88 } else { 0.98 };
-    let panel = commands
-        .spawn((
-            Node {
-                width: px(sketch.width),
-                padding: UiRect::all(px(22)),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: px(10),
-                border_radius: BorderRadius::all(px(6)),
-                ..default()
-            },
-            BackgroundColor(palette::SHADE.with_alpha(shade)),
-            ChildOf(root),
-        ))
-        .id();
+    let shade = if sketch.masthead.is_some() { 0.97 } else { 1.0 };
+    let edge = theme::panel_node(Node { width: px(sketch.width), flex_shrink: 0.0, ..default() });
+    let edge = Node { padding: UiRect::all(px(PAGE_INSET)), ..edge };
+    let edge = commands.spawn((edge, theme::panel(), ChildOf(root))).insert(BackgroundColor(palette::SOLID.with_alpha(shade))).id();
+    // A second line inside the edge, as on a share certificate.
+    let page = Node {
+        width: percent(100),
+        padding: UiRect::all(px(PAGE_PAD)),
+        border: UiRect::all(px(theme::EDGE)),
+        border_radius: BorderRadius::all(px(theme::CORNER)),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        row_gap: px(PAGE_GAP),
+        ..default()
+    };
+    let page = commands.spawn((page, BorderColor::all(palette::BRASS.with_alpha(0.55)), ChildOf(edge))).id();
+    // Going back is never what a page leads with, though Enter may do it.
+    let lead = sketch.first.filter(|first| *first != Ask::Back);
     for item in &sketch.items {
-        put(commands, panel, item, choices);
+        put(commands, page, item, lead, choices);
     }
 }
 
-fn put(commands: &mut Commands, into: Entity, item: &Item, choices: &mut Vec<Ask>) {
-    match item {
-        Item::Text { words, size, colour } => {
-            commands.spawn((Text::new(words), TextFont::from_font_size(*size), TextColor(*colour), ChildOf(into)));
+/// The game's name between brass rules, and on the title screen the emblem over it and
+/// what it is about under it. Without the emblem's picture the name stands alone.
+fn masthead(commands: &mut Commands, root: Entity, size: Masthead, art: &theme::Art) {
+    let (height, below) = match size {
+        Masthead::Full => (MASTHEAD, 26.0),
+        Masthead::Small => (MASTHEAD_SMALL, 14.0),
+    };
+    let rule = |node: Node| {
+        // Dark along its foot, or it would be lost against a pale sky.
+        let shadow = BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.55), px(0), px(1), px(0), px(4));
+        (Node { height: px(2), ..node }, BackgroundColor(palette::BRASS), shadow, Pickable::IGNORE)
+    };
+    let column = Node {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        row_gap: px(height * 0.06),
+        margin: UiRect::bottom(px(below)),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let column = commands.spawn((column, Pickable::IGNORE, ChildOf(root))).id();
+    if let Some(emblem) = art.emblem(EMBLEM).filter(|_| size == Masthead::Full) {
+        commands.spawn((emblem, ChildOf(column)));
+    }
+    commands.spawn((rule(Node { width: percent(100), ..default() }), ChildOf(column)));
+    let spacing = height * MASTHEAD_SPACING;
+    // Room is left after the last letter as after the others, and as much goes before the first.
+    let name = Node { padding: UiRect::left(px(spacing)), ..default() };
+    let name = commands.spawn((name, Pickable::IGNORE, ChildOf(column))).id();
+    let set = |colour: Color| {
+        let letters = (Text::new("LOGISTICALLY"), theme::poster(height), LetterSpacing::Px(spacing));
+        (letters, TextColor(colour), TextLayout::no_wrap(), Pickable::IGNORE)
+    };
+    soften(height * 0.05, |at, colour| {
+        let node = Node { position_type: PositionType::Absolute, left: px(spacing + at.x), top: px(at.y), ..default() };
+        commands.spawn((set(colour), node, ChildOf(name)));
+    });
+    commands.spawn((set(palette::PAPER), ChildOf(name)));
+    if size == Masthead::Small {
+        commands.spawn((rule(Node { width: percent(100), ..default() }), ChildOf(column)));
+        return;
+    }
+    let foot = Node { width: percent(100), column_gap: px(16), align_items: AlignItems::Center, ..default() };
+    let foot = commands.spawn((foot, Pickable::IGNORE, ChildOf(column))).id();
+    let side = Node { flex_grow: 1.0, flex_basis: px(0), ..default() };
+    commands.spawn((rule(side.clone()), ChildOf(foot)));
+    let tagline = commands.spawn((Node::default(), Pickable::IGNORE, ChildOf(foot))).id();
+    let set = |colour: Color| {
+        let words = (Text::new("A railway company, and the country it opens up"), theme::aside(TAGLINE));
+        (words, TextColor(colour), TextLayout::no_wrap(), Pickable::IGNORE)
+    };
+    soften(1.5, |at, colour| {
+        let node = Node { position_type: PositionType::Absolute, left: px(at.x), top: px(at.y), ..default() };
+        commands.spawn((set(colour), node, ChildOf(tagline)));
+    });
+    commands.spawn((set(palette::PAPER), ChildOf(tagline)));
+    commands.spawn((rule(side), ChildOf(foot)));
+}
+
+/// Lays the soft shadow under words that stand over the open country. The engine's own
+/// shadow has a hard edge, so this is many faint copies of the words, a little apart.
+fn soften(reach: f32, mut lay: impl FnMut(Vec2, Color)) {
+    for (out, faint) in [(1.0, 0.07), (0.5, 0.12)] {
+        for turn in 0..8 {
+            let round = Vec2::from_angle(std::f32::consts::TAU * turn as f32 / 8.0);
+            lay((round * out + Vec2::Y * 0.5) * reach, Color::srgba(0.0, 0.0, 0.0, faint));
         }
-        Item::Button { label, ask, width } => {
+    }
+}
+
+fn put(commands: &mut Commands, into: Entity, item: &Item, lead: Option<Ask>, choices: &mut Vec<Ask>) {
+    let mut fill = |commands: &mut Commands, node: Entity, items: &[Item]| {
+        items.iter().for_each(|item| put(commands, node, item, lead, choices));
+    };
+    // Groups and their rules take the whole width there is.
+    let across = Node { width: percent(100), align_items: AlignItems::Center, ..default() };
+    match item {
+        Item::Text { words, face, size, colour, justify } => {
+            let font = match face {
+                Face::Words => theme::words(*size),
+                Face::Strong => theme::strong(*size),
+                Face::Display => theme::display(*size),
+                Face::Aside => theme::aside(*size),
+            };
+            commands.spawn((Text::new(words), font, TextColor(*colour), TextLayout::justify(*justify), ChildOf(into)));
+        }
+        Item::Caption(words) => {
+            let line = commands.spawn((Node { column_gap: px(10), margin: UiRect::top(px(6)), ..across }, ChildOf(into))).id();
+            commands.spawn((theme::caption(words), ChildOf(line)));
+            commands.spawn((theme::hairline(), ChildOf(line)));
+        }
+        Item::DoubleRule => {
+            commands.spawn((theme::double_rule(), ChildOf(into)));
+        }
+        Item::Hairline => {
+            let line = Node { margin: UiRect::vertical(px(4)), ..across };
+            commands.spawn((line, ChildOf(into), children![theme::hairline()]));
+        }
+        Item::Button { label, note, ask, cut } => {
+            let (width, down, font) = match cut {
+                Cut::Fit => (auto(), 5.0, theme::words(palette::BODY)),
+                Cut::Share => (percent(100), 5.0, theme::words(palette::BODY)),
+                Cut::Menu => (percent(100), 8.0, theme::display(MENU_LINE)),
+            };
             let node = Node {
-                width: width.map_or(auto(), px),
-                padding: UiRect::axes(px(14), px(if width.is_some() { 9 } else { 6 })),
-                justify_content: JustifyContent::Center,
-                border_radius: BorderRadius::all(px(4)),
+                width,
+                flex_direction: FlexDirection::Column,
+                // One as wide as its row gives way to those beside it.
+                flex_shrink: if *cut == Cut::Fit { 0.0 } else { 1.0 },
+                ..theme::button_node(14.0, down)
+            };
+            let knob = Knob { lead: ask.is_some() && *ask == lead, chosen: false };
+            // Dark words on brass look thinner than pale ones on green, so they are cut heavier.
+            let font = if knob.lead { font.with_font_weight(FontWeight::BOLD) } else { font };
+            let ink = TextColor(knob.ink(ask.is_none()));
+            let mut button = commands.spawn((node, knob.dress(ask.is_none()), ChildOf(into)));
+            if let Some(ask) = ask {
+                choices.push(*ask);
+                button.insert((Outline::new(px(2), px(2), Color::NONE), Press(Act::Launcher(*ask)), Choice(*ask)));
+            }
+            // The label comes first: a script finds the button by it.
+            button.with_child((Text::new(label), font, ink, TextLayout::no_wrap(), Pickable::IGNORE));
+            if let Some(note) = note {
+                button.with_child((Text::new(note), theme::words(palette::SMALL), ink, TextLayout::no_wrap(), Pickable::IGNORE));
+            }
+        }
+        Item::Field { words, caret, width } => {
+            let node = Node {
+                width: width.map_or(percent(100), px),
+                min_height: px(palette::BODY * 2.0),
+                padding: UiRect::axes(px(10), px(4)),
+                border: UiRect::all(px(theme::EDGE)),
+                border_radius: BorderRadius::all(px(theme::CORNER)),
+                align_items: AlignItems::Center,
+                column_gap: px(1),
+                overflow: Overflow::clip(),
                 flex_shrink: 0.0,
                 ..default()
             };
-            let words = |colour: Color| {
-                let size = if width.is_some() { 17.0 } else { BODY };
-                (Text::new(label), TextFont::from_font_size(size), TextColor(colour), TextLayout::no_wrap(), Pickable::IGNORE)
-            };
-            match ask {
-                Some(ask) => {
-                    choices.push(*ask);
-                    commands.spawn((
-                        node,
-                        BackgroundColor(palette::BUTTON),
-                        Outline::new(px(2), px(0), Color::NONE),
-                        Hovered::default(),
-                        Press(Act::Launcher(*ask)),
-                        Choice(*ask),
-                        ChildOf(into),
-                        children![words(palette::PAPER)],
-                    ));
-                }
-                None => {
-                    let faint = palette::BUTTON.with_alpha(0.35);
-                    commands.spawn((node, BackgroundColor(faint), ChildOf(into), children![words(palette::QUIET.with_alpha(0.55))]));
-                }
+            let field = commands.spawn((node, BackgroundColor(palette::WELL), BorderColor::all(palette::EDGE), ChildOf(into))).id();
+            let words = (Text::new(words), theme::strong(palette::BODY), TextColor(palette::PAPER), TextLayout::no_wrap());
+            commands.spawn((words, ChildOf(field)));
+            if *caret {
+                let node = Node { width: px(2), height: px(palette::BODY * 1.2), flex_shrink: 0.0, ..default() };
+                commands.spawn((node, BackgroundColor(palette::BRASS_LIT), ChildOf(field)));
             }
         }
-        Item::Field { words, width } => {
-            commands.spawn((
-                Node {
-                    width: px(*width),
-                    padding: UiRect::axes(px(10), px(6)),
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(3)),
-                    overflow: Overflow::clip(),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
-                BorderColor::all(palette::QUIET),
-                ChildOf(into),
-                children![(Text::new(words), TextFont::from_font_size(BODY), TextColor(palette::PAPER), TextLayout::no_wrap())],
-            ));
+        Item::Ledger(figures) => {
+            let line = Node { justify_content: JustifyContent::SpaceBetween, ..across };
+            let line = commands.spawn((line, ChildOf(into))).id();
+            for (name, figure) in figures {
+                let node = Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() };
+                let figure = (Text::new(figure), theme::strong(palette::BODY), TextColor(palette::PAPER), TextLayout::no_wrap());
+                commands.spawn((node, ChildOf(line), children![theme::caption(name), figure]));
+            }
         }
         Item::Row(items) => {
-            let row = commands
-                .spawn((Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }, ChildOf(into)))
-                .id();
-            items.iter().for_each(|item| put(commands, row, item, choices));
+            let row = Node { column_gap: px(10), align_items: AlignItems::Center, ..default() };
+            let row = commands.spawn((row, ChildOf(into))).id();
+            fill(commands, row, items);
         }
-        Item::Entry(words, buttons) => {
+        Item::Share(items) => {
+            let row = Node { column_gap: px(10), align_items: AlignItems::Stretch, ..across };
+            let row = commands.spawn((row, ChildOf(into))).id();
+            fill(commands, row, items);
+        }
+        Item::Bed(items) => {
+            let bed = commands.spawn((theme::bed(), ChildOf(into))).id();
+            fill(commands, bed, items);
+        }
+        Item::Ends(left, right) => {
+            let line = Node { justify_content: JustifyContent::SpaceBetween, ..across };
+            let line = commands.spawn((line, ChildOf(into))).id();
+            for items in [left, right] {
+                let end = Node { column_gap: px(10), align_items: AlignItems::Center, ..default() };
+                let end = commands.spawn((end, ChildOf(line))).id();
+                fill(commands, end, items);
+            }
+        }
+        Item::Entry { words, choices, load } => {
+            let line = Node {
+                min_height: px(ENTRY),
+                padding: UiRect::axes(px(12), px(6)),
+                column_gap: px(16),
+                justify_content: JustifyContent::SpaceBetween,
+                border: UiRect::all(px(theme::EDGE)),
+                border_radius: BorderRadius::all(px(theme::CORNER)),
+                ..across
+            };
             let line = commands
-                .spawn((
-                    Node {
-                        width: percent(100),
-                        padding: UiRect::axes(px(12), px(6)),
-                        column_gap: px(16),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(px(4)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.05)),
-                    ChildOf(into),
-                ))
+                .spawn((line, BackgroundColor(palette::WELL), BorderColor::all(palette::RULE), Line(*load), ChildOf(into)))
                 .id();
             let left = Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, row_gap: px(2), ..default() };
             let left = commands.spawn((left, ChildOf(line))).id();
             let right = Node { column_gap: px(8), align_items: AlignItems::Center, flex_shrink: 0.0, ..default() };
             let right = commands.spawn((right, ChildOf(line))).id();
-            words.iter().for_each(|item| put(commands, left, item, choices));
-            buttons.iter().for_each(|item| put(commands, right, item, choices));
+            fill(commands, left, words);
+            fill(commands, right, choices);
         }
-        Item::Column { items, width, gap } => {
+        Item::Column { items, gap, least } => {
             let node = Node {
-                width: width.map_or(auto(), px),
+                width: percent(100),
+                min_width: px(0),
+                min_height: px(*least),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexStart,
                 row_gap: px(*gap),
-                margin: UiRect::left(px(12)),
                 ..default()
             };
             let column = commands.spawn((node, ChildOf(into))).id();
-            items.iter().for_each(|item| put(commands, column, item, choices));
+            fill(commands, column, items);
         }
-        Item::Map { picture, names } => {
+        Item::Spring => {
+            commands.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(into)));
+        }
+        Item::Map { picture, names, party } => {
+            // Framed, with a mount between the picture and the brass.
+            let frame = Node {
+                padding: UiRect::all(px(4)),
+                border: UiRect::all(px(theme::EDGE)),
+                margin: UiRect::right(px(14)),
+                align_self: AlignSelf::Center,
+                flex_shrink: 0.0,
+                ..default()
+            };
+            let frame = commands.spawn((frame, BackgroundColor(palette::WELL), BorderColor::all(palette::BRASS), ChildOf(into))).id();
             let node = Node { width: px(MAP), height: px(MAP), flex_shrink: 0.0, ..default() };
-            let mut map = commands.spawn((node, BackgroundColor(Color::srgb(0.13, 0.17, 0.20)), ChildOf(into)));
+            let mut map = commands.spawn((node, BackgroundColor(Color::srgb(0.13, 0.17, 0.20)), ChildOf(frame)));
             if let Some(picture) = picture {
                 map.insert(ImageNode::new(picture.clone()));
+                if let Some(party) = party {
+                    map.insert(surveying::AtWork::new(party.clone()));
+                }
             }
             let map = map.id();
             for (spot, name, province) in names {
@@ -1510,11 +1793,13 @@ fn put(commands: &mut Commands, into: Entity, item: &Item, choices: &mut Vec<Ask
     }
 }
 
-/// Rings the button Enter would press. The pointer moves it as the arrows do.
+/// Rings the button Enter would press, and lights the saved game it would load. The
+/// pointer moves it as the arrows do.
 fn mark(
     mut launcher: ResMut<Launcher>,
     pointed: Query<(&Hovered, &Choice), Changed<Hovered>>,
     mut buttons: Query<(&Choice, &mut Outline)>,
+    mut lines: Query<(&Line, &mut BackgroundColor)>,
 ) {
     for (hovered, Choice(ask)) in &pointed {
         if hovered.get() {
@@ -1522,9 +1807,15 @@ fn mark(
         }
     }
     for (Choice(ask), mut outline) in &mut buttons {
-        let colour = if launcher.focus == Some(*ask) { palette::PLAN } else { Color::NONE };
+        let colour = if launcher.focus == Some(*ask) { palette::BRASS_LIT } else { Color::NONE };
         if outline.color != colour {
             outline.color = colour;
+        }
+    }
+    for (Line(ask), mut ground) in &mut lines {
+        let colour = if launcher.focus == Some(*ask) { palette::CHOSEN } else { palette::WELL };
+        if ground.0 != colour {
+            ground.0 = colour;
         }
     }
 }
@@ -1642,13 +1933,18 @@ mod tests {
         for item in items {
             match item {
                 Item::Text { words: text, .. } | Item::Field { words: text, .. } => *words += &format!("{text}\n"),
-                Item::Button { ask, .. } => asks.extend(ask),
-                Item::Row(items) | Item::Column { items, .. } => read(items, asks, words),
-                Item::Entry(left, right) => {
+                Item::Button { ask, note, .. } => {
+                    asks.extend(ask);
+                    *words += &format!("{}\n", note.as_deref().unwrap_or_default());
+                }
+                Item::Row(items) | Item::Share(items) | Item::Bed(items) | Item::Column { items, .. } => read(items, asks, words),
+                Item::Ends(left, right) | Item::Entry { words: left, choices: right, .. } => {
                     read(left, asks, words);
                     read(right, asks, words);
                 }
-                Item::Map { .. } => {}
+                Item::Caption(text) => *words += &format!("{text}\n"),
+                Item::Ledger(figures) => figures.iter().for_each(|(name, figure)| *words += &format!("{name} {figure}\n")),
+                Item::DoubleRule | Item::Hairline | Item::Spring | Item::Map { .. } => {}
             }
         }
     }

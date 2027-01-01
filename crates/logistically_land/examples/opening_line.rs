@@ -152,7 +152,7 @@ fn clearing_and_rock() {
     let (mut without, _) = world(1, Some(WorkPattern::DAY_SHIFT), 0);
     let mut rules = *without.cover.rules();
     let c = &mut rules.clearing;
-    (c.fell, c.haul, c.grub) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+    (c.fell, c.haul, c.grub) = Default::default();
     (c.hole_per_metre3, c.fire, c.muck, c.powder, c.steel) = (0.0, 0.0, 0.0, 0.0, 0.0);
     let deep = GeologyRules { thin: 1e3, ordinary: 1e3, lowland: 1e3, valley: 1e3, ..*without.cover.geology().rules() };
     without.cover = Cover::with_rules(1870, rules, deep);

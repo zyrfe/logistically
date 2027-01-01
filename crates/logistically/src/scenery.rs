@@ -272,7 +272,7 @@ fn pitch(sim: &Sim, head: &Railhead, whole: bool, stand: &mut dyn FnMut(&str, Po
                         let p = at + along * u * CAMP_LENGTH / 2.0 + side * v * CAMP_DEPTH / 2.0;
                         let ground = world.terrain.height_at(p.x, p.y);
                         range = (range.0.min(ground), range.1.max(ground));
-                        trees = trees.max(wooded(&world.terrain, p));
+                        trees = trees.max(wooded(world, p));
                         spoilt |= is_worked(&world.terrain, p)
                             || world.track_near(p, 16.0).is_some()
                             || taken.iter().any(|(centre, radius)| centre.distance(p) < radius + 4.0);

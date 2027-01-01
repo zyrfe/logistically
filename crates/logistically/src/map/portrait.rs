@@ -25,9 +25,8 @@ pub struct Portrait {
     pub has_home: bool,
 }
 
-/// Paints a country over a square picture of its relief, to be shown so many points across, with a ring round
-/// the place the company begins.
-pub fn paint(view: CountryView, relief: &[u8], home: Option<&HomeChoice>, points: f32) -> Portrait {
+/// A square picture of relief made larger, so that what is painted over it is fine enough.
+pub fn enlarged(relief: &[u8]) -> Canvas {
     const FINER: usize = 2;
     let small = (relief.len() / 4).isqrt();
     let side = small * FINER;
@@ -47,12 +46,21 @@ pub fn paint(view: CountryView, relief: &[u8], home: Option<&HomeChoice>, points
             }
         }
     }
+    canvas
+}
+
+/// Paints a country over a square picture of its relief, to be shown so many points across, with a ring round
+/// the place the company begins.
+pub fn paint(view: CountryView, relief: &[u8], home: Option<&HomeChoice>, points: f32) -> Portrait {
+    let mut canvas = enlarged(relief);
+    let side = canvas.width;
     let chart = Chart::of_view(Arc::new(view));
     let size = Vec2::splat(side as f32);
     let scale = side as f32 / points;
     canvas.scale = scale;
     let scene = Scene {
         sim: None,
+        snow: None,
         ground: None,
         sites: &[],
         towns: &[],
@@ -63,6 +71,7 @@ pub fn paint(view: CountryView, relief: &[u8], home: Option<&HomeChoice>, points
         size,
         scale,
         small: true,
+        forest: false,
     };
     country::paint_water(&scene, &mut canvas);
     country::paint_borders(&scene, &mut canvas);

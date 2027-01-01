@@ -79,6 +79,11 @@ fn plan_line(sim: &mut Simulation, target: DVec2) -> Result<ProjectId, String> {
 
 /// Plays the opening and the rest of the year, telling `say` what is done.
 pub fn play(sim: &mut Simulation, say: &mut dyn FnMut(&Simulation, String)) -> FirstYear {
+    play_with(sim, GANGS, say)
+}
+
+/// The same with so many contract gangs beside the company's own.
+pub fn play_with(sim: &mut Simulation, contract_gangs: usize, say: &mut dyn FnMut(&Simulation, String)) -> FirstYear {
     let start = sim.now();
     let year = sim.calendar().date(start).year;
     let home = sim.home();
@@ -134,7 +139,7 @@ pub fn play(sim: &mut Simulation, say: &mut dyn FnMut(&Simulation, String)) -> F
         }
         Err(why) => say(sim, format!("There was nobody to deal with: {why}")),
     }
-    hire_gangs(sim, GANGS);
+    hire_gangs(sim, contract_gangs);
     let gangs: Vec<GangId> = sim.land.gangs().iter().map(|g| g.id).collect();
     sim.land.assign_gangs(project, &gangs);
     let cost = sim.estimate_project(project).expect("it is planned").cost();

@@ -104,3 +104,26 @@ the goals and axioms the owner has set, the crate map, and the simulation's conv
 - In the game crate nothing is given a raw `Transform` from a world position: spawn with
   a `Pose` and draw lines with a `Pencil` (`origin.rs`), so the floating origin can move
   them. The log warns of a root model or mesh spawned without a `Pose`.
+- `zoom:D:FRAMES` moves the camera's distance to D metres over that many frames and then
+  logs how long the frames took, the slowest of them and what each was spent on
+  (`pace.rs`; `crate::pace::Timed::new("name")` at the top of a system puts it in that
+  account). `--do "wait:120,zoom:400000:300,zoom:1400:300"` with `--speed paused` is the
+  usual measure of a zoom out and back. A hidden run draws as fast as it can, so its
+  times are the work done, not the display's rate; measure on a quiet machine.
+- Every panel takes its look from `theme.rs` (typefaces, panels, rules, captions, key
+  caps, the pictograms and emblem) and `palette.rs` (colours and sizes); a button is a
+  `ui::Knob`, which says whether it is chosen, leads or is off. A panel picks no colour,
+  typeface or size of its own, and describes itself in `table::Part`s or `sheet::Block`s
+  where it can. `docs/DESIGN.md` says what brass is kept for. The label of a button is
+  its first child `Text`: `press:WORDS` finds it that way, so pictures and key caps go
+  beside it, not before it as text.
+- `python3 tools/ui/slice_icons.py SHEET.png assets/ui/icons.png PREVIEW.png` cuts a
+  sheet of 18 pictograms (6 by 3, transparent ground) into the strip the toolbar draws
+  from, in the order of `theme::Glyph`; it needs pillow, numpy and scipy.
+- A country has forest (`logistically_land/src/forest.rs`); a bare game keeps the old
+  scattered woods. `look:biome:NAME` goes to the place nearest home of a kind of country
+  (`northern`, `boreal`, `muskeg`, `marsh`, `southern`, `cypressswamp`, `tallconifer`,
+  `savanna`, `prairie`, `riverside`, `chaparral`, `juniper`), `fell:HECTARES` fells that
+  much forest round the pointer at once, and `pan:E:S:FRAMES` moves the camera over that
+  many frames and logs how long they took, as `zoom:` does. The Forest tab of the Industry
+  report (`key:I,press:Forest`) says what has been cut and by whom.

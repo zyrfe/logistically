@@ -12,7 +12,6 @@ use crate::{
     camera::Rig,
     origin::{Pattern, Pose, flat, spot},
     sim::Sim,
-    terrain_view::woods,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -260,6 +259,7 @@ fn find_insulators(
 
 /// Surveys the line afresh when the track, the towns or the works have changed.
 fn look(time: Res<Time>, sim: Res<Sim>, mut lineside: ResMut<Lineside>) {
+    let _timed = crate::pace::Timed::new("lineside");
     let now = time.elapsed_secs();
     if now < lineside.next {
         return;
@@ -1017,7 +1017,7 @@ fn section_houses(survey: &Survey, world: &World, stretch: &Stretch, things: &mu
                     && range.0 > 2.0
                     && (range.0 - spot.formation).abs() < SECTION_STEP
                     && (range.1 - spot.formation).abs() < SECTION_STEP;
-                let clear = level && wooded(&world.terrain, at) < 0.1 && survey.is_clear(at, SECTION_ASIDE - 3.0, 12.0);
+                let clear = level && wooded(world, at) < 0.1 && survey.is_clear(at, SECTION_ASIDE - 3.0, 12.0);
                 clear.then_some((spot, out, at))
             });
             let Some((spot, out, at)) = found else { continue };
@@ -1033,9 +1033,10 @@ fn section_houses(survey: &Survey, world: &World, stretch: &Stretch, things: &mu
 }
 
 /// How thickly wooded the ground is at a point, 0 to 1.
-pub fn wooded(terrain: &Terrain, at: DVec2) -> f32 {
-    let slope = terrain.slope(at.x, at.y, 6.0);
-    woods(at.x, at.y, terrain.height_at(at.x, at.y), 1.0 - 1.0 / (1.0 + slope * slope).sqrt())
+pub fn wooded(world: &World, at: DVec2) -> f32 {
+    let slope = world.terrain.slope(at.x, at.y, 6.0);
+    let (height, steepness) = (world.terrain.height_at(at.x, at.y), 1.0 - 1.0 / (1.0 + slope * slope).sqrt());
+    world.cover.woodland().stand_at(at.x, at.y, height, steepness).canopy
 }
 
 /// The stretch of an edge that is still only a line of stakes: not reached by the rails
@@ -1098,6 +1099,7 @@ fn dress(
     mut meshes: ResMut<Assets<Mesh>>,
     mut lineside: ResMut<Lineside>,
 ) {
+    let _timed = crate::pace::Timed::new("lineside");
     let lineside = &mut *lineside;
     if lineside.survey.stamp == 0 || lineside.insulators.is_none() {
         return;

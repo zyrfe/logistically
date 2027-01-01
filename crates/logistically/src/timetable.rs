@@ -4,9 +4,11 @@
 //! shows its answers.
 use crate::{
     diagram,
-    inspect::Selection,
+    inspect::{Selection, capital},
     served::Served,
+    sheet::{Tone, Words},
     sim::Sim,
+    table::{Button, Part},
     ui::{Act, Pick},
 };
 use bevy::prelude::*;
@@ -23,7 +25,7 @@ const AT_FIRST: u32 = 2;
 /// The latest turns told of on the page.
 const TURNS_TOLD: usize = 3;
 /// Meetings and conflicts told of in each list, before the rest are only counted: a few
-/// lines each, as the page must fit on the screen with its buttons.
+/// lines each, so that the page is not a long one.
 const TOLD: usize = 2;
 /// The same for what would come of the times asked for.
 const TOLD_OF_WANTED: usize = 3;
@@ -68,6 +70,11 @@ impl Default for Form {
 }
 
 impl Form {
+    /// Whether the page is open, for whichever train it is.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// The form filled in with what a train does already, as nearly as it can say it.
     fn of(train: TrainId, timetable: Option<&Timetable>) -> Form {
         let blank = Form { open: Some(train), ..default() };
@@ -141,6 +148,8 @@ pub fn act(ask: Ask, form: &mut Form, sim: &mut Sim) -> Option<String> {
         Ask::Times(n) => form.times = n,
         Ask::More => form.times = (form.times + 1).min(MOST),
         Ask::Fewer => form.times = form.times.saturating_sub(1).max(1),
+        // Pressed again, what is chosen already changes nothing.
+        Ask::ByWeek(by_week) if by_week == form.by_week => {}
         Ask::ByWeek(by_week) => {
             form.by_week = by_week;
             form.times = AT_FIRST;
@@ -181,192 +190,237 @@ pub fn act(ask: Ask, form: &mut Form, sim: &mut Sim) -> Option<String> {
     None
 }
 
-/// The lines a train's own card gives its timetable. Nothing for a train with no route.
-pub fn summary(sim: &Sim, train: TrainId) -> String {
+/// What a train's own card says of its timetable, with the buttons for it. Nothing for a
+/// train with no route.
+pub fn summary(sim: &Sim, train: TrainId) -> Vec<Part> {
     let Some(service) = sim.service_view(train) else {
-        return String::new();
+        return Vec::new();
     };
-    format!("\n\n{}", running(sim, &service))
+    let mut parts = vec![Part::Head("Its timetable".into())];
+    parts.extend(running(sim, &service));
+    parts.push(Part::Buttons(vec![Button::new("Timetable", Act::Timetable(Ask::Open(train))), diagram_button(train)]));
+    parts
 }
 
-/// The buttons a train's own card has for it.
-pub fn buttons(train: TrainId) -> [(String, Act); 2] {
-    [("Timetable".into(), Act::Timetable(Ask::Open(train))), diagram_button(train)]
-}
-
-fn diagram_button(train: TrainId) -> (String, Act) {
-    ("Line diagram".into(), Act::Diagram(diagram::Ask::Open(train)))
+fn diagram_button(train: TrainId) -> Button {
+    Button::new("Line diagram", Act::Diagram(diagram::Ask::Open(train)))
 }
 
 /// How it runs, when it is next out and how it has kept time.
-fn running(sim: &Sim, service: &ServiceView) -> String {
+fn running(sim: &Sim, service: &ServiceView) -> Vec<Part> {
     let (calendar, now) = (sim.calendar(), sim.now());
-    let mut out = match &service.timetable {
-        Some(_) => format!("Leaves at {}", service.runs),
-        None => format!("Runs {}", service.runs.to_lowercase()),
-    };
+    let mut facts = vec![match &service.timetable {
+        Some(_) => ("Leaves at".to_string(), Words::new(&service.runs)),
+        None => ("Runs".to_string(), Words::new(service.runs.to_lowercase())),
+    }];
     if !service.next.is_empty() {
-        let next: Vec<String> = service
-            .next
-            .iter()
-            .map(|&due| format!("{}{}", moment(&calendar, now, due), if due < now { " (late)" } else { "" }))
-            .collect();
-        out += &format!("\nNext out: {}", next.join(", "));
+        let mut next = Words::default();
+        for (i, &due) in service.next.iter().enumerate() {
+            next = next.then(format!("{}{}", if i == 0 { "" } else { ", " }, moment(&calendar, now, due)), Tone::Plain);
+            if due < now {
+                next = next.then(" (late)", Tone::Warn);
+            }
+        }
+        facts.push(("Next out".to_string(), next));
     }
+    let mut parts = vec![Part::Facts(facts)];
     if let Some(kept) = &service.punctuality {
-        out += &format!("\n{}", kept.words);
+        let tone = if kept.late + kept.dropped == 0 { Tone::Good } else { Tone::Plain };
+        parts.push(Part::Small(Words::toned(&kept.words, tone)));
     }
-    out
+    parts
 }
 
-/// The page itself, if it is open for this train: its words and its buttons.
-pub fn page(sim: &Sim, served: &Served, form: &Form, train: TrainId) -> Option<(String, Vec<(String, Act)>)> {
+/// The page, as the card shows it: buttons beside its name, what it says, and at the foot
+/// what gives the train the times asked for.
+pub struct TimesPage {
+    pub beside: Vec<Button>,
+    pub parts: Vec<Part>,
+    pub foot: Vec<Part>,
+}
+
+/// The page itself, if it is open for this train.
+pub fn page(sim: &Sim, served: &Served, form: &Form, train: TrainId) -> Option<TimesPage> {
     if form.open != Some(train) {
         return None;
     }
-    let ask = |label: &str, ask: Ask| (label.to_string(), Act::Timetable(ask));
+    let ask = |label: &str, ask: Ask| Button::new(label, Act::Timetable(ask));
+    let back = ask("Back", Ask::Back).tip("To the train's own card");
     let Some(service) = sim.service_view(train) else {
-        return Some(("It has no route to run. Set one first.".into(), vec![ask("Back", Ask::Back)]));
+        let none = Part::Small(Words::new("It has no route to run. Set one first."));
+        return Some(TimesPage { beside: vec![back], parts: vec![none], foot: Vec::new() });
     };
-    let mut body = running(sim, &service);
-    if let Some(turn) = service.turn_time {
-        body += &format!(
-            "\n\nA turn takes about {}: {} running and {} at stops. It then needs {} before the next.{}",
-            span_words(turn.away()),
-            span_words(turn.running),
-            span_words(turn.standing),
-            span_words(turn.turnround),
-            if turn.measured { "" } else { " Some of this is a guess until it has been round." }
-        );
-    }
+    let mut parts = running(sim, &service);
+
+    parts.push(Part::Head("Times wanted".into()));
+    parts.push(Part::Choices(vec![
+        ask("Count by the day", Ask::ByWeek(false)).chosen(!form.by_week),
+        ask("Count by the week", Ask::ByWeek(true)).chosen(form.by_week),
+    ]));
+    let unit = if form.by_week { "week" } else { "day" };
+    let often = if form.by_week { &WEEKLY[..] } else { &DAILY[..] };
+    parts.push(Part::Choices(
+        often.iter().map(|&n| ask(&format!("{n} a {unit}"), Ask::Times(n)).chosen(form.times == n)).collect(),
+    ));
+    parts.push(Part::Buttons(vec![
+        ask("+ One more", Ask::More).only_if(form.times < MOST, format!("{MOST} a {unit} is the most.")),
+        ask("- One fewer", Ask::Fewer).only_if(form.times > 1, format!("Once a {unit} is the fewest.")),
+    ]));
+    parts.push(Part::Choices(vec![
+        ask("Working days only", Ask::Sundays(false)).chosen(!form.sundays),
+        ask("Every day", Ask::Sundays(true)).chosen(form.sundays),
+    ]));
+    parts.push(Part::Choices(vec![
+        ask("Usual hours only", Ask::Night(false)).chosen(!form.night),
+        ask("Day and night", Ask::Night(true)).chosen(form.night),
+    ]));
+
+    // What would come of it, which stays in sight at the foot with the button for it.
+    let mut foot = vec![Part::Head("The times this gives".into())];
     let proposal = sim.propose_timetable(train, form.frequency(), form.days(), form.hours(sim));
+    let table = service.timetable.as_ref();
     // How it does now makes way for what is being asked for, once that is something else.
     // The same request can bring other times than it did, as turns and other trains change.
-    let table = service.timetable.as_ref();
-    if *form == Form::of(train, table) || proposal.as_ref().is_ok_and(|p| table == Some(&p.timetable)) {
-        body += &turns_told(sim, &service);
-        body += &booked(sim, &service);
-    }
-
-    body += &journeys(sim, served, train);
-    body += &format!("\n\nWANTED: {}", form.words(sim));
-    let mut actions = Vec::new();
-    let unit = if form.by_week { "week" } else { "day" };
-    for &n in if form.by_week { &WEEKLY[..] } else { &DAILY[..] } {
-        actions.push(ask(&format!("{n} a {unit}"), Ask::Times(n)));
-    }
-    actions.push(ask("+ One more", Ask::More));
-    actions.push(ask("- One fewer", Ask::Fewer));
-    actions.push(if form.by_week {
-        ask("Count by the day", Ask::ByWeek(false))
-    } else {
-        ask("Count by the week", Ask::ByWeek(true))
-    });
-    actions.push(if form.sundays {
-        ask("Working days only", Ask::Sundays(false))
-    } else {
-        ask("Every day", Ask::Sundays(true))
-    });
-    actions.push(if form.night {
-        ask("Usual hours only", Ask::Night(false))
-    } else {
-        ask("Day and night", Ask::Night(true))
-    });
+    let as_it_is = *form == Form::of(train, table) || proposal.as_ref().is_ok_and(|p| table == Some(&p.timetable));
+    let mut buttons = Vec::new();
+    let asked = Words::new(format!("{}.", capital(&form.words(sim))));
     match proposal {
-        Ok(proposal) if service.timetable.as_ref() == Some(&proposal.timetable) => {
-            body += "\nThat is the timetable it has.";
+        Ok(proposal) if table == Some(&proposal.timetable) => {
+            foot.push(Part::Small(asked.then("\nThat is the timetable it has.", Tone::Good)));
         }
         Ok(proposal) => {
-            body += &format!("\nIt would leave at {}.", proposal.timetable.words());
-            body += &list(&proposal.words, TOLD_OF_WANTED);
+            foot.push(Part::Small(asked.then(format!("\nIt would leave at {}.", proposal.timetable.words()), Tone::Plain)));
             if proposal.conflicts.is_empty() {
-                actions.push(ask("Set this timetable", Ask::Set(train)));
+                buttons.push(ask("Set this timetable", Ask::Set(train)).lead());
             } else {
-                body += &format!("\nIN THE WAY OF OTHERS:{}", conflicts(&proposal.conflicts, TOLD));
-                body += "\nChoose something else, or insist and let them hold each other up.";
-                actions.push(ask("Insist on these times", Ask::Insist(train)));
+                parts.push(Part::Head("In the way of others".into()));
+                parts.extend(conflicts(&proposal.conflicts, TOLD));
+                foot.push(Part::Small(Words::new("Some of these are in the way of other trains. Choose something else, or insist and let them hold each other up.")));
+                buttons.push(ask("Insist on these times", Ask::Insist(train)));
             }
+            parts.extend(paragraphs(&proposal.words, TOLD_OF_WANTED, Tone::Quiet));
         }
-        Err(why) => body += &format!("\nCANNOT BE DONE: {}", why.0),
+        Err(why) => {
+            foot.push(Part::Small(asked));
+            foot.push(Part::Warning(Words::new(format!("It cannot be done: {}", why.0))));
+        }
     }
-    if service.timetable.is_some() {
-        actions.push(ask("Run as often as it can", Ask::Clear(train)));
+    if table.is_some() {
+        buttons.push(ask("Run as often as it can", Ask::Clear(train)));
     }
-    actions.push(diagram_button(train));
-    actions.push(ask("Back", Ask::Back));
-    Some((body, actions))
+
+    if let Some(turn) = service.turn_time {
+        parts.push(Part::Head("A turn".into()));
+        let facts = [
+            ("Takes about", span_words(turn.away())),
+            ("Running", span_words(turn.running)),
+            ("At stops", span_words(turn.standing)),
+            ("Needed before the next", span_words(turn.turnround)),
+        ];
+        parts.push(Part::Facts(facts.map(|(name, long)| (name.to_string(), Words::new(long))).into()));
+        if !turn.measured {
+            parts.push(Part::Small(Words::toned("Some of this is a guess until it has been round.", Tone::Quiet)));
+        }
+    }
+    if as_it_is {
+        parts.extend(turns_told(sim, &service));
+        parts.extend(booked(sim, &service));
+    }
+    parts.extend(journeys(sim, served, train));
+    if !buttons.is_empty() {
+        foot.push(Part::Buttons(buttons));
+    }
+    Some(TimesPage { beside: vec![diagram_button(train), back], parts, foot })
 }
 
 /// What people make of the trains between the towns this one calls at, and what they would
 /// make of twice as many: what there is to gain by adding to them.
-fn journeys(sim: &Sim, served: &Served, train: TrainId) -> String {
+fn journeys(sim: &Sim, served: &Served, train: TrainId) -> Vec<Part> {
     let Some(view) = sim.train_view(train) else {
-        return String::new();
+        return Vec::new();
     };
     let calls = |station| view.stops.iter().any(|stop| Some(stop.terminal) == station);
     let towns: Vec<_> = sim.towns().into_iter().filter(|t| t.station.is_some() && calls(t.station)).map(|t| t.id).collect();
     let pairs = served.pairs(sim).into_iter().filter(|p| towns.contains(&p.from) && towns.contains(&p.to));
     let words: Vec<String> = pairs.map(|p| p.words).collect();
-    if words.is_empty() { String::new() } else { format!("\n\nTravellers:{}", list(&words, TOLD)) }
+    if words.is_empty() { Vec::new() } else { told("Travellers", &words) }
 }
 
 /// Where a train with a timetable meets others, what is in its way, and how much track it
 /// has booked, which is more than can be listed here and is on the line diagram.
-fn booked(sim: &Sim, service: &ServiceView) -> String {
+fn booked(sim: &Sim, service: &ServiceView) -> Vec<Part> {
     let Some(view) = sim.train_bookings(service.train) else {
-        return String::new();
+        return Vec::new();
     };
-    let mut out = String::new();
-    if !view.meetings.is_empty() {
-        out += &format!("\n\nMeets others:{}", list(&view.meetings, TOLD));
-    }
+    let mut parts = Vec::new();
     if !view.conflicts.is_empty() {
-        out += &format!("\n\nIN CONFLICT:{}", conflicts(&view.conflicts, TOLD));
+        parts.push(Part::Head("In conflict".into()));
+        parts.extend(conflicts(&view.conflicts, TOLD));
+    }
+    if !view.meetings.is_empty() {
+        parts.extend(told("Meets others", &view.meetings));
     }
     if !view.bookings.is_empty() {
-        out += &format!("\n\nIt has booked {} stretches of track: see the line diagram.", view.bookings.len());
+        let words = format!("It has booked {} stretches of track: see the line diagram.", view.bookings.len());
+        parts.push(Part::Small(Words::toned(words, Tone::Quiet)));
     }
-    out
+    parts
 }
 
 /// Conflicts as a list, with the cure for trains at rest told once after it.
-fn conflicts(found: &[logistically_sim::ConflictView], most: usize) -> String {
+fn conflicts(found: &[logistically_sim::ConflictView], most: usize) -> Vec<Part> {
     let what: Vec<String> = found.iter().map(|c| c.what.clone()).collect();
-    let mut out = list(&what, most);
+    let mut parts = vec![Part::Warning(Words::new(list(&what, most)))];
     if found.iter().any(|c| c.between_turns) {
-        out += "\n  A train stands at its first stop between turns. A second terminal beside that one, \
-                or a route that begins elsewhere, would keep them apart.";
+        let cure = "A train stands at its first stop between turns. A second terminal beside that one, \
+                    or a route that begins elsewhere, would keep them apart.";
+        parts.push(Part::Small(Words::toned(cure, Tone::Quiet)));
     }
-    out
+    parts
+}
+
+fn told(head: &str, lines: &[String]) -> Vec<Part> {
+    let mut parts = vec![Part::Head(head.into())];
+    parts.extend(paragraphs(lines, TOLD, Tone::Plain));
+    parts
+}
+
+/// The first few, each standing apart as it runs to several lines, and how many more.
+fn paragraphs(lines: &[String], most: usize, tone: Tone) -> Vec<Part> {
+    let mut parts: Vec<Part> = lines.iter().take(most).map(|line| Part::Small(Words::toned(line, tone))).collect();
+    if lines.len() > most {
+        parts.push(Part::Small(Words::toned(format!("and {} more", lines.len() - most), Tone::Quiet)));
+    }
+    parts
 }
 
 /// The first few lines, and how many more there are.
 fn list(lines: &[String], most: usize) -> String {
-    let mut out: String = lines.iter().take(most).map(|line| format!("\n  {line}")).collect();
+    let mut out = lines.iter().take(most).cloned().collect::<Vec<_>>().join("\n");
     if lines.len() > most {
-        out += &format!("\n  and {} more", lines.len() - most);
+        out += &format!("\nand {} more", lines.len() - most);
     }
     out
 }
 
 /// The last few turns it was booked to make, newest first.
-fn turns_told(sim: &Sim, service: &ServiceView) -> String {
+fn turns_told(sim: &Sim, service: &ServiceView) -> Vec<Part> {
     let (calendar, now) = (sim.calendar(), sim.now());
-    let mut out = String::new();
+    let mut facts = Vec::new();
     for turn in service.turns.iter().rev().filter(|turn| turn.booked.is_some()).take(TURNS_TOLD) {
         let Some(booked) = turn.booked else { continue };
-        let left = match turn.late {
-            Some(late) if late.0 >= Span::MINUTE.0 => format!("left {} late", span_words(late)),
-            _ => "left on time".to_string(),
+        let (left, tone) = match turn.late {
+            Some(late) if late.0 >= Span::MINUTE.0 => (format!("left {} late", span_words(late)), Tone::Warn),
+            _ => ("left on time".to_string(), Tone::Good),
         };
         let what = match turn.state {
-            TurnState::Dropped => "DID NOT RUN".to_string(),
-            TurnState::Running => format!("{left}, out now"),
-            TurnState::Finished => left,
+            TurnState::Dropped => Words::toned("did not run", Tone::Warn),
+            TurnState::Running => Words::toned(left, tone).then(", out now", Tone::Plain),
+            TurnState::Finished => Words::toned(left, tone),
         };
-        out += &format!("\n  {}: {what}", moment(&calendar, now, booked));
+        facts.push((moment(&calendar, now, booked), what));
     }
-    if out.is_empty() { out } else { format!("\n\nIts last turns:{out}") }
+    if facts.is_empty() { Vec::new() } else { vec![Part::Head("Its last turns".into()), Part::Facts(facts)] }
 }
 
 /// "Tue 06:00", with the date as well when it is not within days of now.
@@ -409,8 +463,8 @@ mod tests {
     #[test]
     fn a_long_list_is_cut_short_and_counted() {
         let lines: Vec<String> = (1..=5).map(|n| n.to_string()).collect();
-        assert_eq!(list(&lines[..3], 3), "\n  1\n  2\n  3");
-        assert_eq!(list(&lines, 3), "\n  1\n  2\n  3\n  and 2 more");
+        assert_eq!(list(&lines[..3], 3), "1\n2\n3");
+        assert_eq!(list(&lines, 3), "1\n2\n3\nand 2 more");
     }
 
     #[test]

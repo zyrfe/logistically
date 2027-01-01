@@ -5,6 +5,7 @@
 //!
 //! To add one, give [`Report`] another name and [`page`] the function that makes it.
 mod charters;
+mod forest;
 mod line;
 mod lists;
 mod money;
@@ -18,20 +19,22 @@ pub use news::{go_to, tone};
 
 use crate::{
     inspect::Selection,
-    palette,
     served::Served,
     shell::{Filling, Open, Shell, scrolling},
     sim::Sim,
+    sheet::{Tone, Words},
     table::{self, Button, Cell, Column, Line, Part, Sorted, Stack, Wide},
-    ui::{Act, panel_node},
+    ui::{Act, panel, panel_node},
 };
 use bevy::{platform::collections::HashMap, prelude::*};
 use logistically_sim::{NewsKind, Reckoning, WaterUser};
 
 /// Real seconds between looks at the simulation while a report is open.
 const EVERY: f32 = 1.0;
-/// The widest a report gets, in points: past this a line is long to follow across.
+/// The widest any report gets, in points: past this a line is long to follow across.
 const WIDEST: f32 = 1180.0;
+/// Points of a report's width that its edges, its padding and its scroll bar take.
+const ROUND: f32 = 44.0;
 /// Lines of a list shown at first, and how many more each time more are asked for.
 const LINES: usize = 40;
 
@@ -95,7 +98,7 @@ impl Report {
             Report::Money => "Income, balance sheet, cash flow, what each train and route earns, charters and land",
             Report::Trains => "Every train: where it is, what it does and what it earns",
             Report::Stations => "Every station: what waits there and how often a train calls; and who draws water, and from where",
-            Report::Industry => "Every business: what it makes, and what holds it back",
+            Report::Industry => "Every business: what it makes, and what holds it back; and what has been cut from the forest, and by whom",
             Report::Towns => "Every town: its people, its growth and what it lacks",
             Report::Building => "Construction projects and gangs, the upkeep of structures, and what has struck the line",
             Report::Contracts => "Terms waiting for an answer, aid on offer, and contracts signed",
@@ -104,11 +107,28 @@ impl Report {
         }
     }
 
+    /// How wide it gets, in points: as wide as its fullest page has use for, and the same
+    /// for every page, so that the buttons for them stay where they are.
+    fn wide(self, sim: &Sim) -> f32 {
+        match self {
+            Report::Money => money::wide(sim),
+            Report::Trains => 920.0,
+            Report::Stations => 1040.0,
+            Report::Industry => WIDEST,
+            Report::Towns => 1000.0,
+            Report::Building | Report::Contracts => 940.0,
+            Report::News => 860.0,
+            Report::Keys => 980.0,
+        }
+        .min(WIDEST)
+    }
+
     /// The pages it has, if more than one.
     fn tabs(self) -> &'static [&'static str] {
         match self {
             Report::Money => &["Overview", "Income statement", "Balance sheet", "Cash flow", "By train", "By route", "Charters and land"],
             Report::Stations => &["Stations", "Water"],
+            Report::Industry => &["Industry", "Forest"],
             Report::Building => &["Projects and gangs", "Structures", "Hazards"],
             _ => &[],
         }
@@ -252,7 +272,7 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
                 display: Display::None,
                 ..default()
             }),
-            BackgroundColor(palette::SOLID),
+            panel(),
         ))
         .id();
     commands.spawn((Head, Stack::default(), table::column(), ChildOf(panel)));
@@ -338,9 +358,10 @@ fn show(
     }
     *next = now + EVERY;
     panel.display = Display::Flex;
-    let wide = room.get(shell.left).map_or(WIDEST, |node| node.size.x * node.inverse_scale_factor).min(WIDEST);
+    let wide = room.get(shell.left).map_or(WIDEST, |node| node.size.x * node.inverse_scale_factor).min(report.wide(&sim));
+    panel.max_width = px(report.wide(&sim));
     let tab = desk.tab(report);
-    let view = View { sim: &sim, served: &served, desk: &desk, selection: &selection, report, tab, wide: wide - 60.0 };
+    let view = View { sim: &sim, served: &served, desk: &desk, selection: &selection, report, tab, wide: wide - ROUND };
     let (parts, sorted) = page(&view);
     let mut buttons: Vec<Button> = report
         .tabs()
@@ -370,6 +391,7 @@ fn page(view: &View) -> Made {
         (Report::Trains, _) => lists::trains(view),
         (Report::Stations, 1) => water::page(view),
         (Report::Stations, _) => lists::stations(view),
+        (Report::Industry, 1) => forest::page(view),
         (Report::Industry, _) => lists::industry(view),
         (Report::Towns, _) => lists::towns(view),
         (Report::Building, 1) => line::structures(view),
@@ -441,14 +463,21 @@ impl List {
     }
 }
 
+/// Something said aside, over or under a list, in the size of its letters.
+fn note(words: impl Into<String>) -> Part {
+    Part::Small(Words::toned(words, Tone::Quiet))
+}
+
 /// Said under a list that goes on, with a button for the rest of it.
 fn more(shown: usize, all: usize) -> Vec<Part> {
     if shown >= all {
         return Vec::new();
     }
     vec![
-        Part::quiet(format!("{shown} of {all} shown.")),
-        Part::Buttons(vec![Button::new("Show more", Act::Report(Ask::More))]),
+        Part::Row(
+            Words::toned(format!("{shown} of {all} shown."), Tone::Quiet),
+            vec![Button::new("Show more", Act::Report(Ask::More))],
+        ),
     ]
 }
 

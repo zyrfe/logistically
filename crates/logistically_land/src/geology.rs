@@ -234,7 +234,7 @@ impl Geology {
     }
 
     /// The rule for the depth of earth at a point of the grid.
-    fn soil(&self, site: &Site, x: f64, z: f64) -> f32 {
+    pub(crate) fn soil(&self, site: &Site, x: f64, z: f64) -> f32 {
         let r = &self.rules;
         let steep = smoothstep(r.steep.0, r.steep.1, site.slope());
         let high = smoothstep(r.high.0, r.high.1, site.height);

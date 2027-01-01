@@ -1,12 +1,13 @@
 //! Whose land a planned line takes and what threatens it: two parts of the tab that weighs
 //! the ways to build it, and what is drawn of them on the ground.
-use super::{Around, Dealing, Section, Ways, cannot, heading, offered, quiet};
+use super::{ADD_ROOM, Around, Dealing, Section, Ways, cannot, capital, offered};
 use crate::{
     palette,
     origin::{Pencil, spot},
     projects::{Ask, ask, metres},
-    sheet::{Block, Tone, Words},
+    sheet::{self, Block, Entry, Tone, Words},
     sim::Sim,
+    table::Column,
     tool::thousands,
 };
 use bevy::{
@@ -22,6 +23,8 @@ const DRIFTS_APART: f64 = 600.0;
 /// Metres between the points at which an outline is laid on the ground, and how far over it.
 const DRAPE: f64 = 40.0;
 const LIFT: f32 = 2.5;
+/// Points kept at the end of a line for the button that opens a hazard.
+const HAZARD_ROOM: f32 = 88.0;
 
 /// A hazard as the player picked it. The list changes with the plan, so it is found again
 /// by what it is and where.
@@ -155,19 +158,14 @@ pub fn counts(answer: &ProjectAnswer) -> (usize, usize) {
 pub fn unsurveyed(around: &Around) -> Vec<Block> {
     match &around.founding {
         Some(stage) => vec![
-            Block::Text(Words::toned(format!("The country is still being surveyed. {stage}"), Tone::Good)),
-            quiet("Whose land this is, and what threatens the line, are told of when it is done."),
+            Block::text(Words::toned(format!("The country is still being surveyed. {stage}"), Tone::Good)),
+            Block::quiet("Whose land this is, and what threatens the line, are told of when it is done."),
         ],
-        None => vec![Block::Row(
+        None => vec![Block::row(
             Words::new("The country has not been surveyed: nobody knows whose land this is, or what threatens the line."),
             vec![ask("Survey the country", Ask::Survey)],
         )],
     }
-}
-
-pub(super) fn capital(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
 }
 
 /// What more there is to say of one owner than their terms.
@@ -175,18 +173,17 @@ fn owner_details(claim: &ClaimView) -> Vec<Block> {
     let who = if claim.who.is_empty() { String::new() } else { format!("{}. ", claim.who) };
     let hectares = |area: f64| format!("{:.1} ha", area / 10_000.0);
     let left = match claim.left.len() {
-        0 => "nothing is left over".to_string(),
-        1 => format!("{} left in one piece", hectares(claim.left[0])),
+        0 => "nothing".to_string(),
+        1 => format!("{} in one piece", hectares(claim.left[0])),
         n => format!("cut into {n}, of {}", claim.left.iter().map(|a| hectares(*a)).collect::<Vec<_>>().join(" and ")),
     };
-    vec![quiet(&format!(
-        "  {who}{}\n  Holding worth {}. Wanted {}, worth {}; {left}; the rest loses {}.",
-        claim.came_by,
-        claim.worth,
-        hectares(claim.area),
-        claim.strip_worth,
-        claim.severance
-    ))]
+    let facts = vec![
+        ("Holding worth", Words::new(claim.worth.to_string())),
+        ("Wanted", Words::new(format!("{}, worth {}", hectares(claim.area), claim.strip_worth))),
+        ("Left over", Words::new(left)),
+        ("The rest loses", Words::new(claim.severance.to_string())),
+    ];
+    vec![Block::quiet(format!("{who}{}", claim.came_by)), Block::facts(facts)]
 }
 
 impl Ways {
@@ -238,7 +235,7 @@ impl Ways {
         };
         let Some((mut out, owners)) = dealing.blocks(sim, project, opens, details) else { return unsurveyed(around) };
         if dealing.view(project).is_some_and(|land| land.stops_at.is_some()) {
-            out.push(quiet("What the land costs is not in the cost above."));
+            out.push(Block::quiet("What the land costs is not in the cost above."));
         }
         let (wild, water) = (total(|l| l.unsurveyed), total(|l| l.water));
         let public: Vec<String> = [(wild, "in country nobody has surveyed"), (water, "over water")]
@@ -247,13 +244,13 @@ impl Ways {
             .map(|(length, what)| format!("{} {what}", metres(length)))
             .collect();
         if !public.is_empty() {
-            out.push(quiet(&format!("Public, and free to cross: {}.", public.join(" and "))));
+            out.push(Block::quiet(format!("Public, and free to cross: {}.", public.join(" and "))));
         }
         out.extend(owners);
-        out.push(heading("WHAT THE LAW SAYS"));
+        out.push(Block::head("What the law says"));
         for line in &answer.lines {
             for province in &line.land.provinces {
-                out.push(Block::Text(Words::new(format!("{}, {:.1} km", province.title, province.length / 1000.0))));
+                out.push(Block::text(Words::new(format!("{}, {:.1} km", province.title, province.length / 1000.0))));
                 let known = around.country.and_then(|c| c.provinces.iter().find(|p| p.id == province.id));
                 let mut laws = match known {
                     Some(known) if !known.policies.is_empty() => known.policies.join(" "),
@@ -262,7 +259,7 @@ impl Ways {
                 if laws.is_empty() {
                     laws = "Not organised: there is nobody to grant, tax or forbid anything.".into();
                 }
-                out.push(quiet(&laws));
+                out.push(Block::quiet(laws));
                 let mut gifts = Vec::new();
                 if province.cash > Money::ZERO {
                     gifts.push(province.cash.to_string());
@@ -272,7 +269,7 @@ impl Ways {
                 }
                 if !gifts.is_empty() {
                     let words = format!("For this line it would give {}.", gifts.join(" and "));
-                    out.push(Block::Text(Words::toned(words, Tone::Good)));
+                    out.push(Block::text(Words::toned(words, Tone::Good)));
                 }
             }
         }
@@ -280,16 +277,16 @@ impl Ways {
     }
 
     pub(super) fn hazards(&self, sim: &Sim, answer: &ProjectAnswer, fresh: bool) -> Vec<Block> {
-        let mut out = vec![heading("HAZARDS, THE WORST FIRST")];
+        let mut out = vec![Block::head("Hazards, the worst first")];
         let shut: f64 = answer.lines.iter().map(|l| l.hazards.shut_hours).sum();
         let threats = threats(answer);
         if threats.is_empty() {
-            out.push(quiet("Nothing is known to threaten this line."));
+            out.push(Block::quiet("Nothing is known to threaten this line."));
             return out;
         }
-        out.push(quiet(&format!("The line would be shut {:.0} hours in a usual year at the most, snow on the rails apart.", shut.ceil())));
-        out.push(quiet("A surveyor's advice. What does strike the line once it is open is in the Building report (U)."));
-        for (i, threat) in threats.iter().enumerate() {
+        out.push(Block::quiet(format!("The line would be shut {:.0} hours in a usual year at the most, snow on the rails apart.", shut.ceil())));
+        out.push(Block::quiet("A surveyor's advice. What does strike the line once it is open is in the Building report (U)."));
+        let lines = threats.iter().enumerate().map(|(i, threat)| {
             let shown = self.threat.as_ref().is_some_and(|picked| threat.is(picked));
             let label = format!("{} {}", if shown { "Shut" } else { "Hazard" }, i + 1);
             let button = ask(label, Ask::Threat((!shown).then_some(i))).chosen(shown);
@@ -300,36 +297,36 @@ impl Ways {
                 hours if hours >= 1.0 => format!("; {hours:.0} hours a year"),
                 _ => String::new(),
             };
-            let words = Words::new(format!(
-                "km {:.1} to {:.1}  {}",
-                threat.from / 1000.0,
-                threat.to / 1000.0,
-                capital(worst.name)
-            ))
-            .then(format!("\n  {}{hours}\n  {}", capital(&often), worst.when), Tone::Quiet);
-            out.push(Block::Row(words, vec![button]));
-            if !shown {
-                continue;
-            }
-            out.push(Block::Text(Words::new(worst.advice.clone())));
-            let cures = cures(threat);
-            if cures.is_empty() {
-                out.push(quiet("Nothing is known that would lessen it."));
-            }
-            for (n, cure) in cures.iter().enumerate() {
-                let planned = is_planned(&sim.land, &cure.guards);
-                let price = cure.price.map_or(String::new(), |price| format!("\n  {price} to build"));
-                let mut words = Words::new(format!("- {}", cure.words)).then(price, Tone::Quiet);
-                if planned {
-                    words = words.then("  in the plan", Tone::Good);
-                }
-                let label = if planned { "Take away" } else { "Add it" };
-                let buttons = if cure.guards.is_empty() { Vec::new() } else { offered(fresh, ask(label, Ask::Cure(i, n, !planned))) };
-                out.push(Block::Row(words, buttons));
-            }
-        }
+            let words = Words::new(capital(worst.name)).then(format!("\n{}{hours}\n{}", capital(&often), worst.when), Tone::Quiet);
+            let place = format!("{:.1} to {:.1}", threat.from / 1000.0, threat.to / 1000.0);
+            let entry = Entry::new(vec![Words::new(place), words]).buttons(vec![button]);
+            (entry, if shown { cures_of(sim, threat, i, fresh) } else { Vec::new() })
+        });
+        out.extend(sheet::list(vec![Column::words("Km", 10), Column::rest("Hazard", 10)], HAZARD_ROOM, lines.collect()));
         out
     }
+}
+
+/// What a surveyor would do about a hazard, which has its place in the list.
+fn cures_of(sim: &Sim, threat: &Threat, at: usize, fresh: bool) -> Vec<Block> {
+    let mut out = vec![Block::text(Words::new(threat.worst().advice.clone()))];
+    let cures = cures(threat);
+    if cures.is_empty() {
+        out.push(Block::quiet("Nothing is known that would lessen it."));
+    }
+    let lines = cures.iter().enumerate().map(|(n, cure)| {
+        let planned = is_planned(&sim.land, &cure.guards);
+        let price = cure.price.map_or(String::new(), |price| format!("\n{price} to build"));
+        let mut words = Words::new(cure.words.clone()).then(price, Tone::Quiet);
+        if planned {
+            words = words.then("  in the plan", Tone::Good);
+        }
+        let label = if planned { "Take away" } else { "Add it" };
+        let buttons = if cure.guards.is_empty() { Vec::new() } else { offered(fresh, ask(label, Ask::Cure(at, n, !planned))) };
+        (Entry::new(vec![words]).buttons(buttons), Vec::new())
+    });
+    out.extend(sheet::list(vec![Column::rest("", 10)], ADD_ROOM, lines.collect()));
+    out
 }
 
 /// What is drawn on the ground of the land and the hazards, laid on it once and kept until

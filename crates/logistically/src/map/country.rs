@@ -163,7 +163,7 @@ fn line(scene: &Scene, points: &[DVec2]) -> Vec<Vec2> {
 }
 
 /// Fills rings, a ring inside another being a hole in it.
-fn fill(canvas: &mut Canvas, rings: &[Vec<Vec2>], colour: [f32; 3], strength: f32) {
+pub(super) fn fill(canvas: &mut Canvas, rings: &[Vec<Vec2>], colour: [f32; 3], strength: f32) {
     let colour = colour.map(|c| c * 255.0);
     let (low, high) = rings.iter().flatten().fold((f32::INFINITY, f32::NEG_INFINITY), |s, p| (s.0.min(p.y), s.1.max(p.y)));
     let within = |v: f32, most: usize| v.clamp(0.0, most as f32) as usize;
@@ -188,9 +188,10 @@ fn fill(canvas: &mut Canvas, rings: &[Vec<Vec2>], colour: [f32; 3], strength: f3
     }
 }
 
-/// How far the land has been taken up, seen from too far off for lots.
+/// How far the land has been taken up, seen from too far off for lots. The forest layer
+/// shows what has been cleared in its own way.
 pub fn paint_settled(scene: &Scene, canvas: &mut Canvas) {
-    let Some(chart) = scene.chart.filter(|_| scene.frame.across > LOTS) else { return };
+    let Some(chart) = scene.chart.filter(|_| scene.frame.across > LOTS && !scene.forest) else { return };
     let Some(land) = &chart.settled else { return };
     let share = |col: i64, row: i64| {
         let (col, row) = (col.clamp(0, land.side as i64 - 1) as usize, row.clamp(0, land.side as i64 - 1) as usize);

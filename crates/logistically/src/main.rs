@@ -58,6 +58,7 @@ mod palette;
 mod places;
 mod notices;
 mod origin;
+mod pace;
 mod planting;
 mod projects;
 mod reports;
@@ -74,6 +75,7 @@ mod sim;
 mod steady;
 mod structures;
 mod table;
+mod theme;
 mod terrain_view;
 mod timetable;
 mod tool;
@@ -357,7 +359,7 @@ fn main() -> AppExit {
             (shell::ShellPlugin, reports::ReportsPlugin, chart::ChartPlugin, map::MapPlugin, notices::NoticesPlugin),
             shot::ShotPlugin,
         ))
-        .add_plugins((signals::SignalsPlugin, steady::SteadyPlugin))
+        .add_plugins((signals::SignalsPlugin, steady::SteadyPlugin, pace::PacePlugin))
         .add_plugins((screen::ScreenPlugin, icon::IconPlugin))
         .add_plugins(timetable::TimetablePlugin)
         .add_plugins(diagram::DiagramPlugin)

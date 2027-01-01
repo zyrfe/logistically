@@ -1,7 +1,7 @@
 //! A planned project looked at whole: what the land crate says of building it, whose land
 //! it takes and what threatens it, in one answer; and what the country tells the land
 //! crate of the water across a piece of track.
-use super::{Country, HazardsView, LineLandView, RemedyView};
+use super::{Country, HazardsView, LineLandView, LineWoodsView, RemedyView};
 use crate::Simulation;
 use glam::DVec2;
 use logistically_core::{Money, SEA_LEVEL};
@@ -39,6 +39,9 @@ pub struct ProjectLine {
     pub points: Vec<DVec2>,
     pub land: LineLandView,
     pub hazards: HazardsView,
+    /// What grows on the strip to be cleared. The labour and money for clearing it are in
+    /// [`ProjectAnswer::appraisal`]; ground in tunnels is counted here though it is not cleared.
+    pub woods: LineWoodsView,
     /// What would lessen each of the hazards, in the order of [`HazardsView::hazards`], with
     /// the land crate's price for what can be built.
     pub remedies: Vec<Vec<RemedyView>>,
@@ -285,17 +288,18 @@ impl Simulation {
     ) -> impl FnOnce() -> Option<ProjectAnswer> + Send + use<> {
         let (terms, climate) = (terms.clone(), self.climate.clone());
         let land = self.land.copy_to_appraise(project);
-        // Owners are named from the simulation, so they are asked about here. It is quick.
+        // Owners are named from the simulation, so they are asked about here, and the woods
+        // with them. It is quick.
         let asked = self.country.clone().map(|country| {
             let runs = Run::all(self.land.sections(project, SECTION)).into_iter();
-            let runs: Vec<_> = runs.filter_map(|run| self.land_along(&run.points, None).map(|land| (run, land))).collect();
+            let runs: Vec<_> = runs.filter_map(|run| self.land_along(&run.points, None).map(|land| (self.woods_along(&run.points, None), run, land))).collect();
             (country, runs)
         });
         move || {
             let appraisal = land.appraise(project, &climate.usual(), &terms)?;
             let mut lines = Vec::new();
             let Some((country, runs)) = asked else { return Some(ProjectAnswer { appraisal, lines }) };
-            for (run, owners) in runs {
+            for (woods, run, owners) in runs {
                 let line = run.line(&land);
                 let hazards = country.hazards_on(&line);
                 let remedies = (0..hazards.hazards.len()).map(|i| {
@@ -311,7 +315,7 @@ impl Simulation {
                     remedies
                 });
                 let remedies = remedies.collect();
-                lines.push(ProjectLine { starts: run.sections[0].0.starts, points: run.points, land: owners, hazards, remedies });
+                lines.push(ProjectLine { starts: run.sections[0].0.starts, points: run.points, land: owners, hazards, woods, remedies });
             }
             Some(ProjectAnswer { appraisal, lines })
         }

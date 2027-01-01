@@ -94,6 +94,7 @@ fn redraw(
     mut view: ResMut<TrackView>,
     sim: Res<Sim>,
 ) {
+    let _timed = crate::pace::Timed::new("track");
     let view = &mut *view;
     let track = &sim.land.track;
     view.edges.retain(|id, drawn| {

@@ -19,11 +19,11 @@ use crate::{
     planting::{Baked, Clear, Shape, Stock, chance, ground_up, leaning},
     sim::Sim,
 };
-use bevy::{light::NotShadowCaster, math::DVec2, platform::collections::HashMap, prelude::*};
+use bevy::{light::NotShadowCaster, math::DVec2, platform::collections::{HashMap, HashSet}, prelude::*};
 use logistically_land::{
-    CELL, Square, World,
-    cover::{Form, Kind, Thing, TreeStage, Stage, woods},
-    noise,
+    Biome, CELL, Changed, Square, Standing, World,
+    cover::{Form, Kind, Thing, TreeStage, Stage},
+    noise, region_of,
     squares::SQUARE,
 };
 use std::f32::consts::TAU;
@@ -148,6 +148,10 @@ struct GroundCover {
     layers: [HashMap<Square, Vec<Dressing>>; LAYERS],
     /// What lies in each cell, by layer, worked out once for all of them.
     plans: HashMap<Square, [Vec<Lying>; LAYERS]>,
+    /// Cells where the forest has changed since they were worked out, and its count of its
+    /// changes when that was last looked at.
+    stale: Vec<Square>,
+    revision: u64,
     /// Cells still to be looked over on this round.
     round: Vec<(usize, Square)>,
 }
@@ -162,7 +166,7 @@ impl Plugin for GroundCoverPlugin {
                 stock.want(MIXES.iter().flat_map(|mix| mix.of).map(|(key, _)| (*key).to_owned()));
             })
             .add_systems(crate::sim::Replaced, forget)
-            .add_systems(Update, (put_together, prune, dress).chain().after(crate::sim::tick));
+            .add_systems(Update, (put_together, prune, relay, dress).chain().after(crate::sim::tick));
     }
 }
 
@@ -237,9 +241,28 @@ struct Spot {
     above: f32,
     /// How thickly wooded, 0 to 1.
     wood: f32,
-    /// Lush (0) to dry (1), by the same noise the ground is coloured by.
+    /// Lush (0) to dry (1), by the same noise the ground is coloured by, or drier where the
+    /// forest says so.
     dry: f32,
+    /// How far its trees are spruce and fir, 0 to 1: little grows in the dark under those.
+    needles: f32,
+    /// How far it is desert, 0 to 1.
+    barren: f32,
 }
+
+/// How dry each kind of dry country is for what covers the ground, 0 to 1. A half and a
+/// little more is where grass begins to turn and scrub to come in.
+const DRY: [(Biome, f32); 5] = [
+    (Biome::Savanna, 0.72),
+    (Biome::Prairie, 0.58),
+    (Biome::Chaparral, 0.80),
+    (Biome::Juniper, 0.80),
+    (Biome::Desert, 0.95),
+];
+/// The share of ferns and bushes that spruce and fir leave no light for, and of everything
+/// that the desert does without.
+const NO_LIGHT: f32 = 0.65;
+const NO_WATER: f32 = 0.70;
 
 impl Spot {
     fn read(world: &World, at: DVec2) -> Spot {
@@ -254,14 +277,22 @@ impl Spot {
         let height = world.terrain.sample(here.0, here.1);
         let up_hill = rise(here);
         let slope = up_hill.length();
+        let steepness = 1.0 - 1.0 / (1.0 + slope * slope).sqrt();
+        let woodland = world.cover.woodland();
+        let Standing { canopy, natural, .. } = woodland.stand_at(at.x, at.y, height, steepness);
+        // The old scattered woods are of no particular country.
+        let share = |biome: Biome| if woodland.forest().is_some() { natural.mix[biome as usize] } else { 0.0 };
+        let (dry_share, dry_sum) = DRY.iter().fold((0.0, 0.0), |(n, sum), (biome, dry)| (n + share(*biome), sum + share(*biome) * dry));
         let above = if slope > 0.06 { rise(near(at + up_hill.normalize().as_dvec2() * UPHILL)).length() } else { 0.0 };
         Spot {
             at,
             height,
             slope,
             above,
-            wood: woods(at.x, at.y, height, 1.0 - 1.0 / (1.0 + slope * slope).sqrt()),
-            dry: noise::fbm(at.x / 1300.0, at.y / 1300.0, 3, 99) * 0.5 + 0.5,
+            wood: canopy,
+            dry: (noise::fbm(at.x / 1300.0, at.y / 1300.0, 3, 99) * 0.5 + 0.5) * (1.0 - dry_share) + dry_sum,
+            needles: share(Biome::Boreal),
+            barren: share(Biome::Desert),
         }
     }
 }
@@ -274,7 +305,7 @@ fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
 /// What covers the ground at a spot, if anything does. `roll` and `pick` are the spot's own
 /// numbers from 0 to 1: the first says whether, the second which.
 fn grows(spot: &Spot, roll: f32, pick: f32) -> Option<&'static str> {
-    let Spot { at, height, slope, wood, .. } = *spot;
+    let Spot { at, height, slope, wood, needles, barren, .. } = *spot;
     let pattern = |scale: f64, seed: u32| noise::perlin(at.x / scale, at.y / scale, seed);
     // Each thing in turn takes its share of the roll.
     let mut left = roll;
@@ -306,13 +337,15 @@ fn grows(spot: &Spot, roll: f32, pick: f32) -> Option<&'static str> {
         return None;
     }
     // How much earth there is for things to grow in.
-    let soil = 1.0 - 0.8 * steep;
+    let soil = (1.0 - 0.8 * steep) * (1.0 - NO_WATER * barren);
+    // How much light there is for them under the trees.
+    let light = 1.0 - NO_LIGHT * needles * wood;
     let edge = 4.0 * wood * (1.0 - wood);
     let lumps = pattern(26.0, 203);
     let arid = smoothstep(0.50, 0.68, spot.dry).max(high);
 
     let clump = smoothstep(-0.1, 0.3, lumps);
-    if takes(soil * (1.0 - 0.7 * high) * (share::EDGE_BUSHES * edge * clump + share::OPEN_BUSHES)) {
+    if takes(soil * light * (1.0 - 0.7 * high) * (share::EDGE_BUSHES * edge * clump + share::OPEN_BUSHES)) {
         return Some(match pick {
             p if p < 0.30 => "thicket",
             p if p < 0.62 => "small bushes",
@@ -328,7 +361,7 @@ fn grows(spot: &Spot, roll: f32, pick: f32) -> Option<&'static str> {
     }
     let shade = smoothstep(0.15, 0.55, wood);
     let ferny = smoothstep(0.0, 0.3, pattern(34.0, 204));
-    if takes(soil * shade * (1.0 - high) * (share::FERNS * ferny + share::FERNS_BETWEEN)) {
+    if takes(soil * light * shade * (1.0 - high) * (share::FERNS * ferny + share::FERNS_BETWEEN)) {
         return Some(if pick < 0.6 { "ferns" } else { "undergrowth" });
     }
     let open = 1.0 - 0.85 * shade;
@@ -373,7 +406,7 @@ fn round_about(thing: &Thing, world: &World) -> Vec<(DVec2, &'static str)> {
         (Kind::Tree(species), Stage::Tree(TreeStage::Standing)) if !species.is_sapling() => {
             let height = world.terrain.height_at(thing.at.x, thing.at.y);
             // Long grass the scythe and the sheep do not reach, and seedling bushes.
-            if woods(thing.at.x, thing.at.y, height, 0.0) < 0.35 {
+            if world.cover.woodland().stand_at(thing.at.x, thing.at.y, height, 0.0).canopy < 0.35 {
                 found.push((beside(1, 0.8), if draw(2) < 0.7 { "long grass" } else { "undergrowth" }));
                 if draw(3) < 0.35 {
                     found.push((beside(4, 2.4), "small bushes"));
@@ -443,6 +476,7 @@ fn dress(
     mut cover: ResMut<GroundCover>,
     mut told: Local<bool>,
 ) {
+    let _timed = crate::pace::Timed::new("ground cover");
     if mixes.0.is_empty() || clear.version == 0 {
         return;
     }
@@ -525,9 +559,38 @@ fn dress(
     }
 }
 
+/// Works out again, one cell a frame, what grows where forest has been felled or has come back.
+/// What lay there goes only if it is no longer the same, and is soon laid anew.
+fn relay(mut commands: Commands, sim: Res<Sim>, mut cover: ResMut<GroundCover>) {
+    let _timed = crate::pace::Timed::new("ground cover laid anew");
+    let GroundCover { layers, plans, stale, revision, .. } = &mut *cover;
+    let woods = &sim.land.cover;
+    if *revision != woods.revision() {
+        let changed = woods.changed_since(*revision);
+        *revision = woods.revision();
+        let square = |cell: &Square| (cell.0.div_euclid(CELLS), cell.1.div_euclid(CELLS));
+        let cells = plans.keys().filter(|cell| match &changed {
+            Changed::Everywhere => true,
+            Changed::Regions(regions) => regions.contains(&region_of(square(cell))),
+        });
+        *stale = cells.chain(stale.iter()).copied().collect::<HashSet<Square>>().into_iter().collect();
+    }
+    let Some(cell) = stale.pop().filter(|cell| plans.contains_key(cell)) else {
+        return;
+    };
+    let plan = lay_out(&sim.land, cell);
+    if plans.get(&cell) != Some(&plan) {
+        for dressing in layers.iter_mut().filter_map(|cells| cells.remove(&cell)).flatten() {
+            commands.entity(dressing.entity).despawn();
+        }
+        plans.insert(cell, plan);
+    }
+}
+
 /// Goes round the cells a few at a time, taking away what now lies on track, worked
 /// ground, plots or yards.
 fn prune(mut commands: Commands, sim: Res<Sim>, clear: Res<Clear>, mut cover: ResMut<GroundCover>) {
+    let _timed = crate::pace::Timed::new("ground cover pruned");
     let GroundCover { layers, round, .. } = &mut *cover;
     if round.is_empty() {
         round.extend(layers.iter().enumerate().flat_map(|(layer, cells)| cells.keys().map(move |cell| (layer, *cell))));
@@ -553,7 +616,7 @@ mod tests {
     use super::*;
 
     fn spot(height: f32, slope: f32, wood: f32) -> Spot {
-        Spot { at: DVec2::ZERO, height, slope, above: 0.0, wood, dry: 0.3 }
+        Spot { at: DVec2::ZERO, height, slope, above: 0.0, wood, dry: 0.3, needles: 0.0, barren: 0.0 }
     }
 
     /// Everything that grows somewhere in a spread of places like one.
@@ -582,6 +645,17 @@ mod tests {
         let edge = all(spot(60.0, 0.05, 0.5));
         let bushes = |of: &[&str]| of.iter().filter(|n| n.contains("bush") || **n == "thicket").count();
         assert!(bushes(&edge) > 3 * bushes(&meadow));
+    }
+
+    #[test]
+    fn little_grows_under_spruce_and_scrub_grows_where_it_is_dry() {
+        let count = |like: Spot, names: &[&str]| all(like).iter().filter(|n| names.contains(n)).count();
+        let wood = spot(60.0, 0.05, 0.8);
+        let ferns = ["ferns", "undergrowth"];
+        assert!(count(Spot { needles: 1.0, ..wood }, &ferns) * 3 < count(wood, &ferns) * 2);
+        let savanna = Spot { dry: 0.72, ..spot(60.0, 0.05, 0.2) };
+        assert!(count(savanna, &["dry grass"]) > 100 && count(savanna, &["grass"]) == 0 && count(savanna, &["scrub"]) > 0);
+        assert!(all(Spot { barren: 1.0, ..savanna }).len() * 2 < all(savanna).len());
     }
 
     #[test]

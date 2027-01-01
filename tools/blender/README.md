@@ -68,7 +68,10 @@ without `--force`.
 Scenery comes in states that must match (a tree standing and felled, a rock whole, drilled
 and blasted), so those generators are a line each and the shapes are described once, in
 `logistically_flora.py` (`SPECIES`) and `logistically_rocks.py` (`ROCKS`, `WORK`). After changing one,
-regenerate all its states. Hand edits to one state do not carry over to the others.
+regenerate all its states. A tree also has a far model, `<tree>_far`: the same height, spread,
+foot and colours in 12 to 30 triangles, for merging into whole forests seen from 500 m and
+beyond. It is measured from the full tree, so regenerate it too; a new species needs a line in
+`FAR` as well as in `SPECIES`, and a generator for each of the three. Hand edits to one state do not carry over to the others.
 
 ## Conventions
 
@@ -204,7 +207,8 @@ exactly one tile long.
 The full-detail model has plain names. A lower level of detail of an object repeats its
 name with `_LOD1`, `_LOD2` and so on (`body_LOD1`, `bogie_front_LOD1`), with the same
 origin and parent. They are kept out of the main `.glb`. *Not yet done:* exporting them
-to `<key>_lod1.glb` and the game switching to them; no model has LODs yet.
+to `<key>_lod1.glb` and the game switching to them; no model has LODs of this kind yet. Trees
+have far models under keys of their own instead (`<tree>_far`, see Adding a model).
 
 ### Materials
 
@@ -256,7 +260,7 @@ z = 0, when a model is over budget, or when a material uses an image.
 | `logistically_kit.py` | the shared palette, railway parts: wheelsets, trucks, couplers, underframes, reference track |
 | `logistically_build.py` | building parts: walls and gables, roofs, windows, doors, porches, steps, fences, trestle bents, `recentre` |
 | `logistically_sculpt.py` | faceted lumps, tubes and blades of grass for scenery, painted a face at a time; drops buried faces |
-| `logistically_flora.py` | trees standing and felled, bushes, grass, flowers |
+| `logistically_flora.py` | trees standing, felled and from far off, bushes, grass, flowers |
 | `logistically_rocks.py` | rocks whole, drilled and blasted; flags, kegs, sledges |
 | `logistically_site.py` | labourers, hand tools, cart wheels, a horse |
 | `logistically_manifest.py` | reads and writes `manifest.ron` |

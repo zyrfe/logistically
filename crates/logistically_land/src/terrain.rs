@@ -45,8 +45,10 @@ impl Hasher for TileHasher {
     }
 }
 
-type TileMap = HashMap<(i32, i32), Tile, BuildHasherDefault<TileHasher>>;
+/// Tiles are shared with any [`Terrain::snapshot`] taken of them, and copied when next changed.
+type TileMap = HashMap<(i32, i32), Arc<Tile>, BuildHasherDefault<TileHasher>>;
 
+#[derive(Clone)]
 struct Tile {
     heights: Box<[f32]>,
     /// What has been done to each sample, as [`Mark`] values.
@@ -174,6 +176,7 @@ impl Terrain {
         self.waters = Some(waters);
         let mut tiles = std::mem::take(&mut self.tiles);
         for (key, tile) in &mut tiles {
+            let tile = Arc::make_mut(tile);
             for at in 0..tile.heights.len() {
                 if tile.marks[at] == Mark::Untouched as u8 {
                     let at_tile = at as i32;
@@ -287,6 +290,13 @@ impl Terrain {
         Terrain { waters: self.waters.clone(), ..Terrain::of_kind(self.generator.seed, self.open) }
     }
 
+    /// The same land as it is at this moment, dug and filled, for somebody on another thread
+    /// to read while this one goes on being worked. Cheap: the ground is shared until either
+    /// is changed.
+    pub fn snapshot(&self) -> Terrain {
+        Terrain { tiles: self.tiles.clone(), ..self.untouched() }
+    }
+
     /// The same land as it is now within so many tiles of some points, and untouched
     /// beyond: for a copy to be worked out elsewhere.
     pub(crate) fn copy_near(&self, points: impl Iterator<Item = glam::DVec2>, tiles: i32) -> Terrain {
@@ -300,8 +310,7 @@ impl Terrain {
             }
             for near in (-tiles..=tiles).flat_map(|z| (-tiles..=tiles).map(move |x| (key.0 + x, key.1 + z))) {
                 if let Some(tile) = self.tiles.get(&near) {
-                    let tile = Tile { heights: tile.heights.clone(), marks: tile.marks.clone() };
-                    copy.tiles.insert(near, tile);
+                    copy.tiles.insert(near, tile.clone());
                 }
             }
         }
@@ -388,9 +397,9 @@ impl Terrain {
                 heights: heights.into_boxed_slice(),
                 marks: vec![Mark::Untouched as u8; (TILE * TILE) as usize].into_boxed_slice(),
             };
-            self.tiles.insert(key, tile);
+            self.tiles.insert(key, Arc::new(tile));
         }
-        self.tiles.get_mut(&key).expect("put there just now")
+        Arc::make_mut(self.tiles.get_mut(&key).expect("put there just now"))
     }
 
     /// Sets a sample's height and marks it as worked ground: raised if it went up,
@@ -492,7 +501,7 @@ impl Sampler<'_> {
     fn seek(&mut self, key: (i32, i32)) {
         if key != self.key {
             self.key = key;
-            self.tile = self.terrain.tiles.get(&key);
+            self.tile = self.terrain.tiles.get(&key).map(|tile| &**tile);
         }
     }
 

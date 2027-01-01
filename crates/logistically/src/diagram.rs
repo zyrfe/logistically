@@ -13,9 +13,12 @@
 //! the same track at once, which is also told in words underneath.
 use crate::{
     palette,
+    sheet::{Tone, Words},
     shell::{Filling, Open, Shell},
     sim::Sim,
-    ui::{Act, Buttons, Pick, offer, panel_node, plain},
+    table::{self, Button, Part, Stack},
+    theme,
+    ui::{Act, Pick, panel, panel_node, plain},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -45,7 +48,6 @@ const ABOVE: f32 = 18.0;
 const INSET: f32 = 14.0;
 /// The least distance between two stations' names, one above the other.
 const NAME_GAP: f32 = 32.0;
-const SMALL: f32 = 12.0;
 
 /// Widths of the lines, and the lengths of a dash and the gap after it.
 const RAN: f32 = 2.0;
@@ -55,11 +57,12 @@ const DASH: (f32, f32) = (7.0, 5.0);
 /// Half the width of a cross on a turn that did not run.
 const CROSS: f32 = 5.0;
 
-const GROUND: [f32; 3] = [0.098, 0.098, 0.098];
-const NIGHT: [f32; 3] = [0.065, 0.068, 0.085];
-const GRID: [f32; 3] = [0.17, 0.17, 0.17];
-const MIDNIGHT: [f32; 3] = [0.34, 0.34, 0.34];
-const STATION: [f32; 3] = [0.44, 0.43, 0.41];
+/// The working day is a shade over the panel's own green and the night a shade under it.
+const GROUND: [f32; 3] = [0.064, 0.098, 0.084];
+const NIGHT: [f32; 3] = [0.035, 0.052, 0.045];
+const GRID: [f32; 3] = [0.125, 0.165, 0.145];
+const MIDNIGHT: [f32; 3] = [0.30, 0.36, 0.32];
+const STATION: [f32; 3] = [0.42, 0.36, 0.22];
 /// The train the diagram was opened for, and the others on its run in order of number;
 /// any past those share the last colour. Checked to be told apart by the colour-blind.
 const CHOSEN: [f32; 3] = [0.200, 0.549, 0.929];
@@ -87,10 +90,7 @@ const PLATFORM_BAND: f32 = 5.0;
 const CONFLICT_LEAST: Vec2 = Vec2::new(4.0, 9.0);
 /// Conflicts told of in words under the diagram, before the rest are only counted.
 const CONFLICTS_TOLD: usize = 2;
-/// The panel behind it: solid, so that names out in the world do not show through.
-const BACK: Color = Color::srgb(0.07, 0.08, 0.09);
 const NOW: Color = palette::PAPER;
-const FAINT: Color = Color::srgb(0.70, 0.69, 0.66);
 
 // ---- What is shown ---------------------------------------------------------------------
 
@@ -139,11 +139,9 @@ impl Shown {
 #[derive(Component)]
 struct Panel;
 
+/// The name of the run, the days shown and the buttons that change them.
 #[derive(Component)]
-struct Title;
-
-#[derive(Component)]
-struct Controls;
+struct Head;
 
 /// The picture the lines are painted into.
 #[derive(Component)]
@@ -182,7 +180,7 @@ impl Plugin for DiagramPlugin {
 }
 
 fn small(text: String, colour: Color) -> impl Bundle {
-    (Text::new(text), TextFont::from_font_size(SMALL), TextColor(colour), TextLayout::no_wrap())
+    (Text::new(text), theme::words(palette::TINY), TextColor(colour), TextLayout::no_wrap())
 }
 
 fn spawn(mut commands: Commands, shell: Res<Shell>) {
@@ -201,20 +199,9 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
             display: Display::None,
             ..default()
         }),
-        BackgroundColor(BACK),
+        panel(),
         children![
-            (
-                Node {
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    column_gap: px(12),
-                    ..default()
-                },
-                children![
-                    (Title, Text::new(""), TextFont::from_font_size(16.0), TextColor(palette::PAPER)),
-                    (Controls, Buttons::default(), Node { column_gap: px(8), flex_shrink: 0.0, ..default() }),
-                ],
-            ),
+            (Head, Stack::default(), table::column()),
             (
                 Node { flex_grow: 1.0, ..default() },
                 children![(
@@ -242,10 +229,16 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
                                     justify_content: JustifyContent::Center,
                                     ..default()
                                 },
-                                children![(NowWords, small(String::new(), NOW))],
+                                children![(NowWords, Text::new(""), theme::strong(palette::TINY), TextColor(NOW), TextLayout::no_wrap())],
                             )],
                         ),
-                        (Excuse, Text::new(""), TextFont::from_font_size(14.0), TextColor(palette::PAPER)),
+                        (
+                            Excuse,
+                            Text::new(""),
+                            theme::words(palette::BODY),
+                            TextColor(palette::QUIET),
+                            Node { margin: UiRect::all(px(INSET)), ..default() },
+                        ),
                     ],
                 )],
             ),
@@ -334,9 +327,8 @@ fn draw(
     open: Res<Open>,
     mut images: ResMut<Assets<Image>>,
     mut panel: Single<&mut Node, With<Panel>>,
-    mut title: Single<&mut Text, (With<Title>, Without<Excuse>)>,
-    mut excuse: Single<&mut Text, (With<Excuse>, Without<Title>)>,
-    mut controls: Single<(Entity, &mut Buttons), With<Controls>>,
+    mut head: Single<(Entity, &mut Stack), With<Head>>,
+    mut excuse: Single<&mut Text, With<Excuse>>,
     mut picture: Single<(&mut ImageNode, &ComputedNode), With<Picture>>,
     labels: Single<Entity, With<Labels>>,
     key: Single<Entity, With<Key>>,
@@ -363,16 +355,6 @@ fn draw(
     }
     painted.next = real + EVERY;
 
-    let (row, buttons) = &mut *controls;
-    let ask = |label: &str, ask: Ask| (label.to_string(), Act::Diagram(ask));
-    let mut wanted = vec![ask("A day back", Ask::Step(-1)), ask("A day on", Ask::Step(1))];
-    if shown.from.is_some() {
-        wanted.push(ask("Now", Ask::Present));
-    }
-    wanted.push(if shown.week { ask("Show a day", Ask::Week(false)) } else { ask("Show a week", Ask::Week(true)) });
-    wanted.push(ask("Hide diagram", Ask::Hide));
-    offer(&mut commands, *row, buttons, wanted);
-
     let (from, to) = shown.window(&calendar, now);
     let date = |time| {
         let date = calendar.date(time);
@@ -386,14 +368,26 @@ fn draw(
     let (heading, sorry) = match &view {
         Ok(view) => {
             let ends = [view.stations.first(), view.stations.last()].map(|s| s.map_or("", |s| s.name.as_str()));
-            (format!("{} to {}: {days}", ends[0], ends[1]), String::new())
+            (format!("{} to {}", ends[0], ends[1]), String::new())
         }
-        Err(why) => (format!("Line diagram: {days}"), plain(why)),
+        Err(why) => ("Line diagram".to_string(), plain(why)),
     };
-    let heading = plain(&heading);
-    if ***title != heading {
-        ***title = heading;
-    }
+    let ask = |label: &str, ask: Ask| Button::new(label, Act::Diagram(ask));
+    let moves = vec![
+        ask("A day back", Ask::Step(-1)),
+        ask("Now", Ask::Present).only_if(shown.from.is_some(), "What is shown is the present already"),
+        ask("A day on", Ask::Step(1)),
+    ];
+    let spans = vec![
+        ask("Show a day", Ask::Week(false)).chosen(!shown.week),
+        ask("Show a week", Ask::Week(true)).chosen(shown.week),
+    ];
+    let parts = vec![
+        Part::Title(heading, vec![ask("Hide diagram", Ask::Hide).tip("V or Esc")]),
+        Part::Bar(Words::toned(days, Tone::Plain), vec![moves, spans]),
+    ];
+    let (stack, filled) = &mut *head;
+    table::fill(&mut commands, *stack, filled, parts);
     if ***excuse != sorry {
         ***excuse = sorry;
     }
@@ -421,7 +415,7 @@ fn draw(
             commands.spawn((
                 ChildOf(*conflicts),
                 Text::new(plain(&words)),
-                TextFont::from_font_size(SMALL),
+                theme::words(palette::SMALL),
                 TextColor(Color::srgb(r, g, b)),
             ));
         }
@@ -499,10 +493,15 @@ fn name_axes(commands: &mut Commands, labels: Entity, axes: &Axes, view: &TrainG
                 ..default()
             },
             children![(
-                Text::new(plain(&format!("{}\n{:.1} km", station.name, station.distance / 1000.0))),
-                TextFont::from_font_size(SMALL),
+                Text::new(plain(&station.name)),
+                theme::strong(palette::SMALL),
                 TextColor(palette::PAPER),
                 TextLayout::justify(Justify::Right).with_no_wrap(),
+                children![(
+                    TextSpan::new(format!("\n{:.1} km", station.distance / 1000.0)),
+                    theme::words(palette::TINY),
+                    TextColor(palette::QUIET),
+                )],
             )],
         ));
     }
@@ -529,7 +528,7 @@ fn name_axes(commands: &mut Commands, labels: Entity, axes: &Axes, view: &TrainG
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                children![small(words, FAINT)],
+                children![small(words, palette::QUIET)],
             ));
         }
         time += if week { Span::DAY } else { Span::hours(DAY_NAMED) };
@@ -623,7 +622,7 @@ fn key_to(commands: &mut Commands, key: Entity, view: &TrainGraphView, chosen: T
         }
     }
     if trains.is_empty() {
-        commands.spawn((ChildOf(key), small("No train ran or is booked in this time.".into(), palette::PAPER)));
+        commands.spawn((ChildOf(key), small("No train ran or is booked in this time.".into(), palette::QUIET)));
     }
 }
 

@@ -12,6 +12,7 @@ use crate::{
     camera::MainCamera,
     palette,
     reports::Report,
+    theme,
     tool::{Mode, Tool},
     ui::{Act, Tip},
 };
@@ -35,6 +36,10 @@ const USUAL: usize = 2;
 
 /// Room between the panels and the edges of the window.
 pub const GAP: f32 = 10.0;
+/// Room over and under what is in the bar and in the toolbar, and between things in them.
+const BAR_DOWN: f32 = 5.0;
+const TOOLS_DOWN: f32 = 6.0;
+const ALONG: f32 = 8.0;
 /// How wide a scroll bar is, and the shortest its thumb gets.
 const BAR: f32 = 8.0;
 const LEAST_THUMB: f32 = 24.0;
@@ -43,6 +48,9 @@ const NOTCH: f32 = 60.0;
 /// Seconds the pointer rests on a thing before its words appear, and how wide they run.
 const TIP_AFTER: f32 = 0.35;
 const TIP_WIDTH: f32 = 340.0;
+/// How far a tip stands from what it is about, and at least from the window's edge.
+const TIP_OFF: f32 = 6.0;
+const TIP_IN: f32 = 4.0;
 
 /// The parts of the frame, for panels to be hung from.
 #[derive(Resource, Clone, Copy)]
@@ -119,7 +127,7 @@ impl Plugin for ShellPlugin {
             .add_systems(PreUpdate, wheel.after(bevy::picking::PickingSystems::Hover))
             // Before the tool: Escape closes a report first, and is then used up.
             .add_systems(Update, open_and_close.before(crate::sim::tick))
-            .add_systems(Update, (resize, wheel_by_script, tips))
+            .add_systems(Update, (resize, wheel_by_script, tips, light_thumbs))
             .add_systems(PostUpdate, fit_bars.after(bevy::ui::UiSystems::Layout));
     }
 }
@@ -140,23 +148,29 @@ fn spawn(mut commands: Commands) {
             Pickable::IGNORE,
         ))
         .id();
-    let strip = |top: f32, bottom: f32, colour: Color| {
+    // The two strips read as one fitting, closed along its foot by an edge of brass.
+    let strip = |down: f32, align_items: AlignItems, colour: Color, edge: Color| {
         (
             Node {
-                padding: UiRect::new(px(GAP), px(GAP), px(top), px(bottom)),
-                column_gap: px(6),
-                row_gap: px(4),
-                align_items: AlignItems::Center,
+                padding: UiRect::axes(px(GAP), px(down)),
+                border: UiRect::bottom(px(theme::EDGE)),
+                column_gap: px(ALONG),
+                row_gap: px(BAR_DOWN),
+                align_items,
                 flex_wrap: FlexWrap::Wrap,
                 flex_shrink: 0.0,
                 ..default()
             },
             BackgroundColor(colour),
+            BorderColor::all(edge),
             ChildOf(root),
         )
     };
-    let bar = commands.spawn((Name::new("Bar"), strip(5.0, 5.0, palette::BAR))).id();
-    let tools = commands.spawn((Name::new("Tools"), strip(4.0, 5.0, palette::SOLID))).id();
+    let bar = commands.spawn((Name::new("Bar"), strip(BAR_DOWN, AlignItems::Center, palette::BAR, palette::RULE))).id();
+    // From the top, so that what is at the far end keeps to the first line of buttons.
+    let tools = commands
+        .spawn((Name::new("Tools"), strip(TOOLS_DOWN, AlignItems::FlexStart, palette::SOLID, palette::EDGE)))
+        .id();
     let middle = commands
         .spawn((
             Node {
@@ -208,18 +222,13 @@ fn spawn(mut commands: Commands) {
         TipBox,
         GlobalZIndex(90),
         Node {
-            position_type: PositionType::Absolute,
-            max_width: px(TIP_WIDTH),
             padding: UiRect::axes(px(10), px(6)),
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(4)),
-            ..default()
+            ..theme::panel_node(Node { position_type: PositionType::Absolute, max_width: px(TIP_WIDTH), ..default() })
         },
-        BackgroundColor(palette::SOLID),
-        BorderColor::all(palette::RULE),
+        theme::panel(),
         Visibility::Hidden,
         Pickable::IGNORE,
-        children![(Text::new(""), TextFont::from_font_size(palette::SMALL), TextColor(palette::PAPER), Pickable::IGNORE)],
+        children![(Text::new(""), theme::words(palette::SMALL), TextColor(palette::PAPER), Pickable::IGNORE)],
     ));
 }
 
@@ -281,8 +290,15 @@ pub fn scrolling(commands: &mut Commands, parent: Entity) -> Entity {
         .id();
     let track = commands
         .spawn((
-            Node { width: px(BAR), margin: UiRect::left(px(6)), flex_shrink: 0.0, display: Display::None, ..default() },
-            BackgroundColor(palette::STRIPE),
+            Node {
+                width: px(BAR),
+                margin: UiRect::left(px(6)),
+                border_radius: BorderRadius::all(px(BAR / 2.0)),
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(palette::WELL),
             ChildOf(frame),
         ))
         .id();
@@ -295,7 +311,7 @@ pub fn scrolling(commands: &mut Commands, parent: Entity) -> Entity {
                 border_radius: BorderRadius::all(px(BAR / 2.0)),
                 ..default()
             },
-            BackgroundColor(palette::BUTTON_LIT),
+            BackgroundColor(palette::EDGE),
             Hovered::default(),
             ChildOf(track),
         ))
@@ -349,6 +365,13 @@ fn wheel_by_script(mut asked: MessageReader<Wheel>, mut boxes: Query<(&mut Scrol
         for (mut at, node) in &mut boxes {
             at.y = (at.y + by).clamp(0.0, beyond(node));
         }
+    }
+}
+
+/// A thumb is brass in shadow, and lit under the pointer.
+fn light_thumbs(mut thumbs: Query<(&Hovered, &mut BackgroundColor), (With<Thumb>, Changed<Hovered>)>) {
+    for (hovered, mut colour) in &mut thumbs {
+        colour.0 = if hovered.get() { palette::BRASS } else { palette::EDGE };
     }
 }
 
@@ -478,9 +501,9 @@ fn tips(
     let (middle, half) = (place.translation * small, thing.size * small / 2.0);
     let size = own.size * own.inverse_scale_factor;
     // Under it, or over it where there is no room under.
-    let under = middle.y + half.y + 6.0;
-    let top = if under + size.y > room.0.y { (middle.y - half.y - 6.0 - size.y).max(0.0) } else { under };
-    let left = (middle.x - half.x).min(room.0.x - size.x - 4.0).max(4.0);
+    let under = middle.y + half.y + TIP_OFF;
+    let top = if under + size.y > room.0.y { (middle.y - half.y - TIP_OFF - size.y).max(0.0) } else { under };
+    let left = (middle.x - half.x).min(room.0.x - size.x - TIP_IN).max(TIP_IN);
     if (node.left, node.top) != (px(left), px(top)) {
         node.left = px(left);
         node.top = px(top);

@@ -10,10 +10,10 @@ use crate::{
     shell::{Filling, Shell, scrolling},
     sheet::{Tone, Words},
     sim::Sim,
-    table::{self, Part, Stack},
+    table::{self, Button, Column, Line, Look, Part, Stack, cell, toned},
     timetable,
     tool::{Mode, Route, Tool},
-    ui::{Act, Buttons, Deed, Page, Pick, PointerOnUi, offer, panel, panel_node, plain},
+    ui::{Act, Deed, Page, Pick, PointerOnUi, panel, panel_node},
 };
 use bevy::{
     math::{DVec2, DVec3},
@@ -23,6 +23,7 @@ use bevy::{
 use logistically_core::{Money, SiteId, TrainId};
 use logistically_rail::{TrainStatus, Whereabouts};
 use logistically_sim::{AccountView, AidState, AidView, Amount, Answer, Bought, SiteRole, SiteView, Standing, TownId, WaterUser};
+use std::cmp::Ordering;
 
 /// A click this close to something, in pixels, picks it even when it is drawn small.
 const REACH: f32 = 16.0;
@@ -61,21 +62,26 @@ pub struct OrderForm(pub Vec<usize>);
 #[derive(Component)]
 struct Inspector;
 
+/// What the panel shows, from the top: its name, which stays; what there is to know, which
+/// moves under it; and a question or a form being filled in, which stays in reach.
 #[derive(Component)]
-struct Title;
+struct Top;
 
 #[derive(Component)]
 struct Body;
 
-/// The panel's own row of buttons: other panels have rows too.
 #[derive(Component)]
-struct Row;
+struct Foot;
 
 /// What the panel shows for one thing.
 struct Card {
-    title: String,
-    body: Words,
-    actions: Vec<(String, Act)>,
+    name: String,
+    /// What kind of thing it is, on the line under its name with the buttons that go
+    /// somewhere and change nothing.
+    about: String,
+    beside: Vec<Button>,
+    parts: Vec<Part>,
+    foot: Vec<Part>,
 }
 
 impl From<String> for Words {
@@ -84,18 +90,18 @@ impl From<String> for Words {
     }
 }
 
-impl std::ops::AddAssign<&str> for Words {
-    /// Goes on in the plain colour.
-    fn add_assign(&mut self, more: &str) {
-        match self.0.last_mut() {
-            Some((text, Tone::Plain)) => *text += &plain(more),
-            _ => self.0.push((plain(more), Tone::Plain)),
-        }
+impl From<&str> for Words {
+    fn from(text: &str) -> Words {
+        Words::new(text)
     }
 }
 
+/// Letters across for the names in a card's tables, and for sums of money.
+const STOP_LETTERS: usize = 14;
+const SUM_LETTERS: usize = 10;
+
 /// How wide the panel is.
-const WIDTH: f32 = 400.0;
+const WIDTH: f32 = 420.0;
 
 pub struct InspectPlugin;
 
@@ -126,24 +132,12 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
             ..default()
         }),
         panel(),
-        children![(
-            Title,
-            Text::new(""),
-            Node { flex_shrink: 0.0, ..default() },
-            TextFont::from_font_size(palette::TITLE),
-            TextColor(palette::PAPER),
-        )],
     ))
     .id();
-    // The words move under the name of the thing; what can be done with it stays in reach.
+    commands.spawn((Top, Stack::default(), table::column(), ChildOf(panel)));
     let inside = scrolling(&mut commands, panel);
     commands.spawn((Body, Stack::default(), table::column(), ChildOf(inside)));
-    commands.spawn((
-        Row,
-        Buttons::default(),
-        Node { column_gap: px(6), row_gap: px(6), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, ..default() },
-        ChildOf(panel),
-    ));
+    commands.spawn((Foot, Stack::default(), table::column(), ChildOf(panel)));
 }
 
 /// C opens the company's own panel from anywhere.
@@ -470,14 +464,6 @@ fn list_words(items: &[String]) -> String {
     }
 }
 
-/// "120 of 400 m³ of logs".
-fn amount(a: &Amount) -> String {
-    match a.capacity {
-        Some(most) => format!("{}: {:.0} of {:.0}{}", a.name, a.quantity, most, a.unit),
-        None => format!("{}: {:.0}{}", a.name, a.quantity, a.unit),
-    }
-}
-
 /// Where the head of a train is.
 fn head_of(sim: &Sim, train: TrainId) -> Option<DVec3> {
     let first = *sim.line.railway.train_vehicles(train)?.first()?;
@@ -511,13 +497,15 @@ fn describe(
     times: Res<timetable::Form>,
     sim: Res<Sim>,
     tool: Res<Tool>,
-    mut inspector: Single<&mut Node, With<Inspector>>,
     served: Res<Served>,
-    mut title: Single<&mut Text, With<Title>>,
-    mut body: Single<(Entity, &mut Stack), With<Body>>,
-    mut row: Single<(Entity, &mut Buttons), With<Row>>,
+    mut inspector: Single<&mut Node, With<Inspector>>,
+    mut top: Single<(Entity, &mut Stack), (With<Top>, Without<Body>, Without<Foot>)>,
+    mut body: Single<(Entity, &mut Stack, &ChildOf), (With<Body>, Without<Foot>)>,
+    mut foot: Single<(Entity, &mut Stack, &mut Node), (With<Foot>, Without<Inspector>)>,
+    mut scrolled: Query<&mut ScrollPosition>,
     mut next: Local<f32>,
     mut usual: Local<Option<(u32, SiteId, String)>>,
+    mut last: Local<Option<(Option<Pick>, Page, bool)>>,
 ) {
     let now = time.elapsed_secs();
     if !(selection.is_changed() || form.is_changed() || now >= *next) {
@@ -538,9 +526,8 @@ fn describe(
     let Some(mut card) = card else {
         return;
     };
-    // The company's own panel is about no place, and a question should be the last word.
+    // The company's own panel is about no place.
     if let Some(Pick::Site(id)) = selection.pick
-        && selection.asking.is_none()
         && let Some(site) = sim.site_view(id).filter(|site| site.role != SiteRole::Depot)
     {
         // What the years are usually like takes a while to work out, and does not change.
@@ -548,34 +535,54 @@ fn describe(
             *usual = Some((sim.generation(), id, sim.outlook_at(site.at).words));
         }
         let outlook = usual.as_ref().map_or("", |(.., words)| words.as_str());
-        // The panels' typeface has no degree sign.
-        let now = sim.weather_at(site.at).words.replace(" \u{b0}C", " C");
-        card.body += &format!("\n\nWeather: {now}\n{outlook}");
+        card.parts.extend([head("Weather"), said(sim.weather_at(site.at).words), aside(outlook)]);
     }
-    card.actions.push(("Close".into(), Act::Deselect));
-    let heading = plain(&card.title);
-    if ***title != heading {
-        ***title = heading;
+    // Another card, or another page of one, is read from its top.
+    let (body, stack, inside) = &mut *body;
+    let shown = Some((selection.pick, selection.page, times.is_open()));
+    if *last != shown {
+        *last = shown;
+        if let Ok(mut scrolled) = scrolled.get_mut(inside.parent()) {
+            scrolled.0 = Vec2::ZERO;
+        }
     }
-    let (entity, stack) = &mut *body;
-    table::fill(&mut commands, *entity, stack, vec![Part::Small(card.body)]);
-    let (entity, buttons) = &mut *row;
-    offer(&mut commands, *entity, buttons, card.actions);
+    let close = Button::new("Close", Act::Deselect);
+    let about = Words::toned(card.about, Tone::Quiet);
+    let (entity, held) = &mut *top;
+    table::fill(&mut commands, *entity, held, vec![Part::Title(card.name, vec![close]), Part::Row(about, card.beside)]);
+    table::fill(&mut commands, *body, stack, card.parts);
+    let (entity, held, node) = &mut *foot;
+    let display = if card.foot.is_empty() { Display::None } else { Display::Flex };
+    if node.display != display {
+        node.display = display;
+    }
+    table::fill(&mut commands, *entity, held, card.foot);
 }
 
 fn train_card(sim: &Sim, served: &Served, tool: &Tool, selection: &Selection, times: &timetable::Form, train: TrainId) -> Option<Card> {
     let railway = &sim.line.railway;
     let vehicles = railway.train_vehicles(train)?;
     let view = sim.train_view(train)?;
-    let state = match railway.train_status(train)? {
-        TrainStatus::Idle => "Standing, with no orders",
-        TrainStatus::Running => "Running",
-        TrainStatus::Held => "Held, waiting for track ahead",
-        TrainStatus::Waiting => "Standing, as ordered",
-        TrainStatus::WaitingForRelease if view.working => "Being loaded or unloaded",
-        TrainStatus::WaitingForRelease => "Standing at a terminal",
-        TrainStatus::Stalled => "STALLED",
-        TrainStatus::NoRoute => "Stopped: no way through to where it was sent",
+    let what = if Some(train) == sim.line.works_train { "The works train" } else { "A train of the company's" };
+    if let Some(page) = timetable::page(sim, served, times, train) {
+        return Some(Card {
+            name: view.name.clone(),
+            about: format!("{what}: its timetable"),
+            beside: page.beside,
+            parts: page.parts,
+            foot: page.foot,
+        });
+    }
+    let status = railway.train_status(train)?;
+    let (state, tone) = match status {
+        TrainStatus::Idle => ("Standing, with no orders", Tone::Plain),
+        TrainStatus::Running => ("Running", Tone::Good),
+        TrainStatus::Held => ("Held, waiting for track ahead", Tone::Warn),
+        TrainStatus::Waiting => ("Standing, as ordered", Tone::Plain),
+        TrainStatus::WaitingForRelease if view.working => ("Being loaded or unloaded", Tone::Good),
+        TrainStatus::WaitingForRelease => ("Standing at a terminal", Tone::Plain),
+        TrainStatus::Stalled => ("Stalled", Tone::Warn),
+        TrainStatus::NoRoute => ("Stopped: no way through to where it was sent", Tone::Warn),
     };
     let speed = railway.train_speed(train).unwrap_or(0.0) * 3.6;
     let tonnes = railway.train_tonnes(train).unwrap_or(0.0);
@@ -583,23 +590,30 @@ fn train_card(sim: &Sim, served: &Served, tool: &Tool, selection: &Selection, ti
         .iter()
         .filter_map(|v| Some(railway.kind(railway.vehicle(*v)?.kind)?.length))
         .sum();
-    let mut body = format!("{state}\n{speed:.0} km/h   {tonnes:.0} t   {length:.0} m\n");
-    if railway.train_status(train) == Some(TrainStatus::Stalled)
+    let mut parts = Vec::new();
+    if status == TrainStatus::Stalled
         && let Some(why) = why_stalled(sim, train)
     {
-        body += &format!("{why}\n");
+        parts.push(Part::Warning(why.into()));
     }
+    parts.push(Part::Facts(vec![
+        fact("Now", Words::toned(state, tone)),
+        fact("Speed", format!("{speed:.0} km/h")),
+        fact("Weight", format!("{tonnes:.0} t")),
+        fact("Length", format!("{length:.0} m")),
+    ]));
     if let Some(rating) = &view.rating {
-        body += &format!("{}\n", rating.words);
+        parts.push(said(&rating.words));
     }
+
+    let choosing = tool.route.as_ref().filter(|route| tool.mode == Mode::Route && route.train == train);
+    parts.push(head("Its route"));
     if view.stops.is_empty() {
-        body += "\nNo route. Set one to put it to work.";
+        parts.push(said("No route. Set one to put it to work."));
     } else {
-        body += "\nRoute:";
         // A train with a timetable goes by the clock, and waits for no load.
         let by_the_clock = sim.service_view(train).is_some_and(|service| service.timetable.is_some());
-        for (i, stop) in view.stops.iter().enumerate() {
-            let mark = if view.next_stop == Some(i) { ">" } else { " " };
+        let stops = view.stops.iter().enumerate().map(|(i, stop)| {
             let loads = if stop.load.is_empty() {
                 "unloads".to_string()
             } else {
@@ -610,64 +624,96 @@ fn train_card(sim: &Sim, served: &Served, tool: &Tool, selection: &Selection, ti
                 (true, None) => ", waits for a full load".to_string(),
                 (true, Some(hours)) => format!(", waits up to {hours:.0} h for a full load"),
             };
-            body += &format!("\n {mark} {}: {loads}{waits}", stop.name);
-        }
-        body += &timetable::summary(sim, train);
+            // The one it is bound for is lit.
+            Line::new(vec![cell(stop.name.clone()), cell(loads + &waits)]).picked(view.next_stop == Some(i))
+        });
+        parts.push(Part::Table {
+            columns: vec![Column::words("", STOP_LETTERS), Column::rest("", STOP_LETTERS)],
+            sorted: None,
+            lines: stops.collect(),
+        });
     }
-    body += "\n";
-    // The same kind several times in a row, carrying nothing, reads as one line.
-    let mut lines: Vec<(String, usize)> = Vec::new();
+    // While a route is being chosen the foot has the buttons for it.
+    if choosing.is_none() {
+        let mut buttons = vec![match view.stops.is_empty() {
+            true => Button::new("Set route", Act::Route(train)).lead(),
+            false => Button::new("Change route", Act::Route(train)),
+        }];
+        if !view.stops.is_empty() {
+            buttons.push(Button::new("End service", Act::EndService(train)));
+        }
+        parts.push(Part::Buttons(buttons));
+    }
+    if !view.stops.is_empty() {
+        parts.extend(timetable::summary(sim, train));
+    }
+
+    parts.push(head("Made up of"));
+    // The same kind several times in a row, carrying the same, reads as one line.
+    let mut lines: Vec<((String, String), usize)> = Vec::new();
     for vehicle in &view.vehicles {
         let told = vehicle.load.iter().filter(|a| crate::format::worth_telling(a.quantity, a.unit));
         let loads: Vec<String> = told.map(|a| crate::format::load(a.quantity, a.unit, &a.name)).collect();
-        let line = if loads.is_empty() { vehicle.name.clone() } else { format!("{} with {}", vehicle.name, loads.join(", ")) };
+        let line = (vehicle.name.clone(), loads.join(", "));
         match lines.last_mut() {
             Some((last, count)) if *last == line => *count += 1,
             _ => lines.push((line, 1)),
         }
     }
-    for (line, count) in lines {
-        body += &if count > 1 { format!("\n{count} x {line}") } else { format!("\n{line}") };
-    }
-    if let Some(account) = sim.train_account(train) {
-        body += &account_words(&account);
-        if let Some(run) = account.notes.first() {
-            body += &format!("\n  {run}");
+    let lines = lines.into_iter().map(|((name, load), count)| {
+        let load = match (load.is_empty(), count) {
+            (true, _) => String::new(),
+            (false, 1) => format!("with {load}"),
+            (false, _) => format!("each with {load}"),
+        };
+        Line::new(vec![cell(if count > 1 { format!("{count} × {name}") } else { name }), toned(load, Tone::Quiet)])
+    });
+    parts.push(Part::Table {
+        columns: vec![Column::rest("", STOP_LETTERS), Column::rest("", STOP_LETTERS)],
+        sorted: None,
+        lines: lines.collect(),
+    });
+    if choosing.is_none() {
+        for (id, cut) in railway.cuts() {
+            let n = cut.vehicles.len();
+            let (stand, wagons) = if n == 1 { ("stands", "wagon") } else { ("stand", "wagons") };
+            parts.push(Part::Row(
+                Words::toned(format!("{n} {wagons} {stand} uncoupled."), Tone::Quiet),
+                vec![Button::new(format!("Collect {n} {wagons}"), Act::Collect(train, id))],
+            ));
         }
     }
-    let title = if Some(train) == sim.line.works_train { format!("{} (works train)", view.name) } else { view.name.clone() };
+    if let Some(account) = sim.train_account(train) {
+        let its = account_parts(&account);
+        if let Some(run) = account.notes.first().filter(|_| !its.is_empty()) {
+            parts.extend(its);
+            parts.push(aside(run));
+        } else {
+            parts.extend(its);
+        }
+    }
 
-    let mut actions = Vec::new();
-    if tool.mode == Mode::Route && tool.route.as_ref().is_some_and(|route| route.train == train) {
-        let calls = tool.route.as_ref().map(|route| route.calls.clone()).unwrap_or_default();
-        let names: Vec<String> = calls.iter().filter_map(|id| sim.terminal_view(*id)).map(|t| t.name).collect();
-        body += &format!(
-            "\n\nCHOOSING ITS ROUTE: {}\nClick each terminal it should call at, in order.",
-            if names.is_empty() { "no stops yet".to_string() } else { names.join(" - ") }
-        );
-        actions.push(("Set this route".into(), Act::RouteDone));
-        actions.push(("Take one back".into(), Act::RouteUndo));
-        actions.push(("Cancel".into(), Act::Take(Mode::Route)));
-        return Some(Card { title, body: body.into(), actions });
-    }
-    if let Some((body, actions)) = timetable::page(sim, served, times, train) {
-        return Some(Card { title: format!("{title}: timetable"), body: body.into(), actions });
-    }
-    actions.push(if selection.follow {
-        ("Stop following".into(), Act::Follow(false))
-    } else {
-        ("Follow".into(), Act::Follow(true))
+    let foot = choosing.map(|route| {
+        let names: Vec<String> = route.calls.iter().filter_map(|id| sim.terminal_view(*id)).map(|t| t.name).collect();
+        vec![
+            head("Choosing its route"),
+            said(if names.is_empty() { "No stops yet".to_string() } else { names.join(" – ") }),
+            aside("Click each terminal it should call at, in order."),
+            Part::Buttons(vec![
+                Button::new("Set this route", Act::RouteDone).lead(),
+                Button::new("Take one back", Act::RouteUndo).only_if(!names.is_empty(), "There is no stop to take back yet."),
+                Button::new("Cancel", Act::Take(Mode::Route)),
+            ]),
+        ]
     });
-    actions.push((if view.stops.is_empty() { "Set route" } else { "Change route" }.into(), Act::Route(train)));
-    if !view.stops.is_empty() {
-        actions.push(("End service".into(), Act::EndService(train)));
-        actions.extend(timetable::buttons(train));
-    }
-    for (id, cut) in railway.cuts() {
-        let n = cut.vehicles.len();
-        actions.push((format!("Collect {n} wagon{}", if n == 1 { "" } else { "s" }), Act::Collect(train, id)));
-    }
-    Some(Card { title, body: body.into(), actions })
+    let follow = if selection.follow { "Stop following" } else { "Follow" };
+    Some(Card {
+        name: view.name.clone(),
+        about: what.into(),
+        beside: vec![Button::new(follow, Act::Follow(!selection.follow)).chosen(selection.follow)],
+        parts,
+        foot: foot.unwrap_or_default(),
+    })
 }
 
 /// Why a train last stalled, as the company's log has it.
@@ -682,271 +728,294 @@ fn site_card(sim: &Sim, served: &Served, selection: &Selection, form: &OrderForm
         SiteRole::Works => works_card(sim, served, selection, &site),
         SiteRole::Market(town) => town_card(sim, served, &site, town)?,
         SiteRole::Terminal(terminal) => terminal_card(sim, terminal)?,
-        SiteRole::Depot => company_card(sim, form, selection.page),
+        SiteRole::Depot => company_card(sim, form, selection.page, &site),
     };
-    card.actions.push(("Go there".into(), Act::Visit));
+    card.beside.push(Button::new("Go there", Act::Visit));
     Some(card)
 }
 
 fn works_card(sim: &Sim, served: &Served, selection: &Selection, site: &SiteView) -> Card {
-    let mut body = Words::new(format!("{}: {}", site.what, site.state.to_lowercase()));
-    if site.owned_by_player {
-        body += "   (the company's own)";
-    }
-    for why in &site.why {
-        body += &format!("\n  {why}");
-    }
-    body += &match site.served_by.and_then(|t| sim.terminal_view(t)) {
-        Some(terminal) => format!("\nIts goods go through {} terminal.", terminal.name),
-        None => format!(
-            "\nNo terminal within {:.1} km: build one (B) on track near it.",
-            sim.rules.serve_reach / 1000.0
-        ),
+    let tone = match site.state.as_str() {
+        "Working" => Tone::Good,
+        "Idle" | "Struggling" | "Failed" => Tone::Warn,
+        _ => Tone::Plain,
     };
-    body = how_it_runs(sim, served, site, body);
-    body = water::told(sim, WaterUser::Works(site.id), body);
-    if !site.holds.is_empty() {
-        body += "\n\nIn its own store:";
-        for held in &site.holds {
-            body += &format!("\n  {}", amount(held));
-        }
+    let mut facts = vec![fact("Now", Words::toned(site.state.clone(), tone))];
+    let record = sim.works_record(site.id);
+    // The last is the month now running, which says little until it is over.
+    let whole = record.len().checked_sub(2).and_then(|i| record.get(i));
+    let month = whole.or(record.last());
+    if let Some(month) = month {
+        let (what, tone) = held_by(month.limit);
+        facts.push(fact("Held back by", Words::toned(what, tone)));
     }
-    let mut actions = Vec::new();
-    if !site.needs.is_empty() {
-        body += "\n\nWants moved, a month:";
+    let terminal = site.served_by.and_then(|t| sim.terminal_view(t));
+    if let Some(terminal) = &terminal {
+        facts.push(fact("Its goods go through", format!("{} terminal", terminal.name)));
     }
-    for need in &site.needs {
-        let way = if need.inbound { "in from" } else { "out to" };
-        let what = Amount { commodity: need.commodity, name: need.name.clone(), unit: need.unit, quantity: need.per_month, capacity: None };
-        body += &format!("\n  {} {way} {}", what.words(), need.other_end_name);
-        match (need.contract, need.offer) {
-            (Some(rate), _) => body += &format!("\n    under contract at {}{}", rate_of(rate), need.per),
-            (None, Some(rate)) => {
-                body += &format!("\n    offers {}{}", rate_of(rate), need.per);
-                let what = need.name.to_lowercase();
-                actions.push((
-                    format!("Agree its rate for {what}"),
-                    Act::OfferRate { site: site.id, need: need.index, raise: 0 },
-                ));
-                actions.push((
-                    format!("Ask {ASK_MORE}% more for {what}"),
-                    Act::OfferRate { site: site.id, need: need.index, raise: ASK_MORE },
-                ));
-            }
-            (None, None) => body += "\n    offers nothing for it yet",
-        }
+    let mut parts = vec![Part::Facts(facts)];
+    if !site.why.is_empty() {
+        parts.push(said(lines(site.why.iter().map(|why| capital(why)))));
     }
+    if let Some(month) = month {
+        let so_far = if whole.is_some() { "" } else { " so far" };
+        parts.push(aside(format!("{}{so_far}: {}", month.month, month.words)));
+    }
+    if terminal.is_none() {
+        parts.push(aside(format!(
+            "No terminal within {:.1} km: build one (B) on track near it.",
+            sim.rules.serve_reach / 1000.0
+        )));
+    }
+
     let proposals: Vec<_> = sim.proposals().into_iter().filter(|p| p.business == Some(site.id)).collect();
     let several = proposals.len() > 1;
     for (n, proposal) in (1..).zip(&proposals) {
         // With several on offer, each is numbered so that its button can be told from the rest.
         let number = if several { format!(" ({n})") } else { String::new() };
-        body += &format!("\n\nIT PROPOSES{number}: {}", proposal.terms);
-        for reason in &proposal.reasons {
-            body += &format!("\n  ({reason})");
+        parts.push(head(format!("It proposes{number}")));
+        parts.push(said(&proposal.terms));
+        if !proposal.reasons.is_empty() {
+            parts.push(aside(lines(proposal.reasons.iter().map(|reason| capital(reason)))));
         }
-        actions.push((format!("Accept its terms{number}"), Act::Accept(proposal.id)));
+        let accept = Button::new(format!("Accept its terms{number}"), Act::Accept(proposal.id));
+        // The newest is what the player has just asked for; a question in the foot goes before it.
+        let leads = n == proposals.len() && selection.asking.is_none();
+        parts.push(Part::Buttons(vec![if leads { accept.lead() } else { accept }]));
     }
-    if let Some(account) = sim.site_account(site.id) {
-        body += &account_words(&account);
+
+    if !site.needs.is_empty() {
+        parts.push(head("Wants moved, a month"));
     }
-    match selection.asking {
-        Some(deed @ Deed::BuyBusiness(asked)) if asked == site.id => {
-            body += "\n\nBuy the whole business, at the price its owners name? The company then finds its wages and keeps what it earns.";
-            return Card {
-                title: site.name.clone(),
-                body,
-                actions: vec![("Yes, buy it".into(), Act::Do(deed)), ("No".into(), Act::Unask)],
-            };
-        }
-        Some(deed @ Deed::CompanyTown(asked, houses)) if asked == site.id => {
-            let wanted = sim.houses_wanted(asked);
-            body += &format!(
-                "\n\nBuild {houses} company houses and a store beside the works for {}, so that hands can live where the work is? {}",
-                sim.company_town_cost(houses),
-                match wanted {
-                    0 => "There are houses for all its hands already.".to_string(),
-                    1 => "1 more would house all its hands.".to_string(),
-                    n => format!("{n} more would house all its hands."),
-                }
-            );
-            let other = |houses| Act::Ask(Deed::CompanyTown(asked, houses));
-            let mut actions = vec![
-                ("Yes, build them".into(), Act::Do(deed)),
-                (format!("{MORE_HOUSES} more"), other(houses + MORE_HOUSES)),
-            ];
-            if houses > MORE_HOUSES {
-                actions.push((format!("{MORE_HOUSES} fewer"), other(houses - MORE_HOUSES)));
+    for need in &site.needs {
+        let way = if need.inbound { "in from" } else { "out to" };
+        let what = Amount { commodity: need.commodity, name: need.name.clone(), unit: need.unit, quantity: need.per_month, capacity: None };
+        let moved = Words::new(what.words()).then(format!(" {way} {}\n", need.other_end_name), Tone::Quiet);
+        match (need.contract, need.offer) {
+            (Some(rate), _) => {
+                parts.push(Part::Small(moved.then(format!("Under contract at {}{}", rate_of(rate), need.per), Tone::Good)));
             }
-            actions.push(("No".into(), Act::Unask));
-            return Card { title: site.name.clone(), body, actions };
+            (None, Some(rate)) => {
+                parts.push(Part::Small(moved.then(format!("Offers {}{}", rate_of(rate), need.per), Tone::Plain)));
+                let what = need.name.to_lowercase();
+                parts.push(Part::Buttons(vec![
+                    Button::new(format!("Agree its rate for {what}"), Act::OfferRate { site: site.id, need: need.index, raise: 0 }),
+                    Button::new(format!("Ask {ASK_MORE}% more for {what}"), Act::OfferRate { site: site.id, need: need.index, raise: ASK_MORE }),
+                ]));
+            }
+            (None, None) => parts.push(Part::Small(moved.then("Offers nothing for it yet", Tone::Quiet))),
         }
-        _ => {}
     }
+    if !site.holds.is_empty() {
+        parts.push(head("In its own store"));
+        parts.push(Part::Facts(site.holds.iter().map(held).collect()));
+    }
+    parts.extend(service_told(sim, served, site.id));
+    parts.extend(account_of(sim, site.id));
+    parts.extend(plans(sim, site.id));
+    parts.extend(water_told(sim, WaterUser::Works(site.id)));
+
+    parts.push(head("Buying and building"));
+    let mut buttons = Vec::new();
     if !site.owned_by_player && site.state != "Failed" {
-        actions.push(("Buy the business".into(), Act::Ask(Deed::BuyBusiness(site.id))));
+        buttons.push(Button::new("Buy the business", Act::Ask(Deed::BuyBusiness(site.id))));
     }
     let houses = match sim.houses_wanted(site.id) {
         0 => COMPANY_HOUSES,
         n => n,
     };
-    actions.push(("Build company housing".into(), Act::Ask(Deed::CompanyTown(site.id, houses))));
-    Card { title: site.name.clone(), body, actions }
+    buttons.push(Button::new("Build company housing", Act::Ask(Deed::CompanyTown(site.id, houses))));
+    parts.push(Part::Buttons(buttons));
+
+    let foot = match selection.asking {
+        Some(deed @ Deed::BuyBusiness(asked)) if asked == site.id => vec![
+            head("Buy the business"),
+            said("Buy the whole business, at the price its owners name? The company then finds its wages and keeps what it earns."),
+            Part::Buttons(vec![Button::new("Yes, buy it", Act::Do(deed)).lead(), Button::new("No", Act::Unask)]),
+        ],
+        Some(deed @ Deed::CompanyTown(asked, houses)) if asked == site.id => {
+            let wanted = match sim.houses_wanted(asked) {
+                0 => "There are houses for all its hands already.".to_string(),
+                1 => "1 more would house all its hands.".to_string(),
+                n => format!("{n} more would house all its hands."),
+            };
+            let other = |houses| Act::Ask(Deed::CompanyTown(asked, houses));
+            let mut buttons = vec![
+                Button::new("Yes, build them", Act::Do(deed)).lead(),
+                Button::new(format!("{MORE_HOUSES} more"), other(houses + MORE_HOUSES)),
+            ];
+            if houses > MORE_HOUSES {
+                buttons.push(Button::new(format!("{MORE_HOUSES} fewer"), other(houses - MORE_HOUSES)));
+            }
+            buttons.push(Button::new("No", Act::Unask));
+            vec![
+                head("Company housing"),
+                said(format!(
+                    "Build {houses} company houses and a store beside the works for {}, so that hands can live where the work is? {wanted}",
+                    sim.company_town_cost(houses)
+                )),
+                Part::Buttons(buttons),
+            ]
+        }
+        _ => Vec::new(),
+    };
+    let about = if site.owned_by_player { format!("{}, the company's own", site.what) } else { site.what.clone() };
+    Card { name: site.name.clone(), about, beside: Vec::new(), parts, foot }
 }
 
-/// How a works ran and what held it back, what its owners look for before they put in more
-/// plant, and how the railway serves it; for a business not yet built, what service its
-/// owners want to see first.
-fn how_it_runs(sim: &Sim, served: &Served, site: &SiteView, mut body: Words) -> Words {
-    let record = sim.works_record(site.id);
-    // The last is the month now running, which says little until it is over.
-    let whole = record.len().checked_sub(2).and_then(|i| record.get(i));
-    if let Some(month) = whole.or(record.last()) {
-        let (what, tone) = held_by(month.limit);
-        let so_far = if whole.is_some() { "" } else { " so far" };
-        body = body
-            .then("\n\nHeld back by: ", Tone::Heading)
-            .then(what, tone)
-            .then(format!("\n{}{so_far}: {}", month.month, month.words), Tone::Plain);
-    }
-    match sim.plant_view(site.id) {
+/// What a works' owners look for before they put in more plant; for a business not yet
+/// built, what service they want to see first.
+fn plans(sim: &Sim, site: SiteId) -> Vec<Part> {
+    match sim.plant_view(site) {
         Some(plant) if plant.enlarging.is_none() && !plant.checks.is_empty() => {
-            body = body.then(format!("\n\nBefore it puts in more plant, for {}:", plant.cost), Tone::Heading);
-            for check in &plant.checks {
-                let (tick, tone) = if check.met { ("[x]", Tone::Good) } else { ("[ ]", Tone::Quiet) };
-                body = body.then(format!("\n{tick} "), tone).then(check.words.clone(), Tone::Plain);
+            let mut checks = Words::default();
+            for (i, check) in plant.checks.iter().enumerate() {
+                let (tick, tone) = if check.met { ("✓", Tone::Good) } else { ("–", Tone::Quiet) };
+                checks = checks
+                    .then(format!("{}{tick}  ", if i == 0 { "" } else { "\n" }), tone)
+                    .then(check.words.clone(), if check.met { Tone::Plain } else { Tone::Quiet });
             }
+            vec![head("More plant"), said(format!("Before its owners put in more, for {}, they want:", plant.cost)), Part::Small(checks)]
         }
-        Some(plant) => body += &format!("\n\n{}", plant.words),
+        Some(plant) => vec![head("More plant"), said(plant.words)],
         None => {
-            let needs = sim.service_needs(site.id);
-            if !needs.is_empty() {
-                body = body.then("\n\nWhat its owners want before they build:", Tone::Heading);
-                for need in &needs {
-                    body += &format!("\n  {}.", need.words.trim_end_matches('.'));
-                }
+            let needs = sim.service_needs(site);
+            if needs.is_empty() {
+                return Vec::new();
             }
+            let wanted = needs.iter().map(|need| said(format!("{}.", need.words.trim_end_matches('.'))));
+            std::iter::once(head("What its owners want before they build")).chain(wanted).collect()
         }
     }
-    service_told(sim, served, site.id, body)
 }
 
 /// How often trains call for a place, and what they find room for.
-fn service_told(sim: &Sim, served: &Served, site: SiteId, mut body: Words) -> Words {
-    if let Some(service) = served.place(sim, site) {
-        body = body.then("\n\nIts trains", Tone::Heading);
-        body += &format!("\n{}", service.words);
-        for goods in &service.goods {
-            body += &format!("\n  {}: {}", goods.name, goods.words);
-        }
+fn service_told(sim: &Sim, served: &Served, site: SiteId) -> Vec<Part> {
+    let Some(service) = served.place(sim, site) else {
+        return Vec::new();
+    };
+    let mut parts = vec![head("Its trains"), said(service.words)];
+    for goods in service.goods {
+        parts.push(Part::Small(Words::new(format!("{}: ", goods.name)).then(goods.words, Tone::Quiet)));
     }
-    body
+    parts
 }
 
 fn town_card(sim: &Sim, served: &Served, site: &SiteView, id: TownId) -> Option<Card> {
     let town = sim.towns().into_iter().find(|t| t.id == id)?;
-    let mut body: Words = format!(
-        "{}: {} people in {:.0} households\n{:.0}% of its hands are without work",
-        town.kind,
-        crate::format::count(town.population),
-        town.households,
-        town.unemployment * 100.0
-    )
-    .into();
+    let station = town.station.and_then(|t| sim.terminal_view(t));
+    let mut facts = vec![
+        fact("People", format!("{} in {:.0} households", crate::format::count(town.population), town.households)),
+        fact("Hands without work", format!("{:.0}%", town.unemployment * 100.0)),
+    ];
     if town.wanted >= 1.0 {
-        body += &format!("\n{:.0} people would come if there were room and work", town.wanted);
+        facts.push(fact("Would come, given room and work", format!("{:.0} people", town.wanted)));
     }
-    body += &match town.station.and_then(|t| sim.terminal_view(t)) {
-        Some(terminal) => format!("\nOn the line: {} terminal.", terminal.name),
-        None => format!(
-            "\nNot on the line. A terminal (B) within {:.1} km of it would be its station.",
+    facts.push(match &station {
+        Some(terminal) => fact("On the line", Words::toned(format!("{} terminal", terminal.name), Tone::Good)),
+        None => fact("On the line", "Not yet"),
+    });
+    let mut parts = vec![Part::Facts(facts)];
+    if station.is_none() {
+        parts.push(aside(format!(
+            "A terminal (B) within {:.1} km of it would be its station.",
             sim.rules.serve_reach / 1000.0
-        ),
-    };
-    body = water::told(sim, WaterUser::Town(id), body);
-    let built = town.plots.iter().filter(|p| p.building.is_some()).count();
-    let worth = town.plots.iter().fold(Money::ZERO, |sum, p| sum + p.value);
-    body += &format!("\n\nLand: {} plots laid out, {built} built on, assessed at {worth} in all.", town.plots.len());
-    let ours: Vec<_> = town.plots.iter().filter(|p| p.owned_by_player).collect();
-    if !ours.is_empty() {
-        let value = ours.iter().fold(Money::ZERO, |sum, p| sum + p.value);
-        body += &format!("\nThe company owns {} of them, assessed at {value}.", ours.len());
-    }
-    body += "\nL shows the plots on the ground.";
-    let mut actions = Vec::new();
-    if ours.iter().any(|p| p.building.is_none()) && town.station.is_some() {
-        actions.push(("Put its lots on sale".into(), Act::ListLots(id)));
+        )));
     }
     if let Some(offer) = sim.aid_offers().into_iter().find(|offer| offer.town == id) {
-        body += &format!("\n\nAID: {}", aid_words(&offer));
+        parts.push(head("Aid for the railway"));
+        parts.push(said(aid_terms(&offer)));
+        parts.push(Part::Small(aid_state(&offer)));
+        parts.extend(aid_notes(&offer).map(aside));
         if offer.state == AidState::Open {
-            actions.push(("Accept its aid".into(), Act::AcceptAid(id)));
+            parts.push(Part::Buttons(vec![Button::new("Accept its aid", Act::AcceptAid(id)).lead()]));
         }
     }
-    body = service_told(sim, served, site.id, body);
+
+    let built = town.plots.iter().filter(|p| p.building.is_some()).count();
+    let worth = town.plots.iter().fold(Money::ZERO, |sum, p| sum + p.value);
+    let ours: Vec<_> = town.plots.iter().filter(|p| p.owned_by_player).collect();
+    let mut land = vec![
+        fact("Plots laid out", format!("{}, {built} built on", town.plots.len())),
+        fact("Assessed in all at", worth.to_string()),
+    ];
+    if !ours.is_empty() {
+        let value = ours.iter().fold(Money::ZERO, |sum, p| sum + p.value);
+        land.push(fact("The company's own", format!("{}, assessed at {value}", ours.len())));
+    }
+    parts.extend([head("Land"), Part::Facts(land), aside("L shows the plots on the ground.")]);
+    if ours.iter().any(|p| p.building.is_none()) && town.station.is_some() {
+        parts.push(Part::Buttons(vec![Button::new("Put its lots on sale", Act::ListLots(id))]));
+    }
+
+    parts.extend(service_told(sim, served, site.id));
     let journeys: Vec<_> = served.pairs(sim).into_iter().filter(|p| p.from == id).collect();
     if !journeys.is_empty() {
-        body = body.then("\n\nJourneys from here", Tone::Heading);
-        for pair in journeys.iter().take(MOST_TOLD) {
-            body += &format!("\n  {}", pair.words);
-        }
+        parts.push(head("Journeys from here"));
+        parts.extend(journeys.into_iter().take(MOST_TOLD).map(|pair| said(pair.words)));
     }
     let market = sim.market_view(id);
     if !market.is_empty() {
-        body = body.then("\n\nIts dealers", Tone::Heading);
-        for goods in &market {
+        parts.push(head("Its dealers"));
+        for goods in market {
             let short = goods.unsold >= 1.0 || goods.price < goods.full_price;
-            body = body.then(format!("\n  {}", goods.words), if short { Tone::Warn } else { Tone::Plain });
+            parts.push(Part::Small(Words::toned(goods.words, if short { Tone::Warn } else { Tone::Plain })));
         }
     }
     if !site.holds.is_empty() {
-        body += "\n\nAt its market:";
-        for held in &site.holds {
-            body += &format!("\n  {}", amount(held));
-        }
+        parts.push(head("At its market"));
+        parts.push(Part::Facts(site.holds.iter().map(held).collect()));
     }
-    if let Some(account) = sim.site_account(site.id) {
-        body += &account_words(&account);
-    }
-    Some(Card { title: town.name, body, actions })
+    parts.extend(account_of(sim, site.id));
+    parts.extend(water_told(sim, WaterUser::Town(id)));
+    Some(Card {
+        about: town.kind,
+        name: town.name,
+        beside: Vec::new(),
+        parts,
+        foot: Vec::new(),
+    })
 }
 
 fn terminal_card(sim: &Sim, id: logistically_sim::TerminalId) -> Option<Card> {
     let terminal = sim.terminal_view(id)?;
-    let mut body = Words::new(format!("Terminal: {:.0} m of track", terminal.length));
-    if terminal.stores.is_empty() {
-        body += "\nNo stores yet: they are built for what the first train to call here handles.";
-    } else {
-        body += "\n\nStores:";
-        for store in &terminal.stores {
-            body += &format!("\n  {}, {}", store.kind, amount(&store.held));
-        }
-    }
-    if !terminal.equipment.is_empty() {
-        body += &format!("\n\nEquipment: {}", terminal.equipment.join(", "));
-    }
-    body = water::told(sim, WaterUser::Tank(id), body);
     let serves: Vec<String> = terminal.serves.iter().filter_map(|s| sim.site_view(*s)).map(|s| s.name).collect();
-    body += &if serves.is_empty() {
-        "\n\nNothing within reach of it.".to_string()
-    } else {
-        format!("\n\nServes: {}", serves.join(", "))
-    };
+    let mut facts = vec![
+        fact("Track", format!("{:.0} m", terminal.length)),
+        match serves.is_empty() {
+            true => fact("Serves", Words::toned("nothing within reach of it", Tone::Warn)),
+            false => fact("Serves", serves.join(", ")),
+        },
+    ];
+    if !terminal.equipment.is_empty() {
+        facts.push(fact("Equipment", terminal.equipment.join(", ")));
+    }
     if !terminal.trains_here.is_empty() {
         let names: Vec<String> = terminal.trains_here.iter().map(|t| format!("Train {}", t.0 + 1)).collect();
-        body += &format!("\nStanding here: {}", names.join(", "));
+        facts.push(fact("Standing here", names.join(", ")));
     }
-    Some(Card { title: format!("{} terminal", terminal.name), body, actions: Vec::new() })
+    let mut parts = vec![Part::Facts(facts), head("Its stores")];
+    parts.push(if terminal.stores.is_empty() {
+        aside("No stores yet: they are built for what the first train to call here handles.")
+    } else {
+        let stores = terminal.stores.iter().map(|store| {
+            let (name, much) = held(&store.held);
+            (format!("{}, {}", store.kind, name.to_lowercase()), much)
+        });
+        Part::Facts(stores.collect())
+    });
+    parts.extend(water_told(sim, WaterUser::Tank(id)));
+    Some(Card { name: format!("{} terminal", terminal.name), about: "The company's own".into(), beside: Vec::new(), parts, foot: Vec::new() })
 }
 
-fn company_card(sim: &Sim, form: &OrderForm, page: Page) -> Card {
+fn company_card(sim: &Sim, form: &OrderForm, page: Page, depot: &SiteView) -> Card {
     let mut card = match page {
-        Page::Main | Page::Construction => return company_main(sim, form),
+        Page::Main | Page::Construction => return company_main(sim, form, depot),
         Page::Credit => credit_card(sim),
         Page::Aid => aid_card(sim),
         Page::Land => land_card(sim),
     };
-    card.actions.push(("Back".into(), Act::Page(Page::Main)));
+    card.beside.push(Button::new("Back", Act::Page(Page::Main)).tip("To the company's own card"));
     card
 }
 
@@ -962,70 +1031,110 @@ pub fn standing_words(standing: &Standing) -> Option<String> {
     }
 }
 
-fn company_main(sim: &Sim, form: &OrderForm) -> Card {
+/// How the company stands with its creditors, boxed, when it does not stand well.
+fn standing_told(standing: &Standing) -> Option<Part> {
+    standing_words(standing).map(|words| Part::Warning(format!("{words}.").into()))
+}
+
+fn company_main(sim: &Sim, form: &OrderForm, depot: &SiteView) -> Card {
     let ledger = sim.ledger();
     let credit = sim.credit();
-    let mut body = format!("Cash {}", ledger.cash);
-    if let Some(words) = standing_words(&credit.standing) {
-        body += &format!("\n{words}.");
-    }
+    let mut parts: Vec<Part> = standing_told(&credit.standing).into_iter().collect();
+    let mut facts = vec![fact("Cash", owed_or_held(ledger.cash))];
     if let Some(profit) = ledger.last_month_profit {
-        body += &if profit < Money::ZERO {
-            format!("\nLast month: a loss of {}", Money::ZERO - profit)
+        facts.push(fact("Last month", if profit < Money::ZERO {
+            Words::toned(format!("a loss of {}", Money::ZERO - profit), Tone::Warn)
         } else {
-            format!("\nLast month: a profit of {profit}")
-        };
+            Words::toned(format!("a profit of {profit}"), Tone::Good)
+        }));
     }
-    body += &format!("\nOwes {}. The bank would lend {} more.", credit.debt, credit.can_borrow);
+    facts.push(fact("Owes", credit.debt.to_string()));
+    facts.push(fact("The bank would lend", format!("{} more", credit.can_borrow)));
     let aid = sim.aid_offers();
     let open = aid.iter().filter(|offer| offer.state == AidState::Open).count();
     let promised = aid.iter().filter(|offer| offer.state == AidState::Promised).count();
-    if open + promised > 0 {
-        body += &format!("\nAid from towns: {open} on offer, {promised} accepted and still to be earned.");
+    if open > 0 {
+        facts.push(fact("Aid on offer", if open == 1 { "from 1 town".to_string() } else { format!("from {open} towns") }));
+    }
+    if promised > 0 {
+        facts.push(fact("Aid accepted", format!("from {promised}, still to be earned")));
     }
     let signed = sim.deals().iter().filter(|deal| deal.active).count();
     if signed > 0 {
-        body += &format!("\nContracts in force: {signed}.");
+        facts.push(fact("Contracts in force", signed.to_string()));
     }
-    let mut actions = vec![
-        ("The books".into(), Act::Open(Filling::Report(Report::Money))),
-        ("Its contracts".into(), Act::Open(Filling::Report(Report::Contracts))),
-        ("Borrowing".into(), Act::Page(Page::Credit)),
-        ("Aid on offer".into(), Act::Page(Page::Aid)),
-        ("Land".into(), Act::Page(Page::Land)),
-        ("Construction".into(), Act::Page(Page::Construction)),
-    ];
+    parts.push(Part::Facts(facts));
+    parts.push(head("Its affairs"));
+    parts.push(Part::Buttons(vec![
+        Button::new("Borrowing", Act::Page(Page::Credit)),
+        Button::new("Aid on offer", Act::Page(Page::Aid)),
+        Button::new("Land", Act::Page(Page::Land)),
+        Button::new("Construction", Act::Page(Page::Construction)),
+        Button::new("The books", Act::Open(Filling::Report(Report::Money))),
+        Button::new("Its contracts", Act::Open(Filling::Report(Report::Contracts))),
+    ]));
+
     // Offers of aid have a page of their own.
     let public = sim.proposals().into_iter().filter(|p| p.business.is_none());
-    for proposal in public.filter(|p| !aid.iter().any(|offer| offer.proposal == p.id)) {
-        body += &format!("\n\n{} PROPOSES: {}", proposal.from.to_uppercase(), proposal.terms);
-        actions.push((format!("Accept the {}'s terms", proposal.from), Act::Accept(proposal.id)));
+    for (i, proposal) in public.filter(|p| !aid.iter().any(|offer| offer.proposal == p.id)).enumerate() {
+        parts.push(head(format!("{} proposes", proposal.from)));
+        parts.push(said(proposal.terms));
+        let accept = Button::new(format!("Accept the {}'s terms", proposal.from), Act::Accept(proposal.id));
+        parts.push(Part::Buttons(vec![if i == 0 && form.0.is_empty() { accept.lead() } else { accept }]));
     }
+
+    parts.push(head("Rolling stock"));
+    parts.push(aside("Delivered to the exchange siding."));
     let year = sim.calendar().date(sim.now()).year;
-    body += "\n\nRolling stock, delivered to the exchange siding:";
     for (i, kind) in sim.rules.stock.iter().enumerate().filter(|(_, kind)| kind.year <= year) {
-        body += &format!("\n  {}  {}", kind.name, Money::dollars(kind.price));
-        actions.push((format!("+ {}", kind.name), Act::Want(i)));
+        parts.push(Part::Row(
+            Words::new(kind.name.clone()).then(format!("   {}", Money::dollars(kind.price)), Tone::Quiet),
+            vec![Button::new(format!("+ {}", kind.name), Act::Want(i))],
+        ));
     }
-    if !form.0.is_empty() {
-        let mut counts: Vec<(usize, usize)> = Vec::new();
-        for &i in &form.0 {
-            match counts.iter_mut().find(|(kind, _)| *kind == i) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((i, 1)),
-            }
+    parts.push(head("The mail"));
+    parts.push(Part::Buttons(vec![Button::new("Offer to carry the mail", Act::MailContract)]));
+    Card {
+        name: "The company".into(),
+        about: format!("Its offices: {}", depot.name),
+        beside: Vec::new(),
+        parts,
+        foot: order_form(sim, form, ledger.cash),
+    }
+}
+
+/// What the player has put on the order form, kind by kind, and what it comes to. It stays
+/// in sight at the foot while more is added from the list.
+fn order_form(sim: &Sim, form: &OrderForm, cash: Money) -> Vec<Part> {
+    if form.0.is_empty() {
+        return Vec::new();
+    }
+    let mut counts: Vec<(usize, usize)> = Vec::new();
+    for &i in &form.0 {
+        match counts.iter_mut().find(|(kind, _)| *kind == i) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((i, 1)),
         }
-        let wanted: Vec<String> = counts
-            .iter()
-            .filter_map(|(i, n)| Some(format!("{n} x {}", sim.rules.stock.get(*i)?.name)))
-            .collect();
-        let total: f64 = form.0.iter().filter_map(|i| sim.rules.stock.get(*i)).map(|kind| kind.price).sum();
-        body += &format!("\n\nORDER FORM: {}   {}", wanted.join(", "), Money::dollars(total));
-        actions.push(("Place the order".into(), Act::PlaceOrder));
-        actions.push(("Clear the form".into(), Act::ClearOrder));
     }
-    actions.push(("Offer to carry the mail".into(), Act::MailContract));
-    Card { title: "The company".into(), body: body.into(), actions }
+    let total: Money = Money::dollars(form.0.iter().filter_map(|i| sim.rules.stock.get(*i)).map(|kind| kind.price).sum());
+    let mut lines: Vec<Line> = counts
+        .iter()
+        .filter_map(|&(i, n)| {
+            let kind = sim.rules.stock.get(i)?;
+            Some(Line::new(vec![cell(format!("{n} × {}", kind.name)), cell(Money::dollars(kind.price * n as f64).to_string())]))
+        })
+        .collect();
+    lines.push(Line::new(vec![cell("In all"), toned(total.to_string(), if total > cash { Tone::Warn } else { Tone::Plain })]).look(Look::Total));
+    vec![
+        head("Order form"),
+        Part::Table { columns: vec![Column::rest("", STOP_LETTERS), Column::figure("", SUM_LETTERS)], sorted: None, lines },
+        Part::Buttons(vec![
+            Button::new("Place the order", Act::PlaceOrder)
+                .lead()
+                .only_if(total <= cash, format!("That costs {total}; the company has {cash}.")),
+            Button::new("Clear the form", Act::ClearOrder),
+        ]),
+    ]
 }
 
 /// Sums the borrowing page offers to borrow, in dollars.
@@ -1033,68 +1142,68 @@ const BORROW: [u32; 3] = [5_000, 25_000, 100_000];
 
 fn credit_card(sim: &Sim) -> Card {
     let credit = sim.credit();
-    let mut body = format!("Cash {}", credit.cash);
-    if let Some(words) = standing_words(&credit.standing) {
-        body += &format!("\n{words}.");
-    }
-    body += &format!(
-        "\n\nThe line and its equipment cost {}. The bank lends up to {:.0}% of that",
-        credit.property,
-        sim.rules.loan_to_value * 100.0
-    );
-    body += &match credit.earned_before_interest {
+    let mut parts: Vec<Part> = standing_told(&credit.standing).into_iter().collect();
+    parts.push(Part::Facts(vec![
+        fact("Cash", owed_or_held(credit.cash)),
+        fact("Owed in all", credit.debt.to_string()),
+        fact("Due next month", credit.due_next_month.to_string()),
+    ]));
+
+    parts.push(head("From the bank"));
+    let most = credit.can_borrow.as_dollars();
+    parts.push(Part::Facts(vec![
+        fact("It would lend", format!("{} more", credit.can_borrow)),
+        fact("Interest", format!("{:.0}% a year", credit.loan_rate * 100.0)),
+        fact("Repaid", format!("monthly over {} years", credit.loan_months / 12)),
+    ]));
+    let too_much = format!("The bank would lend {} more, and no loan under {}.", credit.can_borrow, Money::dollars(sim.rules.smallest_loan));
+    let mut sums: Vec<Button> = BORROW
+        .iter()
+        .map(|&sum| {
+            Button::new(format!("Borrow {}", Money::dollars(f64::from(sum))), Act::Borrow(Some(sum)))
+                .only_if(f64::from(sum) <= most, too_much.clone())
+        })
+        .collect();
+    sums.push(Button::new("Borrow all it will lend", Act::Borrow(None)).only_if(most >= sim.rules.smallest_loan, too_much));
+    parts.push(Part::Buttons(sums));
+    let earnings = match credit.earned_before_interest {
         Some(earned) => format!(
             ", and no more than {:.0} times what the line earned before interest in the last year ({earned}).",
             sim.rules.loan_earnings_multiple
         ),
         None => ". Once the line has had time to open it will look at what it earns as well.".to_string(),
     };
-    body += &format!(
-        "\nIt would lend {} more, at {:.0}% a year, repaid monthly over {} years.",
-        credit.can_borrow,
-        credit.loan_rate * 100.0,
-        credit.loan_months / 12
-    );
-    body += &format!("\n\nOwed in all: {}\nDue next month: {}", credit.debt, credit.due_next_month);
-    let mut actions = Vec::new();
+    parts.push(aside(format!(
+        "The line and its equipment cost {}. The bank lends up to {:.0}% of that{earnings}",
+        credit.property,
+        sim.rules.loan_to_value * 100.0
+    )));
+
     if !credit.loans.is_empty() {
-        body += "\n\nLoans:";
+        parts.push(head("Loans"));
     }
     for (i, loan) in credit.loans.iter().enumerate() {
-        body += &format!(
-            "\n  {}. {}: {} owed at {:.0}%, {} a month, {} months to run",
-            i + 1,
-            loan.lender,
-            loan.balance,
+        let terms = format!(
+            "\n{:.0}%, {} a month, {} months to run",
             loan.annual_rate * 100.0,
             loan.instalment,
             loan.months_left
         );
-        actions.push((format!("Pay off loan {}", i + 1), Act::Repay(loan.id)));
+        parts.push(Part::Row(
+            Words::new(format!("{}. {}: {} owed", i + 1, loan.lender, loan.balance)).then(terms, Tone::Quiet),
+            vec![Button::new(format!("Pay off loan {}", i + 1), Act::Repay(loan.id))
+                .only_if(loan.balance <= credit.cash, format!("That takes {}; the company has {}.", loan.balance, credit.cash))],
+        ));
     }
     if !credit.bonds.is_empty() {
-        body += "\n\nBonds, repaid in full at the end of their term:";
+        parts.push(head("Bonds"));
+        parts.push(aside("Repaid in full at the end of their term."));
     }
     for bond in &credit.bonds {
-        body += &format!(
-            "\n  {}: {} at {:.0}%, {} months to run",
-            bond.holder,
-            bond.face,
-            bond.annual_coupon * 100.0,
-            bond.months_left
-        );
+        let terms = format!("\n{:.0}%, {} months to run", bond.annual_coupon * 100.0, bond.months_left);
+        parts.push(Part::Small(Words::new(format!("{}: {}", bond.holder, bond.face)).then(terms, Tone::Quiet)));
     }
-    let most = credit.can_borrow.as_dollars();
-    let mut borrow: Vec<(String, Act)> = BORROW
-        .iter()
-        .filter(|sum| f64::from(**sum) <= most)
-        .map(|sum| (format!("Borrow {}", Money::dollars(f64::from(*sum))), Act::Borrow(Some(*sum))))
-        .collect();
-    if most >= sim.rules.smallest_loan {
-        borrow.push(("Borrow all it will lend".into(), Act::Borrow(None)));
-    }
-    borrow.append(&mut actions);
-    Card { title: "Borrowing".into(), body: body.into(), actions: borrow }
+    Card { name: "Borrowing".into(), about: "The company's debts".into(), beside: Vec::new(), parts, foot: Vec::new() }
 }
 
 /// What a town offers, on one line: "$20,320 gift, $20,400 for bonds, 48 lots".
@@ -1113,75 +1222,63 @@ pub fn aid_terms(offer: &AidView) -> String {
 }
 
 /// Where an offer stands.
-fn aid_state(offer: &AidView) -> String {
+fn aid_state(offer: &AidView) -> Words {
     match offer.state {
-        AidState::Open => format!("on offer, if there before {}", offer.deadline),
-        AidState::Promised => format!("ACCEPTED, due if there before {}", offer.deadline),
-        AidState::Kept => "paid: the line arrived in time".to_string(),
-        AidState::Withheld => "lost: the line was late".to_string(),
-        AidState::Expired => "lapsed, never taken up".to_string(),
-        AidState::Withdrawn => "withdrawn: the line arrived first".to_string(),
+        AidState::Open => Words::toned(format!("On offer, if there before {}", offer.deadline), Tone::Quiet),
+        AidState::Promised => Words::toned(format!("Accepted: due if there before {}", offer.deadline), Tone::Good),
+        AidState::Kept => Words::toned("Paid: the line arrived in time", Tone::Good),
+        AidState::Withheld => Words::toned("Lost: the line was late", Tone::Warn),
+        AidState::Expired => Words::toned("Lapsed, never taken up", Tone::Quiet),
+        AidState::Withdrawn => Words::toned("Withdrawn: the line arrived first", Tone::Quiet),
     }
 }
 
-/// A town's offer of aid in full, for the town's own panel.
-fn aid_words(offer: &AidView) -> String {
-    let mut out = format!("{}; {}.", aid_terms(offer), aid_state(offer));
-    if offer.bonds > Money::ZERO {
-        out += &format!(
-            "\n  The bonds are money lent: {:.0}% a year, repaid after {} years.",
-            offer.bond_coupon * 100.0,
-            offer.bond_years
-        );
-    }
-    if offer.lots > 0 {
-        out += &format!("\n  The lots are assessed at about {} today.", offer.lots_value);
-    }
-    out
+/// What the bonds and the lots in a town's offer amount to, for the town's own card.
+fn aid_notes(offer: &AidView) -> impl Iterator<Item = String> {
+    let bonds = (offer.bonds > Money::ZERO).then(|| {
+        format!("The bonds are money lent: {:.0}% a year, repaid after {} years.", offer.bond_coupon * 100.0, offer.bond_years)
+    });
+    let lots = (offer.lots > 0).then(|| format!("The lots are assessed at about {} today.", offer.lots_value));
+    bonds.into_iter().chain(lots)
 }
 
 fn aid_card(sim: &Sim) -> Card {
     let mut offers = sim.aid_offers();
     offers.sort_by(|a, b| a.distance_km.total_cmp(&b.distance_km));
-    let mut body = format!(
+    let mut terms = format!(
         "Towns that want the railway will pay for it, when a terminal opens within {:.1} km of them before a date. A late line gets nothing, and a town reached before its offer is accepted keeps its money.",
         sim.rules.serve_reach / 1000.0
     );
     if let Some(offer) = offers.iter().find(|offer| offer.bonds > Money::ZERO) {
-        body += &format!(
+        terms += &format!(
             " Money for bonds is lent: {:.0}% a year, repaid after {} years.",
             offer.bond_coupon * 100.0,
             offer.bond_years
         );
     }
-    let mut actions = Vec::new();
+    let mut parts = vec![aside(terms)];
     for offer in &offers {
-        body += &format!(
-            "\n\n{}, {:.0} km: {}\n  {}",
-            offer.town_name.to_uppercase(),
-            offer.distance_km,
-            aid_terms(offer),
-            aid_state(offer)
-        );
-        if offer.state == AidState::Open {
-            actions.push((format!("Accept {}'s", offer.town_name), Act::AcceptAid(offer.town)));
-        }
+        parts.push(head(format!("{}, {:.0} km", offer.town_name, offer.distance_km)));
+        let mut words = Words::new(aid_terms(offer)).then("\n", Tone::Plain);
+        words.0.extend(aid_state(offer).0);
+        let accept = (offer.state == AidState::Open)
+            .then(|| Button::new(format!("Accept {}'s", offer.town_name), Act::AcceptAid(offer.town)));
+        parts.push(Part::Row(words, accept.into_iter().collect()));
     }
     if offers.is_empty() {
-        body += "\n\nNo town has made an offer.";
+        parts.push(said("No town has made an offer."));
     }
-    Card { title: "Aid on offer".into(), body: body.into(), actions }
+    Card { name: "Aid on offer".into(), about: "What towns would give for a railway".into(), beside: Vec::new(), parts, foot: Vec::new() }
 }
 
 fn land_card(sim: &Sim) -> Card {
     let land = sim.company_land();
     let towns = sim.towns();
     let served = |town: TownId| towns.iter().any(|t| t.id == town && t.station.is_some());
-    let mut body = format!(
-        "The company has sold {} of land and bought {}. Lots sell only where the line has a terminal: put on sale, they are bought by settlers as the town grows. L shows them on the ground.",
-        land.sold, land.bought
-    );
-    let mut actions = Vec::new();
+    let mut parts = vec![
+        Part::Facts(vec![fact("Sold so far", land.sold.to_string()), fact("Bought so far", land.bought.to_string())]),
+        aside("Lots sell only where the line has a terminal: put on sale, they are bought by settlers as the town grows. L shows them on the ground."),
+    ];
     let (mut waiting, mut waiting_worth) = (0, Money::ZERO);
     for town in &land.towns {
         if !served(town.town) {
@@ -1191,42 +1288,113 @@ fn land_card(sim: &Sim) -> Card {
         }
         let vacant = town.plots.iter().filter(|lot| lot.can_sell && lot.vacant).count();
         let listed = town.plots.iter().filter(|lot| lot.listed.is_some()).count();
-        body += &format!(
-            "\n\n{}: {} lots, assessed at {}\n  {vacant} vacant and saleable, {listed} on sale, {} sold so far",
-            town.name.to_uppercase(),
-            town.plots.len(),
-            town.value,
-            town.sold
-        );
+        parts.push(head(&town.name));
+        parts.push(Part::Facts(vec![
+            fact("Lots held", format!("{}, assessed at {}", town.plots.len(), town.value)),
+            fact("Vacant and saleable", vacant.to_string()),
+            fact("On sale", listed.to_string()),
+            fact("Sold so far", town.sold.to_string()),
+        ]));
         if vacant > listed {
-            actions.push((format!("Put {}'s lots on sale", town.name), Act::ListLots(town.town)));
+            parts.push(Part::Buttons(vec![Button::new(format!("Put {}'s lots on sale", town.name), Act::ListLots(town.town))]));
         }
     }
     if waiting > 0 {
-        body += &format!(
-            "\n\nIn towns the line has not reached, {waiting} lots of station ground and trackside are kept for the railway, assessed at {waiting_worth}."
-        );
+        parts.push(head("Where the line has not reached"));
+        parts.push(Part::Facts(vec![fact("Lots held", format!("{waiting}, assessed at {waiting_worth}"))]));
+        parts.push(aside("Station ground and trackside, kept for the railway."));
     }
-    Card { title: "The company's land".into(), body: body.into(), actions }
+    Card { name: "The company's land".into(), about: "Town lots it holds".into(), beside: Vec::new(), parts, foot: Vec::new() }
 }
 
-/// What something has earned the railway and cost it, in a few lines.
-fn account_words(account: &AccountView) -> String {
+/// What a place has earned the railway and cost it.
+fn account_of(sim: &Sim, site: SiteId) -> Vec<Part> {
+    sim.site_account(site).map_or_else(Vec::new, |account| account_parts(&account))
+}
+
+fn account_parts(account: &AccountView) -> Vec<Part> {
     if account.earns.is_empty() && account.costs.is_empty() && account.built_for == Money::ZERO {
-        return String::new();
+        return Vec::new();
     }
-    let mut out = "\n\nIts account, the last twelve months (and since the start):".to_string();
-    for line in &account.earns {
-        out += &format!("\n  {}: {} ({})", line.label, line.last_year, line.total);
-    }
-    for line in &account.costs {
-        out += &format!("\n  {}: -{} (-{})", line.label, line.last_year, line.total);
-    }
-    out += &format!("\n  Net: {} ({})", account.net_last_year, account.net_total);
+    let line = |label: &str, year: Money, total: Money| {
+        Line::new(vec![cell(label), cell(year.to_string()), cell(total.to_string())])
+    };
+    let news = |sum: Money| match sum.cmp(&Money::ZERO) {
+        Ordering::Less => Tone::Warn,
+        Ordering::Equal => Tone::Plain,
+        Ordering::Greater => Tone::Good,
+    };
+    let mut lines: Vec<Line> = account.earns.iter().map(|l| line(&l.label, l.last_year, l.total)).collect();
+    lines.extend(account.costs.iter().map(|l| line(&l.label, Money::ZERO - l.last_year, Money::ZERO - l.total)));
+    lines.push(
+        Line::new(vec![
+            cell("Net"),
+            toned(account.net_last_year.to_string(), news(account.net_last_year)),
+            toned(account.net_total.to_string(), news(account.net_total)),
+        ])
+        .look(Look::Total),
+    );
     if account.built_for > Money::ZERO {
-        out += &format!("\n  Cost to build or buy: {}", account.built_for);
+        lines.push(Line::new(vec![
+            toned("Cost to build or buy", Tone::Quiet),
+            cell(""),
+            toned(account.built_for.to_string(), Tone::Quiet),
+        ]));
     }
-    out
+    let columns = vec![Column::rest("", STOP_LETTERS), Column::figure("12 months", SUM_LETTERS), Column::figure("Since start", SUM_LETTERS)];
+    vec![head("Its account"), Part::Table { columns, sorted: None, lines }]
+}
+
+/// Where a place's water comes from. Nothing on bare land.
+fn water_told(sim: &Sim, user: WaterUser) -> Vec<Part> {
+    // It comes with a heading of its own, for a run of words; here the caption is that.
+    let mut words: Vec<(String, Tone)> = water::told(sim, user, Words::default()).0.into_iter().skip(1).collect();
+    let Some((first, _)) = words.first_mut() else {
+        return Vec::new();
+    };
+    *first = first.trim_start().to_string();
+    vec![head("Water"), Part::Small(Words(words))]
+}
+
+fn head(name: impl Into<String>) -> Part {
+    Part::Head(name.into())
+}
+
+/// Prose that has something to say, and prose that only explains.
+fn said(words: impl Into<String>) -> Part {
+    Part::Small(Words::new(words))
+}
+
+fn aside(words: impl Into<String>) -> Part {
+    Part::Small(Words::toned(words, Tone::Quiet))
+}
+
+fn fact(name: &str, value: impl Into<Words>) -> (String, Words) {
+    (name.to_string(), value.into())
+}
+
+/// "Logs" and "120 of 400 m³".
+fn held(a: &Amount) -> (String, Words) {
+    let much = match a.capacity {
+        Some(most) => format!("{:.0} of {:.0}{}", a.quantity, most, a.unit),
+        None => format!("{:.0}{}", a.quantity, a.unit),
+    };
+    (a.name.clone(), much.into())
+}
+
+/// The company's cash, in amber when it is less than nothing.
+fn owed_or_held(cash: Money) -> Words {
+    Words::toned(cash.to_string(), if cash < Money::ZERO { Tone::Warn } else { Tone::Plain })
+}
+
+fn lines(each: impl Iterator<Item = String>) -> String {
+    each.collect::<Vec<_>>().join("\n")
+}
+
+/// The simulation gives its reasons as they stand in a sentence; here each has a line.
+pub fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// Rings what is selected, so it can be found on the ground.

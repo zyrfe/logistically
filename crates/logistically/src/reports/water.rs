@@ -1,6 +1,6 @@
 //! Who draws water, where from, and what each gets month by month. Water is counted only in
 //! a country: bare land has no rivers to draw on.
-use super::{Ask, Key, List, Made, View, number, word};
+use super::{Ask, Key, List, Made, View, note, number, word};
 use crate::{
     format::{count, distance, quantity, share, sum},
     sheet::{Tone, Words},
@@ -75,7 +75,7 @@ pub fn told(sim: &Sim, user: WaterUser, mut body: Words) -> Words {
     body = body.then("\n\nWater", Tone::Heading);
     if let Some((level, size)) = one.tank {
         body = body.then(
-            format!("\nIn its tank: {} of {} m3", count(level), count(size)),
+            format!("\nIn its tank: {} of {} m³", count(level), count(size)),
             if level < 0.2 * size { Tone::Warn } else { Tone::Plain },
         );
     }
@@ -84,7 +84,7 @@ pub fn told(sim: &Sim, user: WaterUser, mut body: Words) -> Words {
         let m = water.month as usize - 1;
         let (wants, gets) = (f64::from(one.wanted[m]), f64::from(one.given[m]));
         let gets = if one.hoped { format!("could have {}", quantity(gets, "")) } else { format!("gets {}", quantity(gets, "")) };
-        body = body.then(format!("\nThis month it wants {} m3 a day and {gets}.", quantity(wants, "")), Tone::Quiet);
+        body = body.then(format!("\nThis month it wants {} m³ a day and {gets}.", quantity(wants, "")), Tone::Quiet);
     }
     body
 }
@@ -136,24 +136,26 @@ pub(super) fn page(view: &View) -> Made {
         let dry = if cost > Money::ZERO { format!(" The company's tanks cost {cost} a month to fill.") } else { String::new() };
         summary = summary.then(dry, Tone::Plain);
     }
-    summary = summary.then("\nA river serves whoever is upstream first; at one place people come first, then engines, then works.", Tone::Quiet);
-    let mut parts = vec![Part::Text(summary)];
+    let mut parts = vec![
+        Part::Text(summary),
+        note("A river serves whoever is upstream first; at one place people come first, then engines, then works."),
+    ];
     match view.desk.water.and_then(|user| all.iter().find(|one| one.user == user)) {
         Some(one) => parts.extend(one_user(sim, one)),
-        None => parts.push(Part::quiet("Press a line to go there and see its year. The map's Water layer (M) draws a line from each to its water.")),
+        None => parts.push(note("Press a line to go there and see its year. The map's Water layer (M) draws a line from each to its water.")),
     }
     let mut list = List::new(
         vec![
             Column::words("Who", 20),
             Column::words("What", 8).tip("A business not yet built is planned: it draws nothing, and is told what it could have"),
             Column::rest("Draws on", 24),
+            Column::words("Stands", 14),
             Column::figure("Wants", 7).tip("Cubic metres a day, this month"),
             Column::figure("Gets", 7).tip("Cubic metres a day, this month"),
             Column::figure("At worst", 9).tip("Share of what it wants that it gets in its driest month"),
-            Column::words("Stands", 14),
             Column::figure("A month", 8).tip("What the company pays to pump it. Only its own tanks cost it anything"),
         ],
-        (6, true),
+        (3, true),
     );
     for one in all {
         let stands = standing(sim, &water, one);
@@ -172,10 +174,10 @@ pub(super) fn page(view: &View) -> Made {
                 (word(&one.name), cell(one.name.clone())),
                 (word(kind(one)), toned(kind(one), if one.hoped { Tone::Quiet } else { Tone::Plain })),
                 source(one).map_or((Key::None, toned("nothing in reach", Tone::Warn)), |words| (word(&words), cell(words))),
+                (number(rank), toned(stands.words(), stands.tone())),
                 figure(wants),
                 figure(gets),
                 (number(f64::from(worst)), toned(share(f64::from(worst)), if worst < 0.5 { Tone::Warn } else { Tone::Plain })),
-                (number(rank), toned(stands.words(), stands.tone())),
                 (number(one.a_month.as_dollars()), cell(sum(one.a_month))),
             ],
             Some(Act::Report(Ask::Water(one.user, one.at.as_vec2().into()))),
@@ -192,7 +194,7 @@ fn one_user(sim: &Sim, one: &WaterUseView) -> Vec<Part> {
     let from = sim.rules.water.short_from;
     let mut words = Words::new(one.words.clone());
     if let Some((level, size)) = one.tank {
-        words = words.then(format!("\nIn its tank: {} of {} m3.", count(level), count(size)), Tone::Plain);
+        words = words.then(format!("\nIn its tank: {} of {} m³.", count(level), count(size)), Tone::Plain);
     }
     // People without mains go for it themselves.
     let piped = !matches!(one.user, WaterUser::Town(_)) || one.mains;
@@ -204,7 +206,7 @@ fn one_user(sim: &Sim, one: &WaterUseView) -> Vec<Part> {
         };
         words = words.then(format!("\n{} of pipe, and {how}.", distance(source.distance)), Tone::Quiet);
     }
-    let mut columns = vec![Column::rest("m3 a day", 9)];
+    let mut columns = vec![Column::rest("m³ a day", 9)];
     columns.extend(MONTHS.map(|month| Column::figure(month, 5)));
     let row = |name: &str, of: &[f32; 12], tone: &dyn Fn(usize) -> Tone| {
         let mut cells = vec![cell(name)];
@@ -219,10 +221,11 @@ fn one_user(sim: &Sim, one: &WaterUseView) -> Vec<Part> {
     if let Some(source) = one.source.as_ref().filter(|s| s.spare.iter().all(|spare| *spare < 100_000.0)) {
         lines.push(row("Left over", &source.spare, &|_| Tone::Quiet));
     }
-    let mut parts = vec![Part::Head(one.name.clone()), Part::Text(words), Part::Table { columns, sorted: None, lines }];
-    if let Some(pick) = pick(sim, one.user) {
-        parts.push(Part::Buttons(vec![Button::new("See its card", Act::GoTo(pick))]));
-    }
+    let mut parts = vec![Part::Head(one.name.clone())];
+    let card = pick(sim, one.user).map(|pick| Button::new("See its card", Act::GoTo(pick)));
+    parts.push(Part::Row(words, card.into_iter().collect()));
+    parts.push(Part::Table { columns, sorted: None, lines });
+    parts.push(Part::Head("Everyone who draws water".into()));
     parts
 }
 

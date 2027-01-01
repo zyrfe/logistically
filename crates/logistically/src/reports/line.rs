@@ -1,6 +1,6 @@
 //! What the line that stands costs to keep and what harms it: its structures and their
 //! age, what is shut or slowed now, and what has struck it against what was advised.
-use super::{Ask, Key, List, Made, Structure, View, number, word};
+use super::{Ask, Key, List, Made, Structure, View, note, number, word};
 use crate::{
     format::{count, day, share},
     sheet::{Tone, Words},
@@ -47,10 +47,10 @@ pub fn order(ask: Ask, sim: &mut Sim) -> Option<String> {
 fn offer(view: &View, order: Order, label: String, question: String, tip: String) -> Vec<Part> {
     let ask = |ask: Ask| Act::Report(ask);
     if view.desk.weighing == Some(order) {
-        return vec![
-            Part::Text(Words::toned(question, Tone::Warn)),
-            Part::Buttons(vec![Button::new("Yes", ask(Ask::Give(order))), Button::new("No", ask(Ask::Weigh(None)))]),
-        ];
+        return vec![Part::Row(
+            Words::toned(question, Tone::Warn),
+            vec![Button::new("Yes", ask(Ask::Give(order))).lead(), Button::new("No", ask(Ask::Weigh(None)))],
+        )];
     }
     vec![Part::Buttons(vec![Button::new(label, ask(Ask::Weigh(Some(order)))).tip(tip)])]
 }
@@ -85,13 +85,12 @@ pub fn structures(view: &View) -> Made {
     let calendar = sim.calendar();
     let upkeep = sim.upkeep();
     let mut parts = vec![
-        Part::Text(
-            Words::new(format!("The line costs {} a year to keep, the rails and ties apart.", upkeep.a_year)).then(
-                format!("\nBanks and cuttings {}, structures {}.", upkeep.earthworks, upkeep.a_year - upkeep.earthworks),
-                Tone::Quiet,
-            ),
-        ),
-        Part::Buttons(vec![
+        Part::Figures(vec![
+            ("Keeping the line, a year".into(), Words::new(upkeep.a_year.to_string())),
+            ("Banks and cuttings".into(), Words::new(upkeep.earthworks.to_string())),
+            ("Structures".into(), Words::new((upkeep.a_year - upkeep.earthworks).to_string())),
+        ]),
+        Part::Row(Words::toned("What the line costs to keep each year, the rails and ties apart.", Tone::Quiet), vec![
             Button::new("Renew everything as it falls due", Act::Report(Ask::RenewAsDue(!upkeep.renew_as_due)))
                 .chosen(upkeep.renew_as_due)
                 .tip("A standing order, for as long as there is money. It covers what is overdue already"),
@@ -104,18 +103,19 @@ pub fn structures(view: &View) -> Made {
     let is_it = |s: &StructureUpkeepView, k: Structure| s.edge == k.edge && s.what == k.what && (s.from - k.from).abs() < 0.01;
     if let Some(s) = view.desk.structure.and_then(|k| upkeep.structures.iter().find(|s| is_it(s, k))) {
         parts.extend(one_structure(view, s));
+        parts.push(Part::Head("Every structure".into()));
     }
     let mut list = List::new(
         vec![
             Column::words("Structure", 18),
             Column::rest("Where", 20),
+            Column::words("Wear", 9).tip("Trains go slowly over what is worn out, and not at all over what is past use"),
             Column::figure("Age", 9).tip("Years since it was built or last renewed"),
             Column::figure("Renew by", 11),
             Column::figure("A year", 8).tip("What it costs a year to keep"),
             Column::figure("Renewal", 10),
-            Column::words("Wear", 9).tip("Trains go slowly over what is worn out, and not at all over what is past use"),
         ],
-        (3, false),
+        (4, false),
     );
     for s in &upkeep.structures {
         let (wear, tone) = wear_words(s.wear);
@@ -125,15 +125,15 @@ pub fn structures(view: &View) -> Made {
             vec![
                 (word(s.name), cell(s.name)),
                 (word(&s.place), cell(s.place.clone())),
-                s.age.map_or_else(|| unknown("-"), |age| (number(age), cell(if age < 1.0 { "new".into() } else { format!("{age:.0} years") }))),
-                s.due.map_or_else(|| unknown("never"), |due| (number(due.0 as f64), cell(day(&calendar, due)))),
-                (number(s.a_year.as_dollars()), cell(s.a_year.to_string())),
-                if s.lasts.is_some() { (number(s.renewal.as_dollars()), cell(s.renewal.to_string())) } else { unknown("-") },
                 if s.renewing_until.is_some() {
                     (number(-1.0), toned("renewing", Tone::Heading))
                 } else {
                     (number(f64::from(s.wear as u8)), toned(wear, tone))
                 },
+                s.age.map_or_else(|| unknown("-"), |age| (number(age), cell(if age < 1.0 { "new".into() } else { format!("{age:.0} years") }))),
+                s.due.map_or_else(|| unknown("never"), |due| (number(due.0 as f64), cell(day(&calendar, due)))),
+                (number(s.a_year.as_dollars()), cell(s.a_year.to_string())),
+                if s.lasts.is_some() { (number(s.renewal.as_dollars()), cell(s.renewal.to_string())) } else { unknown("-") },
             ],
             Some(Act::Report(Ask::Structure(name))),
             view.desk.structure.is_some_and(|k| is_it(s, k)),
@@ -241,19 +241,21 @@ pub fn hazards(view: &View) -> Made {
         let held = if record.held > 0 { format!(" Its guards have held off {}.", record.held) } else { String::new() };
         Part::Text(Words::new(format!("Nothing has struck the line yet.{held}")))
     } else {
-        Part::Text(Words::new(format!(
-            "The line has been struck {}{}. That shut it for {} hour{} in all, at a cost of {}.",
-            times(record.struck),
-            if record.held > 0 { format!(", and its guards held off {} more", record.held) } else { String::new() },
-            count(record.hours),
-            if record.hours.round() == 1.0 { "" } else { "s" },
-            record.cost,
-        )))
+        Part::Figures(vec![
+            ("The line was struck".into(), Words::new(times(record.struck))),
+            ("Its guards held off".into(), Words::new(if record.held > 0 { format!("{} more", record.held) } else { "none".into() })),
+            (
+                "That shut it for".into(),
+                Words::new(format!("{} hour{}", count(record.hours), if record.hours.round() == 1.0 { "" } else { "s" })),
+            ),
+            ("And cost".into(), Words::new(record.cost.to_string())),
+        ])
     });
     if let Some((number, line)) = view.desk.stretch.and_then(|n| record.stretches.iter().find(|(m, _)| *m == n)) {
         parts.extend(one_stretch(view, *number, line));
+        parts.push(Part::Head("Everything that threatens the line".into()));
     } else {
-        parts.push(Part::quiet("Press a line to go there and see what could guard it."));
+        parts.push(note("Press a line to go there and see what could guard it."));
     }
     let mut list = List::new(
         vec![

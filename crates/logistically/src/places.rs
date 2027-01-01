@@ -191,6 +191,7 @@ fn sync(
     rig: Res<Rig>,
     mut places: ResMut<Places>,
 ) {
+    let _timed = crate::pace::Timed::new("places");
     let now = time.elapsed_secs();
     if now < places.next {
         return;

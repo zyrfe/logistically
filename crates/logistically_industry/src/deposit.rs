@@ -104,6 +104,28 @@ impl Deposit {
         })
     }
 
+    /// A deposit whose reserve somebody else keeps count of, such as timber that really
+    /// stands in a forest: it does not grow back by itself, and [`Deposit::measure`] says
+    /// what is there now.
+    pub fn measured(kind: &DepositKind, size: f64, grade: f64) -> Result<Deposit, DepositError> {
+        let mut deposit = Deposit::new(kind, size, grade)?;
+        if let Reserve::Finite { regrowth_per_day, .. } = &mut deposit.reserve {
+            *regrowth_per_day = 0.0;
+        }
+        Ok(deposit)
+    }
+
+    /// Sets what is left to what has been found to be there, more or less than before.
+    /// Changes nothing if the deposit is inexhaustible.
+    pub fn measure(&mut self, left: f64) {
+        if let Reserve::Finite { remaining, capacity, .. } = &mut self.reserve
+            && left.is_finite()
+        {
+            *remaining = left.max(0.0);
+            *capacity = capacity.max(*remaining);
+        }
+    }
+
     /// What is left; `None` if inexhaustible.
     pub fn remaining(&self) -> Option<f64> {
         match self.reserve {
@@ -236,6 +258,19 @@ mod tests {
         assert!((after_a_year - 600.0).abs() < 1.0, "{after_a_year}");
         d.regrow(Span::days(365 * 20));
         assert_eq!(d.remaining(), Some(1000.0));
+    }
+
+    #[test]
+    fn a_measured_deposit_holds_what_it_is_found_to_hold() {
+        let mut d = Deposit::measured(&kind(0.1, false), 1000.0, 1.0).unwrap();
+        d.measure(400.0);
+        d.regrow(Span::days(3650));
+        assert_eq!(d.remaining(), Some(400.0));
+        d.measure(-5.0);
+        assert!(d.is_exhausted());
+        d.measure(1200.0);
+        assert_eq!(d.remaining(), Some(1200.0));
+        assert!(!d.is_exhausted());
     }
 
     #[test]

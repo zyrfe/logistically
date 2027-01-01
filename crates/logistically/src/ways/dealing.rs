@@ -2,11 +2,12 @@
 //! still to pay, where the gangs would have to stop, and the orders that go with it. A plan
 //! has it in the "Land" part of its ways to build, and a project under way on a tab of its
 //! own.
-use super::{heading, quiet, warn};
+use super::capital;
 use crate::{
     projects::{Ask, ask, metres, plural},
-    sheet::{Block, Tone, Words},
+    sheet::{self, Block, Entry, Tone, Words},
     sim::Sim,
+    table::Column,
 };
 use logistically_core::Money;
 use logistically_land::{EdgeId, ProjectId};
@@ -19,6 +20,10 @@ const EVERY: f32 = 1.0;
 const REST: f32 = 50.0;
 /// Owners listed until all are asked for.
 const FEW: usize = 6;
+/// Points kept at the end of a line for the button that opens an owner, and for those that
+/// put a thing to one.
+const OWNER_ROOM: f32 = 84.0;
+const TERMS_ROOM: f32 = 92.0;
 
 /// How the dealings for one project's land stand, looked up now and then.
 #[derive(Default)]
@@ -81,22 +86,25 @@ impl Dealing {
             // The one looked at stays in sight.
             lots.extend(picked);
         }
-        let mut out = vec![heading(if all { "OWNERS, IN ORDER ALONG THE LINE" } else { "OWNERS, THE MOST PRESSING FIRST" })];
+        let mut out = vec![Block::head(if all { "Owners, in order along the line" } else { "Owners, the most pressing first" })];
         let mut opened = false;
-        for (i, lot) in lots.iter().enumerate() {
+        let lines = lots.iter().enumerate().map(|(i, lot)| {
             // A line may cross the same holding twice.
             let shown = !opened && self.open == Some(lot.lot);
             opened |= shown;
             let label = format!("{} {}", if shown { "Shut" } else { "Owner" }, i + 1);
             let button = ask(label, Ask::Owner((!shown).then_some(lot.lot))).chosen(shown);
-            out.push(Block::Row(lot_words(lot), vec![button]));
+            let mut under = Vec::new();
             if shown {
-                out.extend(details(lot.lot));
-                out.extend(terms(project, lot));
+                under = details(lot.lot);
+                under.extend(terms(project, lot));
             }
-        }
+            (lot_entry(lot).buttons(vec![button]), under)
+        });
+        let columns = vec![Column::figure("Km", 4), Column::rest("Owner", 10), Column::figure("Price", 9)];
+        out.extend(sheet::list(columns, OWNER_ROOM, lines.collect()));
         if many > FEW {
-            out.push(Block::Buttons(vec![if self.all {
+            out.push(Block::buttons(vec![if self.all {
                 ask("Show only the pressing", Ask::Owners(false))
             } else {
                 ask(format!("Show all {many} owners"), Ask::Owners(true))
@@ -187,73 +195,86 @@ fn day_words(days: f64) -> String {
     plural(days.round().max(0.0) as usize, "day")
 }
 
+/// Whether to deal for the whole line is the next thing to do: some of it is wanted, and
+/// its owners would deal.
+pub fn dealing_leads(view: &ProjectLandView) -> bool {
+    view.stops_at.is_some() && left(view).willing > 0
+}
+
 fn standing(sim: &Sim, project: ProjectId, view: &ProjectLandView, opens: Option<f64>) -> Vec<Block> {
-    let mut out = vec![heading("LAND FOR THE LINE")];
+    let mut out = vec![Block::head("Land for the line")];
     let rules = &sim.rules.country;
     let (left, funds) = (left(view), sim.land.company.funds);
+    let deal = ask("Deal for the whole line", Ask::Deal(project));
     if view.stops_at.is_none() {
-        out.push(Block::Text(Words::toned("The company may build on all of it.", Tone::Good)));
+        out.push(Block::text(Words::toned("The company may build on all of it.", Tone::Good)));
         if left.public > 0 {
             let cost = match left.public_figures + left.fees {
                 Money::ZERO => "costs nothing".to_string(),
                 cost => format!("is {cost}"),
             };
             let words = format!("{} of public land on it might be taken up by settlers first. A right over them all {cost}.", plural(left.public, "lot"));
-            out.push(quiet(&words));
-            out.push(Block::Buttons(vec![ask("Deal for the whole line", Ask::Deal(project))]));
+            out.push(Block::row(Words::toned(words, Tone::Quiet), vec![deal]));
         }
         return out;
     }
-    let mut counts = vec![format!("{} of {} may be built on", view.held, plural(view.lots.len(), "holding"))];
-    for (n, what) in [(view.asked, "asked for"), (view.compelled, "before the arbitrators"), (view.refused, "refused"), (view.unasked, "not asked for")] {
+    let mut facts = vec![("May be built on", Words::new(format!("{} of {}", view.held, plural(view.lots.len(), "holding"))))];
+    for (n, what, tone) in [
+        (view.asked, "Asked for", Tone::Plain),
+        (view.compelled, "Before the arbitrators", Tone::Plain),
+        (view.refused, "Refused", Tone::Warn),
+        (view.unasked, "Not asked for", Tone::Plain),
+    ] {
         if n > 0 {
-            counts.push(format!("{n} {what}"));
+            facts.push((what, Words::toned(n.to_string(), tone)));
         }
     }
-    out.push(Block::Text(Words::new(format!("{}.", counts.join(", ")))));
-    if let Some(stop) = stop_words(view) {
-        out.push(warn(&stop));
-    }
     if view.to_pay > Money::ZERO {
-        let short = if view.to_pay > funds { format!(", more than the {funds} in hand") } else { String::new() };
-        let words = format!("Still to pay for what is asked: {}, as each is settled{short}.", view.to_pay);
-        out.push(if short.is_empty() { Block::Text(Words::new(words)) } else { warn(&words) });
+        let words = if view.to_pay > funds {
+            Words::toned(format!("{}, more than the {funds} in hand", view.to_pay), Tone::Warn)
+        } else {
+            Words::new(view.to_pay.to_string())
+        };
+        facts.push(("Still to pay for what is asked", words.then(", as each is settled", Tone::Quiet)));
     }
     let land = days_needed(view, &left, rules.charter_days);
     if left.barred == 0 && land > 0.0 {
-        let needs = format!("the land needs about {}", day_words(land));
-        out.push(Block::Text(Words::new(match opens {
-            Some(days) => format!("Ready to open in {} once the land is had; {needs}.", day_words(days)),
-            None => format!("{}{}.", needs[..1].to_uppercase(), &needs[1..]),
-        })));
+        facts.push(("The land needs", Words::new(format!("about {}", day_words(land)))));
+        if let Some(days) = opens {
+            facts.push(("Ready to open", Words::new(format!("in {} once the land is had", day_words(days)))));
+        }
+    }
+    out.push(Block::facts(facts));
+    if let Some(stop) = stop_words(view) {
+        out.push(Block::warn(stop));
     }
     if left.willing > 0 {
         let public = if left.public > 0 { format!(", and {} of public land", plural(left.public, "lot")) } else { String::new() };
         let price = price_words(left.figures + left.public_figures, left.fees);
-        out.push(Block::Text(
+        out.push(Block::row(
             Words::new(format!("{} would deal{public}: {price}", plural(left.willing, "owner")))
                 .then(format!(", {} for the slowest. Each is paid when it is settled.", day_words(left.days)), Tone::Quiet),
+            vec![deal.lead()],
         ));
-        out.push(Block::Buttons(vec![ask("Deal for the whole line", Ask::Deal(project))]));
     }
     if left.compel > 0 {
-        let who = plural(left.compel, "owner");
-        out.push(warn(&format!(
-            "{who} will not deal. The law would take the strip for about {}, in {}.",
+        out.push(Block::warn(format!(
+            "{} will not deal. The law would take the strip for about {}, in {}.",
+            plural(left.compel, "owner"),
             left.awards,
             day_words(left.award_days)
         )));
     }
     if left.barred > 0 {
-        out.push(warn(&format!("{} cannot be passed at all: the line must go round.", plural(left.barred, "owner"))));
+        out.push(Block::warn(format!("{} cannot be passed at all: the line must go round.", plural(left.barred, "owner"))));
     }
     for charter in &view.charters {
         let words = Words::toned(charter.words.clone(), if charter.asked { Tone::Plain } else { Tone::Warn });
         out.push(if charter.asked {
-            Block::Text(words)
+            Block::text(words)
         } else {
-            let terms = format!("\n  {}, and {}", Money::dollars(rules.charter_fee), day_words(rules.charter_days));
-            Block::Row(words.then(terms, Tone::Quiet), vec![ask("Ask for the charter", Ask::Charter(charter.province))])
+            let terms = format!("\n{}, and {}", Money::dollars(rules.charter_fee), day_words(rules.charter_days));
+            Block::row(words.then(terms, Tone::Quiet), vec![ask("Ask for the charter", Ask::Charter(charter.province))])
         });
     }
     out
@@ -270,29 +291,30 @@ pub fn stop_words(view: &ProjectLandView) -> Option<String> {
     Some(format!("{place}: {why}."))
 }
 
-fn lot_words(lot: &LotStateView) -> Words {
+/// Where it is, whose and how they stand, and what it costs.
+fn lot_entry(lot: &LotStateView) -> Entry {
     let tone = match lot.state {
         LandState::Public | LandState::Held(_) => Tone::Good,
         LandState::Refused => Tone::Warn,
         LandState::Unasked if cheapest(lot).is_none() => Tone::Warn,
         _ => Tone::Plain,
     };
-    let figure = match (&lot.deal, lot.state) {
-        (Some((_, _, figure)), _) => format!("  {figure}"),
+    let price = match (&lot.deal, lot.state) {
+        (Some((_, _, figure)), _) => Words::new(figure.to_string()),
         (None, LandState::Unasked | LandState::Refused) => match (cheapest(lot), &lot.award) {
-            (Some(offer), _) => format!("  {}", offer.figure),
-            (None, Some(award)) => format!("  {} by award", award.figure),
-            (None, None) => "  cannot be passed".into(),
+            (Some(offer), _) => Words::new(offer.figure.to_string()),
+            (None, Some(award)) => Words::new(award.figure.to_string()).then("\nby award", Tone::Quiet),
+            (None, None) => Words::toned("no passing", Tone::Warn),
         },
-        _ => String::new(),
+        _ => Words::default(),
     };
-    let words = Words::new(format!("km {:.1}  {}{figure}", lot.from / 1000.0, lot.owner));
-    if lot.state == LandState::Public {
-        return words.then("  free to enter", tone).then(format!("\n  {}", lot.holding), Tone::Quiet);
-    }
-    words
-        .then(format!("\n  {}", lot.words), tone)
-        .then(format!("\n  {}. {}", lot.holding, lot.temper), Tone::Quiet)
+    let owner = Words::new(lot.owner.clone());
+    let owner = if lot.state == LandState::Public {
+        owner.then("\nFree to enter", tone).then(format!("\n{}", lot.holding), Tone::Quiet)
+    } else {
+        owner.then(format!("\n{}", lot.words), tone).then(format!("\n{}. {}", lot.holding, lot.temper), Tone::Quiet)
+    };
+    Entry::new(vec![Words::new(format!("{:.1}", lot.from / 1000.0)), owner, price])
 }
 
 /// The law is for those who will not deal.
@@ -307,33 +329,34 @@ fn terms(project: ProjectId, lot: &LotStateView) -> Vec<Block> {
     }
     let settled = matches!(lot.state, LandState::Optioned { .. } | LandState::Compelled { .. });
     let dealt = lot.deal.map(|(_, right, _)| right).filter(|_| !matches!(lot.state, LandState::Compelled { .. }));
-    let mut out = Vec::new();
+    let mut lines = Vec::new();
     for offer in &lot.offers {
         let this = dealt == Some(offer.right);
-        let mut words = Words::new(format!("  {}", offer_words(offer)));
+        let mut words = Words::new(offer_words(offer));
         if this {
             words = words.then("  asked", Tone::Good);
         }
         let button = ask(if dealt.is_some() { "Ask this instead" } else { "Ask" }, Ask::AskOwner(project, lot.lot, offer.right));
-        out.push(Block::Row(words, if this || settled { Vec::new() } else { vec![button] }));
+        lines.push(Entry::new(vec![words]).buttons(if this || settled { Vec::new() } else { vec![button] }));
     }
     if lot.offers.is_empty() {
-        out.push(quiet("  Offers nothing."));
+        lines.push(Entry::new(vec![Words::toned("Offers nothing.", Tone::Quiet)]));
     }
     if let Some(award) = lot.award.as_ref().filter(|_| will_not_deal(lot)) {
-        let words = format!("  The arbitrators would award {}, in {}", award.figure, day_words(award.days));
-        out.push(Block::Row(Words::new(words), vec![ask("Take by law", Ask::TakeByLaw(project, lot.lot))]));
+        let words = format!("The arbitrators would award {}, in {}", award.figure, day_words(award.days));
+        lines.push(Entry::new(vec![Words::new(words)]).buttons(vec![ask("Take by law", Ask::TakeByLaw(project, lot.lot))]));
     }
     if let Some((dealing, ..)) = lot.deal {
-        let what = if matches!(lot.state, LandState::Compelled { .. }) { "  Leave the owner in peace." } else { "  Ask no longer." };
-        out.push(Block::Row(Words::toned(what, Tone::Quiet), vec![ask("Withdraw", Ask::Withdraw(dealing))]));
+        let what = if matches!(lot.state, LandState::Compelled { .. }) { "Leave the owner in peace." } else { "Ask no longer." };
+        lines.push(Entry::new(vec![Words::toned(what, Tone::Quiet)]).buttons(vec![ask("Withdraw", Ask::Withdraw(dealing))]));
     }
-    out
+    let lines = lines.into_iter().map(|entry| (entry, Vec::new())).collect();
+    sheet::list(vec![Column::rest("", 10)], TERMS_ROOM, lines)
 }
 
 fn offer_words(offer: &RightView) -> String {
     let each = if offer.yearly { " a year" } else { "" };
-    format!("{}: {}{each}, {}", super::country::capital(offer.words), offer.figure, day_words(offer.days))
+    format!("{}: {}{each}, {}", capital(offer.words), offer.figure, day_words(offer.days))
 }
 
 /// Carries out an order about land, and says what came of it.
@@ -390,6 +413,7 @@ pub fn dealt_words(dealt: &LineDealt) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::Part;
     use logistically_sim::LandRight;
 
     fn right(right: LandRight, figure: f64, days: f64) -> RightView {
@@ -462,7 +486,7 @@ mod tests {
         let row = |asked| {
             let blocks = standing(&sim, ProjectId(0), &view(asked), Some(90.0));
             blocks.into_iter().find_map(|b| match b {
-                Block::Row(words, choices) if !choices.is_empty() => Some(words.text()),
+                Block::Part(Part::Row(words, buttons)) if !buttons.is_empty() => Some(words.text()),
                 _ => None,
             })
         };
@@ -477,10 +501,7 @@ mod tests {
 
     #[test]
     fn only_those_who_refuse_can_be_compelled_and_what_is_signed_can_only_be_given_up() {
-        let buttons = |lot: &LotStateView| {
-            let rows = terms(ProjectId(0), lot);
-            rows.iter().filter(|b| matches!(b, Block::Row(_, choices) if !choices.is_empty())).count()
-        };
+        let buttons = |lot: &LotStateView| sheet::buttons_in(&terms(ProjectId(0), lot));
         let award = || Some(right(LandRight::Sale, 300.0, 210.0));
         let offers = || vec![right(LandRight::Way, 80.0, 47.0), right(LandRight::Sale, 100.0, 30.0)];
         assert_eq!(buttons(&lot(LandState::Unasked, offers(), award())), 2);

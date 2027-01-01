@@ -2,7 +2,9 @@
 //! whose land it needed and what that cost, when it opened, what it carried and earned, and
 //! what struck. Prints it all; checks nothing.
 //!
-//! `cargo run --release -p logistically_sim --example first_year -- [seed] [preview]`
+//! `cargo run --release -p logistically_sim --example first_year -- [seed] [preview] [alone]`
+//!
+//! With `alone` the company takes on no gangs beside its own.
 #[path = "../tests/common/mod.rs"]
 mod common;
 
@@ -18,10 +20,11 @@ fn main() {
     let ground = Commission::of(seed, 1870, grain).groundwork(&mut |_| {});
     let mut sim = Simulation::in_country(ground, &mut |_| {}).expect("there is somewhere to begin");
     println!("Seed {seed}, {grain:?}, founded in {:.0} s.", begun.elapsed().as_secs_f64());
+    let gangs = if words.iter().any(|w| w == "alone") { 0 } else { 3 };
     let begun = Instant::now();
     let mut said: Vec<(i64, String)> = Vec::new();
     let first_day = sim.now();
-    let told = common::first_year::play(&mut sim, &mut |sim, words| said.push((sim.now().0, format!("* {words}"))));
+    let told = common::first_year::play_with(&mut sim, gangs, &mut |sim, words| said.push((sim.now().0, format!("* {words}"))));
     println!("The year was played in {:.1} s. What the company did has a star; the rest is its log.\n", begun.elapsed().as_secs_f64());
     let dull = |t: &str| t.contains("offers the railway aid") || t.starts_with("Track opened") || t.contains("asking for a railway") || t.starts_with("Delivered");
     said.extend(sim.log().iter().filter(|l| !dull(&l.text)).map(|l| (l.time.0, l.text.clone())));
@@ -41,6 +44,12 @@ fn main() {
         println!("  {:.0}{} of {} from {} to {}", f.ever.quantity, f.unit, f.name, f.from_name, f.to_name);
     }
     let year = sim.statement_since_start();
+    if let Some(woods) = sim.woods_view() {
+        println!("\nThe forest");
+        for (who, cut) in woods.ever {
+            println!("  {}: {:.0} hectares, {:.0} m³", who.name(), cut.hectares, cut.timber);
+        }
+    }
     println!("\nThe year's accounts: {} to {}", year.opening_cash, year.closing_cash);
     for (what, lines) in [("Earned", &year.earnings), ("Cost", &year.costs), ("Capital", &year.capital)] {
         lines.iter().for_each(|l| println!("  {what:8} {:30} {}", l.label, l.amount));

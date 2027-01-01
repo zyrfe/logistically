@@ -4,8 +4,13 @@
 //! What grows where is worked out from the seed and the untouched ground, a square at a
 //! time, so it is the same whenever it is asked for and does not move when the ground is
 //! dug. Nothing is stored for things nobody has touched; a [`Cover`] holds only the
-//! stage of each thing that has been worked on, and the ground kept clear for towns and
-//! works.
+//! stage of each thing that has been worked on, the ground kept clear for towns and
+//! works, and the blocks of forest that have been cut and when.
+//!
+//! Trees grow by one of two rules. Given a [`Forest`] they stand as the climate and the
+//! ground have them ([`crate::forest`]), thick enough where the canopy is full to be closed
+//! forest. With none they stand in the small scattered woods of [`woods`], the same on every
+//! map, which is what a bare game has.
 //!
 //! A tree is standing, then felled (lying where it grew), then a stump (trunk and limbs
 //! taken away), then gone (grubbed out). A rock is whole, then drilled (and charged),
@@ -14,27 +19,45 @@
 //! [`Work::toil`] turns that into man-hours, dollars and powder.
 use crate::{
     alignment::{Beyond, Segment},
-    geology::{Geology, GeologyRules, STEP, Site},
+    forest::{Footing, Forest},
+    geology::{Geology, GeologyRules, STEP, Sheet, Site},
     noise,
-    squares::{Kept, SQUARE, Square, SquareMap, smoothstep, squares_between},
+    openings::{Opening, Openings, SettledGrid},
+    squares::{Kept, SQUARE, Square, SquareMap, smoothstep, square_middle, square_of, squares_between},
     terrain::Terrain,
+    woodland::{
+        BLOCK, BLOCK_HECTARES, BLOCKS, BLOCKS_ACROSS, Felled, Look, RegrowthRules, Woodland, block_middle,
+        block_of,
+    },
 };
 use glam::DVec2;
 use logistically_core::SEA_LEVEL;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     f32::consts::TAU,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// Trees are tried on a grid of this many each way in a square: every 16 m.
 const TREES_ACROSS: i32 = 15;
 /// Rocks are tried on a grid of this many each way in a square: every 20 m.
 const ROCKS_ACROSS: i32 = 12;
-/// Slots below this are trees and the rest are rocks.
+/// Slots below this are trees of the scattered woods, and those from it to [`SLOTS`] rocks.
 const TREE_SLOTS: u16 = (TREES_ACROSS * TREES_ACROSS) as u16;
 const SLOTS: u16 = TREE_SLOTS + (ROCKS_ACROSS * ROCKS_ACROSS) as u16;
+/// Trees of a forest are tried on a grid of this many each way in a square: every 10 m. Each
+/// cell has a slot for its tree and two more for what grows under it, all from [`SLOTS`] on,
+/// so that rocks have the same slots with a forest as without.
+const FOREST_ACROSS: i32 = 24;
+const FOREST_LAYERS: i32 = 3;
+/// Squares along one side of a [`Region`].
+const REGION_SQUARES: i32 = 16;
+/// Side of a [`Region`], in metres.
+pub const REGION: f64 = SQUARE * REGION_SQUARES as f64;
+/// Metres above the shore from which the sea cannot be nearer than the ground's own grid
+/// would show.
+const WELL_ABOVE: f32 = 4.0;
 /// No rock reaches further than this from its middle, in metres: an outcrop at the largest
 /// size there is. Checked by a test.
 const WIDEST: f64 = 6.0;
@@ -53,10 +76,25 @@ pub enum Species {
     Snag,
     SaplingConifer,
     SaplingBroadleaf,
+    /// The narrow spire of the north.
+    Spruce,
+    /// Redwood or old Douglas fir.
+    GiantConifer,
+    /// Stands in water on a buttressed foot, and drops its needles in winter.
+    Cypress,
+    /// A long bare trunk with its crown at the top.
+    TallPine,
+    /// Twice as wide as it is tall.
+    LiveOak,
+    ScrubOak,
+    /// A chaparral shrub.
+    Brush,
+    Palmetto,
+    Juniper,
 }
 
 impl Species {
-    pub const ALL: [Species; 10] = [
+    pub const ALL: [Species; 19] = [
         Species::Conifer,
         Species::TallConifer,
         Species::Pine,
@@ -67,6 +105,15 @@ impl Species {
         Species::Snag,
         Species::SaplingConifer,
         Species::SaplingBroadleaf,
+        Species::Spruce,
+        Species::GiantConifer,
+        Species::Cypress,
+        Species::TallPine,
+        Species::LiveOak,
+        Species::ScrubOak,
+        Species::Brush,
+        Species::Palmetto,
+        Species::Juniper,
     ];
 
     /// Metres through the trunk at breast height, for a tree of size 1.
@@ -81,7 +128,108 @@ impl Species {
             Species::WideBroadleaf => 0.75,
             Species::Snag => 0.35,
             Species::SaplingConifer | Species::SaplingBroadleaf => 0.07,
+            Species::Spruce => 0.36,
+            Species::GiantConifer => 2.5,
+            Species::Cypress => 0.90,
+            Species::TallPine => 0.55,
+            Species::LiveOak => 1.0,
+            Species::ScrubOak => 0.14,
+            Species::Brush => 0.05,
+            Species::Palmetto => 0.28,
+            Species::Juniper => 0.25,
         }
+    }
+
+    /// Metres from the ground to the top of a tree of size 1: its model's height.
+    pub fn height(self) -> f32 {
+        match self {
+            Species::Conifer => 13.0,
+            Species::TallConifer => 21.0,
+            Species::Pine => 16.0,
+            Species::Birch => 11.0,
+            Species::Broadleaf => 14.0,
+            Species::SmallBroadleaf => 8.0,
+            Species::WideBroadleaf => 13.0,
+            Species::Snag => 9.0,
+            Species::SaplingConifer | Species::SaplingBroadleaf => 2.5,
+            Species::Spruce => 18.0,
+            Species::GiantConifer => 60.0,
+            Species::Cypress => 28.0,
+            Species::TallPine => 30.0,
+            Species::LiveOak => 15.0,
+            Species::ScrubOak => 4.0,
+            Species::Brush => 2.0,
+            Species::Palmetto => 8.0,
+            Species::Juniper => 5.0,
+        }
+    }
+
+    /// Metres across the crown of a tree of size 1.
+    pub fn crown(self) -> f32 {
+        match self {
+            Species::Conifer | Species::Birch | Species::SmallBroadleaf => 5.0,
+            Species::TallConifer => 6.5,
+            Species::Pine => 6.0,
+            Species::Broadleaf => 8.0,
+            Species::WideBroadleaf => 13.0,
+            Species::Snag | Species::SaplingConifer | Species::SaplingBroadleaf => 1.5,
+            Species::Spruce => 4.5,
+            Species::GiantConifer => 14.0,
+            Species::Cypress => 10.0,
+            Species::TallPine => 8.0,
+            Species::LiveOak => 28.0,
+            Species::ScrubOak | Species::Palmetto => 4.0,
+            Species::Brush => 2.0,
+            Species::Juniper => 3.5,
+        }
+    }
+
+    /// Whether it bears cones, or is the sapling of one that does.
+    pub fn is_conifer(self) -> bool {
+        matches!(
+            self,
+            Species::Conifer
+                | Species::TallConifer
+                | Species::Pine
+                | Species::SaplingConifer
+                | Species::Spruce
+                | Species::GiantConifer
+                | Species::Cypress
+                | Species::TallPine
+                | Species::Juniper
+        )
+    }
+
+    /// Whether it is green all winter. Cypress is a conifer and is not.
+    pub fn is_evergreen(self) -> bool {
+        (self.is_conifer() && self != Species::Cypress)
+            || matches!(self, Species::LiveOak | Species::ScrubOak | Species::Brush | Species::Palmetto)
+    }
+
+    /// Whether it is a shrub or little better than one.
+    pub fn is_brush(self) -> bool {
+        matches!(self, Species::ScrubOak | Species::Brush)
+    }
+
+    /// Whether its trunk is worth cutting.
+    pub fn has_timber(self) -> bool {
+        !(self.is_sapling() || self.is_brush() || matches!(self, Species::Snag | Species::Palmetto))
+    }
+
+    /// Cubic metres of timber in the trunk of a tree of a size. A trunk is taken to fill 0.45
+    /// of the cylinder as thick as it is at breast height and as tall as the tree, the usual
+    /// figure for forest trees.
+    pub fn timber(self, size: f32) -> f64 {
+        if !self.has_timber() {
+            return 0.0;
+        }
+        let trunk = f64::from(self.trunk());
+        0.45 * std::f64::consts::FRAC_PI_4 * trunk * trunk * f64::from(self.height()) * f64::from(size).powi(3)
+    }
+
+    /// What comes up where it has been cut.
+    pub(crate) fn sapling(self) -> Species {
+        if self.is_conifer() { Species::SaplingConifer } else { Species::SaplingBroadleaf }
     }
 
     pub fn is_sapling(self) -> bool {
@@ -229,7 +377,7 @@ pub struct ThingId {
 
 impl ThingId {
     pub fn is_tree(self) -> bool {
-        self.slot < TREE_SLOTS
+        self.slot < TREE_SLOTS || self.slot >= SLOTS
     }
 }
 
@@ -242,11 +390,24 @@ pub enum SizeClass {
     Small,
     /// Under 50 cm.
     Medium,
+    /// Under a metre.
     Large,
+    /// Under 1.8 m: old growth, too thick for one saw cut from one side.
+    Great,
+    /// The redwoods and firs of the wet mountains: days of work for a pair of men.
+    Giant,
 }
 
 impl SizeClass {
-    pub const ALL: [SizeClass; 4] = [SizeClass::Sapling, SizeClass::Small, SizeClass::Medium, SizeClass::Large];
+    pub const COUNT: usize = 6;
+    pub const ALL: [SizeClass; SizeClass::COUNT] = [
+        SizeClass::Sapling,
+        SizeClass::Small,
+        SizeClass::Medium,
+        SizeClass::Large,
+        SizeClass::Great,
+        SizeClass::Giant,
+    ];
 }
 
 /// One tree or rock on the land.
@@ -306,9 +467,21 @@ impl Thing {
             SizeClass::Small
         } else if trunk < 0.50 {
             SizeClass::Medium
-        } else {
+        } else if trunk < 1.0 {
             SizeClass::Large
+        } else if trunk < 1.8 {
+            SizeClass::Great
+        } else {
+            SizeClass::Giant
         })
+    }
+
+    /// Cubic metres of timber standing in it: none in a rock, or in a tree already cut.
+    pub fn timber(&self) -> f64 {
+        match (self.kind, self.stage) {
+            (Kind::Tree(species), Stage::Tree(TreeStage::Standing)) => species.timber(self.size),
+            _ => 0.0,
+        }
     }
 }
 
@@ -342,7 +515,7 @@ impl Patch {
     }
 }
 
-/// Where trees grow, and how thickly.
+/// Where trees grow, and how thickly, in a land with no [`Forest`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GrowthRules {
     /// The share of candidates (one to 256 square metres) that grow a tree in a clump in
@@ -372,6 +545,9 @@ pub struct GrowthRules {
     pub high_snags: f32,
     /// The least and greatest size of a tree.
     pub size: (f32, f32),
+    /// Cubic metres of timber to the hectare in the heart of a wood: what the trees these
+    /// rules grow come to. Checked by a test.
+    pub timber: f32,
 }
 
 impl Default for GrowthRules {
@@ -391,6 +567,7 @@ impl Default for GrowthRules {
             snags: 0.012,
             high_snags: 0.04,
             size: (0.75, 1.30),
+            timber: 23.0,
         }
     }
 }
@@ -489,13 +666,14 @@ impl Default for Equipment {
 pub struct ClearingRules {
     /// Man-hours to fell a tree and cut it into lengths, by [`SizeClass`]. Two men with
     /// a crosscut saw put down a half-metre tree within the hour; trimming and bucking it
-    /// takes longer than felling it.
-    pub fell: [f64; 4],
+    /// takes longer than felling it. The time grows with the wood to be sawn through: a trunk
+    /// of 2 m kept two fallers at it for a day or two, and sawing it up took longer.
+    pub fell: [f64; SizeClass::COUNT],
     /// Man-hours to drag the lengths clear and pile and burn the tops, with a team.
-    pub haul: [f64; 4],
+    pub haul: [f64; SizeClass::COUNT],
     /// Man-hours to grub out the stump with mattock, axe and lever: commonly more work
-    /// than the tree was.
-    pub grub: [f64; 4],
+    /// than the tree was. The greatest were burnt and blown as much as dug.
+    pub grub: [f64; SizeClass::COUNT],
     /// Metres of hole per solid cubic metre of rock. Hand-drilled holes were small and had
     /// to be close.
     pub hole_per_metre3: f64,
@@ -521,9 +699,9 @@ pub struct ClearingRules {
 impl Default for ClearingRules {
     fn default() -> Self {
         Self {
-            fell: [0.1, 0.6, 1.8, 4.0],
-            haul: [0.05, 0.5, 1.5, 3.5],
-            grub: [0.15, 1.5, 4.0, 9.0],
+            fell: [0.1, 0.6, 1.8, 4.0, 12.0, 45.0],
+            haul: [0.05, 0.5, 1.5, 3.5, 12.0, 50.0],
+            grub: [0.15, 1.5, 4.0, 9.0, 28.0, 90.0],
             hole_per_metre3: 1.0,
             hole_per_man_hour: 0.5,
             fire: 0.2,
@@ -542,6 +720,7 @@ pub struct CoverRules {
     pub growth: GrowthRules,
     pub scatter: ScatterRules,
     pub clearing: ClearingRules,
+    pub regrowth: RegrowthRules,
 }
 
 /// An amount of rock: how many separate rocks, and their solid cubic metres.
@@ -563,11 +742,11 @@ impl RockWork {
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Work {
     /// Trees felled, by [`SizeClass`].
-    pub fell: [u32; 4],
+    pub fell: [u32; SizeClass::COUNT],
     /// Felled trees whose trunk and limbs are taken away, by the size of the tree.
-    pub haul: [u32; 4],
+    pub haul: [u32; SizeClass::COUNT],
     /// Stumps grubbed out, by the size of the tree.
-    pub grub: [u32; 4],
+    pub grub: [u32; SizeClass::COUNT],
     /// Rocks drilled and charged, blasted, and mucked out.
     pub drill: RockWork,
     pub blast: RockWork,
@@ -672,7 +851,7 @@ impl Work {
 
     /// As [`Work::toil`], with other tools.
     pub fn toil_with(&self, rules: &ClearingRules, gear: &Equipment) -> Toil {
-        let each = |counts: &[u32; 4], hours: &[f64; 4]| -> f64 {
+        let each = |counts: &[u32; SizeClass::COUNT], hours: &[f64; SizeClass::COUNT]| -> f64 {
             counts.iter().zip(hours).map(|(n, hours)| f64::from(*n) * hours).sum()
         };
         let axes = each(&self.fell, &rules.fell) + each(&self.haul, &rules.haul) + each(&self.grub, &rules.grub);
@@ -714,7 +893,7 @@ fn dry(terrain: &Terrain, at: DVec2, shore: f32) -> bool {
 }
 
 /// One less the upward part of the normal of ground with this rise over run.
-fn steepness(slope: f32) -> f32 {
+pub(crate) fn steepness(slope: f32) -> f32 {
     1.0 - 1.0 / (1.0 + slope * slope).sqrt()
 }
 
@@ -746,6 +925,67 @@ impl Draw {
     }
 }
 
+/// How much forest to cut.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Want {
+    /// So many cubic metres of timber. Only blocks worth cutting for it are taken:
+    /// [`RegrowthRules::least_timber`].
+    Timber(f64),
+    /// So many hectares of wooded ground, whatever stands on it.
+    Hectares(f64),
+}
+
+/// What was cut.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Cut {
+    /// Cubic metres.
+    pub timber: f64,
+    pub hectares: f64,
+}
+
+/// A large square of country, [`REGION`] metres a side and counted from the origin, by which
+/// changes to the forest are told to whoever paints it from afar.
+pub type Region = (i32, i32);
+
+/// The region a square is in.
+pub fn region_of(square: Square) -> Region {
+    (square.0.div_euclid(REGION_SQUARES), square.1.div_euclid(REGION_SQUARES))
+}
+
+/// Where the forest looks other than it did.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Changed {
+    Everywhere,
+    /// In these regions, in order; none if nothing has changed.
+    Regions(Vec<Region>),
+}
+
+/// The canopy and the timber (cubic metres to the hectare) that nature grew in each block of
+/// a square.
+type Blocks = [(f32, f32); BLOCKS];
+
+/// Squares whose trees somebody has asked for, and so may have drawn. Copies of a cover
+/// share the list.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<HashSet<Square>>>);
+
+impl Asked {
+    fn note(&self, square: Square) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(square);
+    }
+
+    fn list(&self) -> Vec<Square> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().copied().collect()
+    }
+}
+
+/// How many squares' trees, and how many squares' blocks, are kept once worked out. The first
+/// is enough for all the game draws at once and a few long surveys: at most about 10 kB a
+/// square in scattered woods, 30 in thick forest and 60 in thick brush. The second holds the
+/// country 20 km round a few camps, at some 200 bytes a square.
+const TREES_KEPT: usize = 2048;
+const BLOCKS_KEPT: usize = 65_536;
+
 /// The trees and rocks of one land, and what has been done to them.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(from = "SavedCover", into = "SavedCover")]
@@ -761,11 +1001,22 @@ pub struct Cover {
     reserved: SquareMap<Vec<Patch>>,
     /// Squares changed since [`Cover::take_changes`] was last called.
     changes: BTreeSet<Square>,
+    /// The forest, what people keep open and what they have cut.
+    woodland: Woodland,
+    /// What timber nature grew in the blocks of each square.
+    blocks: Kept<Blocks>,
+    asked: Asked,
+    /// Counts up with every change to the forest at large; the count at which each region
+    /// last changed, and at which all of it did.
+    revision: u64,
+    revised: BTreeMap<Region, u64>,
+    remade: u64,
 }
 
 /// What of a [`Cover`] is in a saved game: only what has been done to it. What grew comes
 /// from the seed again, and whoever draws it has it all to draw afresh, so changes not yet
-/// taken are left out.
+/// taken are left out. The forest and the openings are not in it: whoever loads a game sets
+/// them again.
 #[derive(Serialize, Deserialize)]
 struct SavedCover {
     seed: u32,
@@ -773,19 +1024,27 @@ struct SavedCover {
     touched: SquareMap<BTreeMap<u16, u8>>,
     #[serde(serialize_with = "logistically_core::saved::sorted_map")]
     reserved: SquareMap<Vec<Patch>>,
+    /// The blocks of forest cut in each square, and when.
+    #[serde(serialize_with = "logistically_core::saved::sorted_map")]
+    fellings: SquareMap<BTreeMap<u8, Felled>>,
+    year: i32,
 }
 
 impl From<SavedCover> for Cover {
     fn from(saved: SavedCover) -> Self {
-        let SavedCover { seed, touched, reserved } = saved;
-        Self { touched, reserved, ..Self::new(seed) }
+        let SavedCover { seed, touched, reserved, fellings, year } = saved;
+        let mut cover = Self { touched, reserved, ..Self::new(seed) };
+        cover.woodland.fellings = Arc::new(fellings);
+        cover.woodland.year = year;
+        cover
     }
 }
 
 impl From<Cover> for SavedCover {
     fn from(cover: Cover) -> Self {
-        let Cover { seed, touched, reserved, .. } = cover;
-        Self { seed, touched, reserved }
+        let Cover { seed, touched, reserved, woodland, .. } = cover;
+        let Woodland { fellings, year, .. } = woodland;
+        Self { seed, touched, reserved, fellings: Arc::unwrap_or_clone(fellings), year }
     }
 }
 
@@ -801,13 +1060,72 @@ impl Cover {
             seed,
             rules,
             geology: Geology::with_rules(seed, geology),
-            // Enough for all the game draws at once and a few long surveys; at most about
-            // 10 kB a square.
-            grown: Kept::new(2048),
+            grown: Kept::new(TREES_KEPT),
             touched: SquareMap::default(),
             reserved: SquareMap::default(),
             changes: BTreeSet::new(),
+            woodland: Woodland {
+                seed,
+                growth: rules.growth,
+                regrowth: rules.regrowth,
+                forest: None,
+                openings: Arc::default(),
+                fellings: Arc::default(),
+                year: 0,
+            },
+            blocks: Kept::new(BLOCKS_KEPT),
+            asked: Asked::default(),
+            revision: 0,
+            revised: BTreeMap::new(),
+            remade: 0,
         }
+    }
+
+    /// The same cover with trees growing by a forest: see [`Cover::set_forest`].
+    pub fn with_forest(mut self, forest: Arc<Forest>) -> Self {
+        self.set_forest(Some(forest));
+        self
+    }
+
+    /// Has trees grow by a forest, or with none in the old scattered woods. It should be made
+    /// from the land's own seed. It is not saved, and must be set again when a game is
+    /// loaded. Set it before anything is cleared: the trees of a forest have ids of their
+    /// own, and those that were there before are forgotten. Every tree is worked out afresh.
+    pub fn set_forest(&mut self, forest: Option<Arc<Forest>>) {
+        self.woodland.forest = forest;
+        self.grown = Kept::new(TREES_KEPT);
+        self.blocks = Kept::new(BLOCKS_KEPT);
+        self.changes.extend(self.asked.list());
+        self.revision += 1;
+        self.remade = self.revision;
+        self.revised.clear();
+    }
+
+    /// The same cover as it is at this moment, for somebody on another thread to read while
+    /// this one goes on being worked. Cheaper than a clone: it brings nothing of what has been
+    /// worked out along the way, which can always be worked out again.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            touched: self.touched.clone(),
+            reserved: self.reserved.clone(),
+            woodland: self.woodland.clone(),
+            asked: self.asked.clone(),
+            revision: self.revision,
+            remade: self.remade,
+            revised: self.revised.clone(),
+            ..Self::with_rules(self.seed, self.rules, *self.geology.rules())
+        }
+    }
+
+    /// The natural forest, if there is one.
+    pub fn forest(&self) -> Option<&Arc<Forest>> {
+        self.woodland.forest()
+    }
+
+    /// The forest as it is now, to be asked about any place: cheap to copy and to send to
+    /// another thread.
+    pub fn woodland(&self) -> &Woodland {
+        &self.woodland
     }
 
     pub fn rules(&self) -> &CoverRules {
@@ -828,6 +1146,7 @@ impl Cover {
     // What grows where.
 
     fn square(&self, terrain: &Terrain, square: Square) -> Arc<Vec<Thing>> {
+        self.asked.note(square);
         self.grown.get(terrain.ground_key(), square, || self.grow(terrain, square))
     }
 
@@ -850,6 +1169,11 @@ impl Cover {
                     things.push(Thing { id, kind: Kind::Rock(form), at, size, turn, stage });
                 }
             }
+        }
+        if let Some(forest) = &self.woodland.forest {
+            self.grow_forest(terrain, square, &sheet, forest, &mut things);
+            things.sort_unstable_by_key(|thing| thing.id);
+            return things;
         }
         let rocks = things.len();
         for i in 0..TREES_ACROSS {
@@ -874,7 +1198,75 @@ impl Cover {
         things
     }
 
-    /// The tree that grows at a candidate's place, if one does.
+    /// Adds the trees of a forest to a square that has its rocks.
+    fn grow_forest(&self, terrain: &Terrain, square: Square, sheet: &Sheet, forest: &Forest, things: &mut Vec<Thing>) {
+        let rocks = things.len();
+        let cell = SQUARE / f64::from(FOREST_ACROSS);
+        let to_corner = 0.71 * SQUARE;
+        let river_reach = f64::from(forest.rules().river.1) + RIVER_HALF;
+        let touches = |reach: f64| {
+            terrain.watercourses().is_some_and(|waters| waters.touches(square_middle(square), to_corner + reach))
+        };
+        let by_river = touches(river_reach);
+        let by_water = by_river && touches(1.0);
+        let shore = self.rules.growth.shore;
+        for i in 0..FOREST_ACROSS {
+            for j in 0..FOREST_ACROSS {
+                let draw =
+                    Draw { seed: self.seed ^ 0xF0E5, gx: square.0 * FOREST_ACROSS + i, gz: square.1 * FOREST_ACROSS + j };
+                let place = |salt: u32| {
+                    DVec2::new(
+                        (f64::from(draw.gx) + f64::from(draw.chance(salt))) * cell,
+                        (f64::from(draw.gz) + f64::from(draw.chance(salt + 1))) * cell,
+                    )
+                };
+                let at = place(1);
+                let site = sheet.at(at.x, at.y);
+                if site.height < shore - WELL_ABOVE {
+                    continue;
+                }
+                let mut ground = Footing::from(&site);
+                if by_river {
+                    ground.river = river_near(terrain, at, river_reach);
+                }
+                let stand = forest.stand(at.x, at.y, &ground);
+                let free = |at: DVec2| {
+                    ((!by_water && site.height > shore + WELL_ABOVE) || dry(terrain, at, shore))
+                        && !things[..rocks].iter().any(|rock| rock.at.distance(at) < rock.radius() + 0.5)
+                };
+                let mut found: [Option<(DVec2, Species, f32)>; FOREST_LAYERS as usize] = [None; _];
+                if draw.chance(3) < forest.chance(at.x, at.y, &stand) && free(at) {
+                    // Neighbours tend to be of a kind.
+                    let r = forest.rules();
+                    let like = if draw.chance(4) < r.alike {
+                        let patch = |v: f64| (v / r.alike_scale).floor() as i32;
+                        Draw { seed: self.seed ^ 0xF0E6, gx: patch(at.x), gz: patch(at.y) }.chance(1)
+                    } else {
+                        draw.chance(5)
+                    };
+                    let (species, size) = forest.pick(&stand, like, draw.chance(8), draw.chance(9), draw.chance(7));
+                    found[0] = Some((at, species, size));
+                }
+                for (layer, found) in found.iter_mut().enumerate().skip(1) {
+                    let salt = 10 * layer as u32;
+                    if let Some((species, size)) = forest.under(&stand, draw.chance(salt), draw.chance(salt + 1)) {
+                        let at = place(salt + 2);
+                        if free(at) {
+                            *found = Some((at, species, size));
+                        }
+                    }
+                }
+                for (layer, (at, species, size)) in found.into_iter().enumerate().filter_map(|(n, f)| Some((n, f?))) {
+                    let slot = SLOTS + ((i * FOREST_ACROSS + j) * FOREST_LAYERS) as u16 + layer as u16;
+                    let turn = draw.chance(6 + 10 * layer as u32) * TAU;
+                    let stage = Stage::Tree(TreeStage::Standing);
+                    things.push(Thing { id: ThingId { square, slot }, kind: Kind::Tree(species), at, size, turn, stage });
+                }
+            }
+        }
+    }
+
+    /// The tree that grows at a candidate's place in the scattered woods, if one does.
     fn tree_at(&self, draw: Draw, at: DVec2, site: &Site) -> Option<Species> {
         let g = &self.rules.growth;
         let pattern = |scale: f64, salt: u32| noise::perlin(at.x / scale, at.y / scale, self.seed ^ salt);
@@ -994,11 +1386,55 @@ impl Cover {
         kind.at_step(step)
     }
 
-    /// A thing as it is now: None if it is gone or stands on reserved ground.
+    /// A thing that nature put there, as it is now: None if it is gone or stands on ground
+    /// kept clear. In a block of forest that was cut and has come back it is what grew in
+    /// its place.
     fn as_it_is(&self, thing: &Thing) -> Option<Thing> {
         let stage = self.stage_of(thing.id);
-        (!stage.is_gone() && !self.is_reserved(thing.id.square, thing.at, thing.radius()))
-            .then_some(Thing { stage, ..*thing })
+        if stage.is_gone() || self.is_reserved(thing.id.square, thing.at, thing.radius()) {
+            return None;
+        }
+        let Kind::Tree(species) = thing.kind else { return Some(Thing { stage, ..*thing }) };
+        if self.is_cleared(thing) {
+            return None;
+        }
+        let Some(look) = self.look_at(thing) else { return Some(Thing { stage, ..*thing }) };
+        let (species, size, cut) = look.of(species, thing.size)?;
+        let stage = stage.at_step(stage.step().max(cut as u8));
+        Some(Thing { kind: Kind::Tree(species), size, stage, ..*thing })
+    }
+
+    /// Whether a tree stood on ground that people now keep open, and is not one of the few
+    /// left there.
+    fn is_cleared(&self, tree: &Thing) -> bool {
+        self.woodland.is_open(tree.at) && {
+            let (square, slot) = (tree.id.square, i32::from(tree.id.slot));
+            let draw = Draw { seed: self.seed ^ 0xF0E7, gx: square.0 * 64 + slot / 64, gz: square.1 * 64 + slot % 64 };
+            draw.chance(1) >= self.rules.regrowth.lone
+        }
+    }
+
+    /// What has become of the block of forest a tree is in, if it was ever cut.
+    fn look_at(&self, tree: &Thing) -> Option<Look> {
+        let felled = self.woodland.felled(tree.id.square, block_of(tree.at))?;
+        Some(self.rules.regrowth.look(felled, self.woodland.year))
+    }
+
+    /// The stages done by now to a thing as somebody found it earlier: none if it is gone.
+    fn step_now(&self, thing: &Thing) -> Option<u8> {
+        let step = self.stage_of(thing.id).step().max(thing.stage.step());
+        if step >= 3 || self.is_reserved(thing.id.square, thing.at, thing.radius()) {
+            return None;
+        }
+        let Kind::Tree(species) = thing.kind else { return Some(step) };
+        if self.is_cleared(thing) {
+            return None;
+        }
+        match self.look_at(thing) {
+            Some(Look::Bare) => None,
+            Some(Look::Stumps) => species.has_timber().then_some(step.max(TreeStage::Stump as u8)),
+            _ => Some(step),
+        }
     }
 
     fn is_reserved(&self, square: Square, at: DVec2, margin: f64) -> bool {
@@ -1088,12 +1524,12 @@ impl Cover {
     /// and not that far already, and adds what that took to `work`. Quicker than
     /// [`Cover::advance`], which has to find it.
     pub(crate) fn bring(&mut self, thing: &Thing, step: u8, work: &mut Work) {
-        if let Some(now) = self.as_it_is(thing)
-            && now.stage.step() < step
+        if let Some(now) = self.step_now(thing)
+            && now < step
         {
             self.touched.entry(thing.id.square).or_default().insert(thing.id.slot, step);
             self.changes.insert(thing.id.square);
-            work.note_thing(&now, now.stage.step(), step);
+            work.note_thing(thing, now, step);
         }
     }
 
@@ -1119,10 +1555,262 @@ impl Cover {
         }
     }
 
-    /// The squares changed since the last call, for whoever draws them.
+    // The forest at large.
+
+    /// The ground at the middle of each block of a square, and what nature grew there. Read
+    /// from heights 60 m apart, which is far quicker than growing the trees.
+    fn blocks_of(&self, terrain: &Terrain, square: Square) -> Arc<Blocks> {
+        self.blocks.get(terrain.ground_key(), square, || {
+            // Two more each way than there are blocks, to tell hollows by.
+            const MORE: i32 = 2;
+            const WIDE: i32 = BLOCKS_ACROSS + 2 * MORE;
+            let cell = f64::from(crate::terrain::CELL);
+            let sample = |square: i32, i: i32| {
+                ((f64::from(square) * SQUARE + (f64::from(i - MORE) + 0.5) * BLOCK) / cell).round() as i32
+            };
+            let mut heights = [0.0f32; (WIDE * WIDE) as usize];
+            for x in 0..WIDE {
+                for z in 0..WIDE {
+                    heights[(x * WIDE + z) as usize] = terrain.untouched_sample(sample(square.0, x), sample(square.1, z));
+                }
+            }
+            let river_reach = self.forest().map_or(0.0, |forest| f64::from(forest.rules().river.1) + RIVER_HALF);
+            let by_river = terrain
+                .watercourses()
+                .is_some_and(|waters| waters.touches(square_middle(square), 0.71 * SQUARE + river_reach));
+            std::array::from_fn(|n| {
+                let at = block_middle(square, n as u8);
+                let (x, z) = (n as i32 / BLOCKS_ACROSS + MORE, n as i32 % BLOCKS_ACROSS + MORE);
+                let height = |dx: i32, dz: i32| heights[((x + dx) * WIDE + z + dz) as usize];
+                let own = height(0, 0);
+                if own < SEA_LEVEL + self.rules.growth.shore
+                    || (by_river && terrain.water_over(at.x, at.y, own).is_some())
+                {
+                    return (0.0, 0.0);
+                }
+                let run = 2.0 * BLOCK as f32;
+                let rise = ((height(1, 0) - height(-1, 0)) / run, (height(0, 1) - height(0, -1)) / run);
+                let around = 0.25 * (height(2, 0) + height(-2, 0) + height(0, 2) + height(0, -2));
+                // The usual look round is 100 m and this is 120; a bowl's depth goes by the
+                // square of its width.
+                let hollow = (around - own) * (100.0f32 / 120.0).powi(2);
+                let mut site = Site { height: own, rise, hollow, overhead: 0.0, soil: 0.0 };
+                site.soil = self.geology.soil(&site, at.x, at.y);
+                let mut ground = Footing::from(&site);
+                if by_river {
+                    ground.river = river_near(terrain, at, river_reach);
+                }
+                let stand = self.woodland.natural(at.x, at.y, &ground);
+                (stand.canopy, stand.timber)
+            })
+        })
+    }
+
+    /// The canopy and the timber, in cubic metres, that stand in a block now.
+    fn block_now(&self, terrain: &Terrain, square: Square, block: u8) -> (f32, f64) {
+        let at = block_middle(square, block);
+        // Asked first, since it is quick and spares working out ground long since cut.
+        let ((canopy, timber, _), _) = self.woodland.left_at(at);
+        if canopy <= 0.0 || self.is_reserved(square, at, 0.0) {
+            return (0.0, 0.0);
+        }
+        let grew = self.blocks_of(terrain, square)[usize::from(block)];
+        (grew.0 * canopy, f64::from(grew.1 * timber) * BLOCK_HECTARES)
+    }
+
+    /// Whether a block's timber is worth cutting it for.
+    fn worth_cutting(&self, timber: f64) -> bool {
+        timber > 0.0 && timber >= f64::from(self.rules.regrowth.least_timber) * BLOCK_HECTARES
+    }
+
+    /// Cubic metres of timber standing now within so many metres of a place, in blocks worth
+    /// cutting: just what [`Cover::fell`] could take there. It goes by what grows in each
+    /// 60 m block and counts no single trees, so those the railway has felled still count.
+    pub fn timber_within(&self, terrain: &Terrain, around: DVec2, radius: f64) -> f64 {
+        let reach = DVec2::splat(radius);
+        let mut timber = 0.0;
+        for square in squares_between(around - reach, around + reach) {
+            if square_middle(square).distance(around) > radius + 0.71 * SQUARE {
+                continue;
+            }
+            for block in 0..BLOCKS as u8 {
+                if block_middle(square, block).distance(around) <= radius {
+                    let here = self.block_now(terrain, square, block).1;
+                    if self.worth_cutting(here) {
+                        timber += here;
+                    }
+                }
+            }
+        }
+        timber
+    }
+
+    /// Cuts forest round a place, the nearest first, until there is as much as was wanted or
+    /// no more within `reach` metres, and answers with what was cut. Whole blocks of 60 m are
+    /// cut, so it may be up to a block more than was asked for: whoever keeps count should
+    /// carry the difference over. `year` is when it is done; if it is later than the cover's
+    /// own ([`Cover::set_year`]) that moves on to it. A block cut to be `kept_open`, for a
+    /// town's new ground or a farm's, never comes back.
+    pub fn fell(
+        &mut self,
+        terrain: &Terrain,
+        around: DVec2,
+        reach: f64,
+        want: Want,
+        year: i32,
+        kept_open: bool,
+    ) -> Cut {
+        if year > self.woodland.year {
+            self.set_year(year);
+        }
+        let mut cut = Cut::default();
+        let enough = |cut: &Cut| match want {
+            Want::Timber(timber) => cut.timber >= timber,
+            Want::Hectares(hectares) => cut.hectares >= hectares,
+        };
+        let home = square_of(around);
+        // Ring by ring of squares, holding back blocks that something in the next ring might
+        // be nearer than.
+        let mut waiting: Vec<(f64, Square, u8)> = Vec::new();
+        let mut ring = 0;
+        while !enough(&cut) && (f64::from(ring - 1) * SQUARE <= reach || !waiting.is_empty()) {
+            for square in ring_round(home, ring) {
+                for block in 0..BLOCKS as u8 {
+                    let away = block_middle(square, block).distance(around);
+                    if away <= reach {
+                        waiting.push((away, square, block));
+                    }
+                }
+            }
+            let near = f64::from(ring) * SQUARE;
+            ring += 1;
+            waiting.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| (b.1, b.2).cmp(&(a.1, a.2))));
+            while waiting.last().is_some_and(|next| next.0 <= near) && !enough(&cut) {
+                let Some((_, square, block)) = waiting.pop() else { break };
+                let (canopy, timber) = self.block_now(terrain, square, block);
+                let take = match want {
+                    Want::Timber(_) => self.worth_cutting(timber),
+                    Want::Hectares(_) => canopy >= self.rules.regrowth.wooded,
+                };
+                if !take {
+                    continue;
+                }
+                let fellings = Arc::make_mut(&mut self.woodland.fellings);
+                fellings.entry(square).or_default().insert(block, Felled { year, kept_open });
+                cut.timber += timber;
+                cut.hectares += BLOCK_HECTARES;
+                self.changes.insert(square);
+                self.revision += 1;
+                self.revised.insert(region_of(square), self.revision);
+            }
+        }
+        cut
+    }
+
+    /// Tells the cover what year it is, by which cut forest comes back. The squares where that
+    /// changes anything are logged. Saved with the game.
+    pub fn set_year(&mut self, year: i32) {
+        let before = std::mem::replace(&mut self.woodland.year, year);
+        if before == year {
+            return;
+        }
+        let other: Vec<Square> = (self.woodland.fellings.iter())
+            .filter(|(_, blocks)| blocks.values().any(|felled| self.woodland.looks_other(*felled, before, year)))
+            .map(|(square, _)| *square)
+            .collect();
+        self.revision += 1;
+        self.revised.extend(other.iter().map(|square| (region_of(*square), self.revision)));
+        self.changes.extend(other);
+    }
+
+    /// The year it was last told.
+    pub fn year(&self) -> i32 {
+        self.woodland.year
+    }
+
+    /// Hands over the towns and works that keep ground open, in place of those before. Not
+    /// saved: hand them over again when a game is loaded, and whenever they have grown.
+    pub fn set_openings(&mut self, discs: Vec<Opening>) {
+        let mut openings = Openings::clone(&self.woodland.openings);
+        openings.set_discs(discs);
+        self.reopen(openings);
+    }
+
+    /// Hands over how much of the country has been taken up for farms, in place of what was
+    /// said before. Not saved, as [`Cover::set_openings`]. Only ground in and next to cells
+    /// whose share has moved is logged as changed.
+    pub fn set_settled(&mut self, grid: Option<SettledGrid>) {
+        let mut openings = Openings::clone(&self.woodland.openings);
+        openings.set_grid(grid);
+        self.reopen(openings);
+    }
+
+    /// The towns and works that keep ground open, as they were handed over.
+    pub fn openings(&self) -> &[Opening] {
+        self.woodland.openings.discs()
+    }
+
+    /// The share of the country taken up for farms, as it was handed over.
+    pub fn settled(&self) -> Option<&SettledGrid> {
+        self.woodland.openings.grid()
+    }
+
+    fn reopen(&mut self, openings: Openings) {
+        let before = std::mem::replace(&mut self.woodland.openings, Arc::new(openings));
+        let now = &self.woodland.openings;
+        let mut regions = HashSet::new();
+        for (low, high) in before.differences(now) {
+            let (low, high) = (region_of(square_of(low)), region_of(square_of(high)));
+            regions.extend((low.0..=high.0).flat_map(|x| (low.1..=high.1).map(move |z| (x, z))));
+        }
+        if regions.is_empty() {
+            return;
+        }
+        self.revision += 1;
+        // Squares nobody has asked for have never been drawn, and need not be drawn again.
+        let asked = self.asked.list().into_iter().filter(|square| regions.contains(&region_of(*square)));
+        self.changes.extend(asked.filter(|square| before.differ_in(now, *square, self.seed)));
+        self.revised.extend(regions.into_iter().map(|region| (region, self.revision)));
+    }
+
+    /// Counts up with every change to the forest at large: cutting, regrowth, new openings
+    /// or a new forest. Trees taken out for the railway do not count.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Where the forest at large has changed since [`Cover::revision`] was `seen`. Any number
+    /// of readers may ask, each with its own count.
+    pub fn changed_since(&self, seen: u64) -> Changed {
+        if seen < self.remade {
+            return Changed::Everywhere;
+        }
+        Changed::Regions(self.revised.iter().filter(|(_, at)| **at > seen).map(|(region, _)| *region).collect())
+    }
+
+    /// The squares changed since the last call, for whoever draws them. Of those where only
+    /// the forest at large has changed, it names the ones whose trees have been asked for.
     pub fn take_changes(&mut self) -> Vec<Square> {
         std::mem::take(&mut self.changes).into_iter().collect()
     }
+}
+
+/// Half the width, in metres, of the widest river whose damp banks are looked for.
+const RIVER_HALF: f64 = 300.0;
+
+/// Metres from a place to the edge of the nearest river, or infinity if there is none in reach.
+fn river_near(terrain: &Terrain, at: DVec2, reach: f64) -> f32 {
+    let nearest = terrain.watercourses().and_then(|waters| waters.nearest_river(at, reach));
+    nearest.map_or(f32::INFINITY, |(_, river)| (river.at.distance(at) as f32 - 0.5 * river.width).max(0.0))
+}
+
+/// The squares `ring` steps out from one, corners included.
+fn ring_round(home: Square, ring: i32) -> impl Iterator<Item = Square> {
+    (-ring..=ring).flat_map(move |x| {
+        // Whole columns at the two sides, and only the ends of those between.
+        let step = if x.abs() == ring { 1 } else { (2 * ring).max(1) };
+        (-ring..=ring).step_by(step as usize).map(move |z| (home.0 + x, home.1 + z))
+    })
 }
 
 /// The squares that anything within `reach` metres of a stretch of `segment` may be in, in
@@ -1161,6 +1849,21 @@ mod tests {
 
     fn land() -> (Terrain, Cover) {
         (Terrain::new(SEED), Cover::new(SEED))
+    }
+
+    #[test]
+    fn a_snapshot_stays_as_the_cover_was() {
+        let (terrain, mut cover) = land();
+        let square = (-40..40)
+            .flat_map(|x| (-40..40).map(move |z| (x, z)))
+            .find(|s| cover.things_in(&terrain, *s).iter().filter(|t| t.is_tree()).count() > 50)
+            .expect("there is a wood somewhere");
+        let tree = *cover.things_in(&terrain, square).iter().find(|t| t.is_tree()).unwrap();
+        cover.advance(&terrain, tree.id, Stage::STUMP);
+        let (then, copy) = (cover.things_in(&terrain, square), cover.snapshot());
+        cover.advance(&terrain, tree.id, Stage::TREE_GONE);
+        assert_eq!(copy.things_in(&terrain, square), then);
+        assert_ne!(cover.things_in(&terrain, square), then);
     }
 
     /// Squares spread over the land whose middles lie between two heights, and where every
@@ -1354,7 +2057,8 @@ mod tests {
             }
         }
         println!("{species:?} {forms:?}");
-        assert_eq!(species.len(), Species::ALL.len());
+        // The ten kinds of the scattered woods; a forest has the rest.
+        assert_eq!(species.len(), 10);
         assert_eq!(forms.len(), Form::ALL.len());
         let widest = Form::ALL.iter().map(|form| form.across() * 0.5 * cover.rules().scatter.size.1);
         assert!(widest.fold(0.0, f32::max) <= WIDEST as f32);
@@ -1521,7 +2225,7 @@ mod tests {
         // Two hours to drill, a fifth to fire and 1.8 to muck out each cubic metre.
         assert!((rock.man_hours - 400.0).abs() < 1e-9);
         assert!((rock.powder - 40.0).abs() < 1e-9 && (rock.dollars - 18.0).abs() < 1e-9);
-        let big = Work { fell: [0, 0, 0, 2], ..Work::default() }.toil(&rules);
+        let big = Work { fell: [0, 0, 0, 2, 0, 0], ..Work::default() }.toil(&rules);
         assert_eq!(big, Toil { man_hours: 8.0, dollars: 0.0, powder: 0.0 });
 
         // Better drills cut the drilling and nothing else.
@@ -1553,6 +2257,26 @@ mod tests {
         assert!(there.iter().all(|thing| changed.contains(&thing.id.square)));
         cover.reserve(yard);
         assert!(cover.take_changes().is_empty());
+    }
+
+    #[test]
+    fn a_saved_cover_keeps_its_fellings_and_is_given_its_forest_again() {
+        let terrain = Terrain::open(SEED);
+        let forest = Arc::new(Forest::new(SEED, &logistically_core::Steady::default()));
+        let mut cover = Cover::new(SEED).with_forest(forest.clone());
+        let at = DVec2::new(3000.0, -2000.0);
+        assert!(cover.fell(&terrain, at, 3000.0, Want::Timber(3000.0), 1871, false).timber >= 3000.0);
+        assert!(cover.fell(&terrain, at, 3000.0, Want::Hectares(8.0), 1873, true).hectares >= 8.0);
+        cover.set_year(1884);
+        let saved = SavedCover::from(cover.clone());
+        assert_eq!(saved.fellings, *cover.woodland.fellings);
+        let back = Cover::from(saved);
+        assert!(back.forest().is_none());
+        assert_eq!(back.year(), 1884);
+        let back = back.with_forest(forest);
+        for square in squares_near(at, 2000.0) {
+            assert_eq!(back.things_in(&terrain, square), cover.things_in(&terrain, square));
+        }
     }
 
     #[test]

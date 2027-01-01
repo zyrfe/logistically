@@ -293,7 +293,7 @@ impl Simulation {
         }
     }
 
-    fn build_works(&mut self, v: usize, now: GameTime) {
+    pub(crate) fn build_works(&mut self, v: usize, now: GameTime) {
         let year = self.calendar().date(now).year;
         let venture = &mut self.ventures[v];
         let deposit = venture.deposit.take();
@@ -314,6 +314,8 @@ impl Simulation {
                 venture.works = Some(works);
                 venture.record.push_back(WorkMonth::new(now));
                 self.note(format!("{name}'s works is finished and hiring."));
+                self.open_ground();
+                self.sync_camps();
             }
             Err(refused) => {
                 venture.deposit = refused.deposit;
@@ -433,6 +435,7 @@ impl Simulation {
         venture.stalls = report.stalls;
         venture.idle = report.idle;
         let _ = self.economy.report_site(status);
+        self.fell_for_camp(v, report.drawn);
         if first {
             let name = self.site(site).name.clone();
             let what = self.catalog.get(main).name.to_lowercase();

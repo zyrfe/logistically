@@ -147,6 +147,25 @@ Decided by the owner on 24 December 2026.
 4. **Fill that has to be brought in is highlighted while planning.**
 5. **The company starts with one in-house construction crew with basic equipment.**
 
+## Forest and wilderness
+
+Decided by the owner on 26 December 2026.
+
+1. **There are substantial swaths of forest, and they can be harvested**, "as is
+   tradition, so the player can see the impact of human habitation on the landscape, for
+   better or, usually, worse".
+2. **Wilderness is a challenge.** "Early exploration was complicated by dense, endless
+   forests, so draw on that here, add challenges in the form of wilderness, at least for
+   a 'North American' flavoured map."
+3. **Biomes.** "Some areas have taller trees, others more scrubby, like work in
+   California, Louisiana and New York/Ontario/Quebec flavour."
+4. **The present map is the 'America' map, and it is effectively unexplored** "until we
+   can figure out a way to deal with the colonization angle appropriately. We're not
+   going to Sid Meier some 'barbarians' in there and call it."
+5. **A 'European' style of map may come later**, "where there's a lot of existing
+   communities and roads, and there's been continuous urban habitation for often 1000+
+   years".
+
 ## Technical direction
 
 - Rust and Bevy (pinned in the root `Cargo.toml`).
@@ -161,7 +180,7 @@ Decided by the owner on 24 December 2026.
 | Crate | Holds |
 |---|---|
 | `logistically_core` | Shared vocabulary: ids, game time, the calendar, weekdays and clock times, money, commodities and handling classes, cargo holds, the stock book, the `Ground` and `Sky` traits, seeded random numbers. |
-| `logistically_land` | Procedural terrain with sparse edits, the trees and rocks that stand on it and the earth over its bedrock, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction projects and their estimates, jobs, gangs and spoil. |
+| `logistically_land` | Procedural terrain with sparse edits, the forest that grows by its climate, the trees and rocks that stand on it and the earth over its bedrock, free-form track alignments, earthworks (cut and fill volumes), the track graph, construction projects and their estimates, jobs, gangs and spoil. |
 | `logistically_rail` | Vehicles and consists as persistent things, blocks and signals, routing, train movement, at scale. |
 | `logistically_industry` | The commodity catalogue and recipes as data, works with tiers and upgrades, production. |
 | `logistically_handling` | Stores (pile, silo, bin, tank, shed, yard), loading and unloading equipment, terminals, and fixed links such as conveyors and aerial ropeways. |
@@ -226,6 +245,15 @@ rules of its own.
   answer to dependable service), rates look rich: lumber pays $3.74 a cubic metre over
   about 6 km, and the scripted five-year company's profit reaches about a fifth of the
   line's cost a year. Rates have not been touched; they want the owner's decision.
+- Who was on the land before the railway, and how the game speaks of them. The owner has
+  ruled out one answer ("We're not going to Sid Meier some 'barbarians' in there") and
+  left the rest for later; until then the 'America' map is treated as unexplored country
+  and shows nobody. Nothing should be added that depicts or stands in for the people of
+  the land without the owner's decision. The reserves below are part of the same question.
+- How far "effectively unexplored" goes. It has been read as: beyond the settled districts
+  the land is unbroken wilderness. The country still founds its settler towns, holdings
+  and roads as before; whether there should be fewer of them, or a map the player has to
+  explore before it is shown, is not decided.
 - What a reserve is. `logistically_region::holdings` can set blocks of land apart that
   settlers cannot take and a line may or may not cross; it says only "reserve". Whether
   these are Indigenous lands, military ground, closed estates or something else, and
@@ -441,6 +469,61 @@ owner; each stands until confirmed or changed.
   fire and muck out, with 0.4 kg of black powder, against 0.65 for earth. The figures for
   felling, hauling and grubbing are judgements of what men did with the hand tools of
   about 1870.
+- **Forest** (`logistically_land`, see Forest and wilderness): a game in a country has a
+  forest that follows from its climate and ground (`forest.rs`): the long-run warmth and
+  moisture of the sky, sampled once onto a coarse grid, with the height, slope, hollows,
+  soil and rivers of each place. Humid land is forest unless something opens it; about
+  two thirds to three quarters of the map is under canopy and 95% of the country within
+  80 km of home. Fourteen kinds of country are told apart: northern mixed and hardwood
+  forest (what the reference climate gives, the New York, Ontario and Quebec flavour),
+  boreal forest and muskeg, marsh, southern pine and live oak with cypress swamp (the
+  Louisiana flavour), tall conifer forest on wet mild slopes, savanna, prairie, riverside
+  timber in dry country, chaparral and juniper scrub (the California flavour), desert and
+  alpine ground above a tree line set by summer warmth. Trees stand about 100 to the
+  hectare in closed forest, and nine species were added for these (spruce, giant
+  conifer, cypress, tall pine, live oak, scrub oak, brush, palmetto, juniper). The
+  thresholds lean toward flavour: the map's south edge is colder in January than
+  Louisiana, so southern forest begins near freezing, and chaparral is rare because the
+  dry quarter is seldom both mild and hilly. Standing timber runs from about 100 m3 a
+  hectare in boreal forest and 200 in the northern to over 1,000 in tall conifer.
+  A bare game (the tests and most scripted plays) has no forest and keeps the old
+  scattered woods tree for tree.
+- **What people do to the forest** (`logistically_land`, `logistically_sim`): land that is taken up or
+  built on is opened (derived from the holdings and towns, not saved); forest that is
+  cut during the game is felled in blocks 60 m across, nearest first, and saved with the
+  year. A cut block is stumps for 8 years, saplings to 20 and full grown at 100, unless
+  it is kept open. Clearing a kilometre of 30 m right of way with every stump grubbed
+  takes about 2,900 man-hours in the forest round home against 170 in the old thick
+  woods, about 1,100 in boreal forest and over 10,000 among giant conifers: that is the
+  wilderness's price, and it is a judgement.
+  Who cuts, and how much, is in `logistically_sim/src/country/woods.rs` with its numbers
+  in `WoodsRules`. *Farms* clear the land that is taken up, toward a most for the kind of
+  country (85% of northern forest, 40% of swamp, all of prairie) at the pace a family
+  could (two thirds of it in 18 years of northern forest, 45 among tall conifers, none
+  on grass); about 7% of the country is open when the game begins. *Towns* keep 4 ha and
+  0.8 ha a household open, burn 4 to 10 m3 a household a year by their winter and put
+  40 m3 into each new house, cut within 8 km. *Logging camps* are offered only where
+  200,000 m3 stands within 5 km and no nearer than 5 km to another; the forest is the
+  camp's reserve (the deposit is measured from it and has no regrowth of its own), what
+  the camp draws is felled nearest first, a crew yields more in bigger timber, and a
+  camp is worked out when its reach is bare. A camp at full work cuts some 120 to 160 ha
+  in a year and about 2,600 in twenty. *The railway* hews sleepers from 35% of the timber
+  in its right of way, which comes off the cost of later track. A yearly account of
+  hectares and timber cut by each of the four is saved and shown. Not yet done: farm
+  clearing is reckoned from what nature grew and does not allow for forest already
+  logged; the timber a railway fells beyond its own sleepers is worth nothing; and the
+  pace at which land is taken up (which sets how fast farms open the country, a tenth of
+  it in twenty years as the rates stand) has not been looked at with the forest in mind.
+- **How the forest is drawn** (`logistically`): trees are models within 500 m of the eye,
+  one merged mesh to each 240 m square to 1.5 km, and thinner, wider specks in larger
+  pieces to about 12.5 km, each tier tinted further toward the ground's forest colour
+  (`cover_view.rs`, whose `PLAN` holds the distances and shares). The ground carries the
+  forest's colour itself from 1.5 to 4 km out and at every distance beyond, by kind of
+  country and by state (standing, fields, fresh cutting, growing back, under snow), from
+  the land colours in `palette.rs`; the map's Forest layer uses the same tints. Pieces and
+  ground patches are built on other threads and placed a few to a frame, so nothing is
+  spawned or thrown away in a mass as the camera moves. Drawn trees do not lose their
+  leaves in winter yet.
 - **Clearing the line** (`logistically_land`): whatever stands where ground is dug, filled or
   levelled is taken out altogether. Within 13 m of the centreline the other trees are
   felled and hauled off and their stumps left, under a trestle too; other rocks are left
@@ -734,6 +817,22 @@ owner; each stands until confirmed or changed.
   begins on 1 January. Track and rolling stock stand in the balance sheet at cost, with
   nothing written down for age, and land at its assessed value. Amber on a works' "Held
   back by" marks what trains can mend: supplies and transport.
+- **The interface's look** (`logistically::theme`, `palette`, `ui`): one look for every
+  panel, that of a railway company's office in 1870. Panels are bottle green with a thin
+  brass edge and a soft shadow, and the ink is cream. Words and figures are set in Source
+  Sans 3, whose figures are all one width so that columns of money line up; names,
+  headings and the game's name are in Besley, a Clarendon. Both are built into the
+  program (`assets/fonts`, under the Open Font License). Brass is kept for four things:
+  what is chosen, the one button a panel leads with, captions (small spaced capitals with
+  a hairline after them) and rules (a double rule under a panel's name). Settings of one
+  thing lie together in a bed, keys are drawn as key caps, and facts are set as a ledger,
+  the name quiet on the left and the value on the right. A panel is described by its
+  parts (`table::Part`, `sheet::Block`, the launcher's `Item`) and the theme dresses
+  them, so nothing chooses its own colours or type. A button is a `ui::Knob`, which says
+  whether it is chosen, leads or is off, and one system colours them all. The toolbar's
+  pictograms and the title screen's emblem are pictures in `assets/ui`
+  (`tools/ui/slice_icons.py` cuts the strip of pictograms from one sheet); the game
+  runs without them, in words alone.
 
 - **The country in the simulation** (`logistically_sim::country`): founded from the seed
   only when asked for, on any thread, and never saved; a saved game keeps its grain, the

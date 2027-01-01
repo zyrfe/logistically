@@ -17,7 +17,8 @@ use bevy::{
     render::render_resource::PrimitiveTopology,
 };
 use logistically_assets::{MISSING_COLOUR, ModelLibrary, Part, Parts};
-use logistically_land::{CELL, Terrain};
+use logistically_land::{CELL, Square, Terrain, square_of};
+use std::sync::Arc;
 
 /// Grass and bushes stand no nearer than this to the middle of track, in metres. Trees
 /// and rocks have no such rule here: the simulation clears the way for a line, stage by
@@ -27,18 +28,22 @@ const LOW_CLEAR_OF_TRACK: f64 = 8.0;
 const CLEAR_CELL: f64 = 4.0;
 /// Track further than this from where the camera looks is not looked at, and the ground
 /// is gone over again once the camera has moved a good part of the way there. Metres.
-const CLEAR_WITHIN: f64 = 4_500.0;
+pub const CLEAR_WITHIN: f64 = 4_500.0;
 const CLEAR_AGAIN_AFTER: f64 = 1_200.0;
 /// Seconds between looks for new track, plots and yards.
 const LOOK_EVERY: f32 = 1.0;
 /// What the shades of a model multiply its colours by: as made, sunburnt, cool, dark.
-const SHADES: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [1.12, 1.04, 0.86], [0.86, 0.98, 0.96], [0.80, 0.84, 0.80]];
+pub const SHADES: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [1.12, 1.04, 0.86], [0.86, 0.98, 0.96], [0.80, 0.84, 0.80]];
 /// How dark the foot of a model is painted beside its top, as if the light had to find
 /// its way down through the leaves.
 const FOOT_LIGHT: f32 = 0.62;
 /// How far leaves have their light evened out toward the sky's. Leaves let light through;
 /// lit as if they were stone, the side of a bush away from the sun is black.
 const LEAF_GLOW: f32 = 0.35;
+
+/// How the names of models end that are only ever melted into the woods far off
+/// (`cover_view.rs`), and never drawn by themselves.
+const FAR: &str = "_far";
 
 /// One copy of a model, ready to spawn.
 #[derive(Clone)]
@@ -90,16 +95,22 @@ impl Shape {
     }
 
     pub fn bake(self, meshes: &mut Assets<Mesh>) -> Option<Baked> {
+        let (mesh, aabb) = self.into_mesh(RenderAssetUsages::default())?;
+        Some(Baked { mesh: meshes.add(mesh), aabb })
+    }
+
+    /// The mesh of it, and how much room it takes. Nothing, if there is nothing in it.
+    pub fn into_mesh(self, kept: RenderAssetUsages) -> Option<(Mesh, Aabb)> {
         if self.positions.is_empty() {
             return None;
         }
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        let mesh = Mesh::new(PrimitiveTopology::TriangleList, kept)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
             .with_inserted_indices(Indices::U32(self.indices));
         let aabb = mesh.get_aabb()?;
-        Some(Baked { mesh: meshes.add(mesh), aabb })
+        Some((mesh, aabb))
     }
 }
 
@@ -135,27 +146,45 @@ impl Stock {
         self.shapes.get(key)
     }
 
-    /// A model in one of its shades, picked by a number from 0 to 1. The first is the
-    /// commonest.
-    pub fn shade(&self, key: &str, pick: f32) -> Option<&Baked> {
-        let shades = self.shades.get(key)?;
-        let of = shades.len() as f32;
-        shades.get(((pick * (of + 1.0)) as usize).saturating_sub(1).min(shades.len() - 1))
+    /// A model in all its shades. A model only ever seen from far off has none: see [`FAR`].
+    pub fn shades(&self, key: &str) -> Option<&[Baked]> {
+        self.shades.get(key).map(Vec::as_slice)
     }
+}
+
+/// Which of so many shades a number from 0 to 1 picks. The first is the commonest.
+pub fn shade_of(pick: f32, shades: usize) -> usize {
+    ((pick * (shades as f32 + 1.0)) as usize).saturating_sub(1).min(shades.saturating_sub(1))
 }
 
 /// Ground nothing is drawn standing on: plots and yards, and for the small stuff along
 /// track as well.
 #[derive(Resource, Default)]
 pub struct Clear {
-    tall: HashSet<(i32, i32)>,
+    /// Shared with the threads that work out what stands in a wood.
+    tall: Yards,
     low: HashSet<(i32, i32)>,
     /// What it was worked out for: how much track, how many plots and sites, and where
     /// the camera was looking.
     made_for: Option<(usize, usize, usize, DVec2)>,
+    /// What there is of `tall` in each square of ground: a number that changes with it.
+    looks: HashMap<Square, u64>,
     /// Goes up by one each time it is worked out.
     pub version: u32,
     next_look: f32,
+}
+
+/// The plots, yards and streets where no untouched tree or rock is drawn, for anybody to
+/// look up in.
+#[derive(Clone, Default)]
+pub struct Yards(Arc<HashSet<(i32, i32)>>);
+
+impl Yards {
+    /// Whether an untouched tree or rock reaching `radius` metres round it may be drawn
+    /// at a point.
+    pub fn may_stand(&self, terrain: &Terrain, at: DVec2, radius: f64) -> bool {
+        round(at, radius).all(|p| !self.0.contains(&clear_cell(p)) && !is_worked(terrain, p))
+    }
 }
 
 fn clear_cell(at: DVec2) -> (i32, i32) {
@@ -169,13 +198,24 @@ fn is_worked(terrain: &Terrain, at: DVec2) -> bool {
 }
 
 impl Clear {
-    /// Whether an untouched tree or rock reaching `radius` metres round it may be drawn
-    /// at a point.
-    pub fn tall_may_stand(&self, terrain: &Terrain, at: DVec2, radius: f64) -> bool {
-        round(at, radius).all(|p| !self.tall.contains(&clear_cell(p)) && !is_worked(terrain, p))
+    /// Where no tree or rock is drawn.
+    pub fn yards(&self) -> &Yards {
+        &self.tall
     }
 
-    /// The same for grass, bushes and stones, which are not drawn in the bed of a river either.
+    /// Where the camera looked when it was worked out.
+    pub fn middle(&self) -> DVec2 {
+        self.made_for.map_or(DVec2::ZERO, |(.., middle)| middle)
+    }
+
+    /// The squares of ground with any yards in them, each with a number that changes when
+    /// they do. Only those near where the camera looks are known: see [`CLEAR_WITHIN`].
+    pub fn looks(&self) -> &HashMap<Square, u64> {
+        &self.looks
+    }
+
+    /// Whether grass, bushes or stones reaching `radius` metres round them may be drawn at a
+    /// point. They are not drawn in the bed of a river either.
     pub fn low_may_stand(&self, terrain: &Terrain, at: DVec2, radius: f64) -> bool {
         round(at, radius).all(|p| !self.low.contains(&clear_cell(p)) && !is_worked(terrain, p) && terrain.water_at(p.x, p.y).is_none())
     }
@@ -267,15 +307,19 @@ fn gather(
         if ["tree_", "bush", "fern"].iter().any(|leafy| key.starts_with(leafy)) {
             shape.face_up(LEAF_GLOW);
         }
+        let alone = !key.ends_with(FAR);
         let shades = SHADES
             .iter()
+            .filter(|_| alone)
             .filter_map(|tint| {
                 let mut tinted = Shape::default();
                 tinted.add(&shape, Transform::IDENTITY, *tint);
                 tinted.bake(&mut meshes)
             })
             .collect();
-        stock.shades.insert(key.clone(), shades);
+        if alone {
+            stock.shades.insert(key.clone(), shades);
+        }
         stock.shapes.insert(key.clone(), shape);
         false
     });
@@ -309,6 +353,7 @@ fn melt(pieces: &[Part], meshes: &Assets<Mesh>, materials: &Assets<StandardMater
 /// Works out afresh where things may not stand, when track, plots or sites have changed
 /// or the camera has gone somewhere else.
 fn keep_clear(time: Res<Time>, sim: Res<Sim>, rig: Res<Rig>, mut clear: ResMut<Clear>) {
+    let _timed = crate::pace::Timed::new("keeping clear");
     let now = time.elapsed_secs();
     if now < clear.next_look {
         return;
@@ -327,8 +372,8 @@ fn keep_clear(time: Res<Time>, sim: Res<Sim>, rig: Res<Rig>, mut clear: ResMut<C
     }
     clear.made_for = Some((edges, plots, sites.len(), focus));
     clear.version += 1;
-    clear.tall.clear();
     clear.low.clear();
+    let mut yards = HashSet::default();
     let near = |at: DVec2, room: f64| at.distance(focus) < CLEAR_WITHIN + room;
     let step = CLEAR_CELL * 0.5;
     let block = |cells: &mut HashSet<(i32, i32)>, centre: DVec2, along: DVec2, half_along: f64, half_across: f64| {
@@ -340,7 +385,7 @@ fn keep_clear(time: Res<Time>, sim: Res<Sim>, rig: Res<Rig>, mut clear: ResMut<C
             }
         }
     };
-    let Clear { tall, low, .. } = &mut *clear;
+    let (tall, low) = (&mut yards, &mut clear.low);
     for (_, edge) in world.track.edges() {
         let segment = &edge.segment;
         if !near(segment.point(0.0), segment.length) {
@@ -366,6 +411,16 @@ fn keep_clear(time: Res<Time>, sim: Res<Sim>, rig: Res<Rig>, mut clear: ResMut<C
             }
         }
     }
+    clear.looks.clear();
+    for cell in &yards {
+        let middle = (DVec2::new(cell.0.into(), cell.1.into()) + 0.5) * CLEAR_CELL;
+        // Added up, so that the order they come in does not matter.
+        let own = (cell.0 as u64) << 32 | u64::from(cell.1 as u32);
+        let own = (own ^ own >> 29).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let look = clear.looks.entry(square_of(middle)).or_default();
+        *look = look.wrapping_add(own ^ own >> 32);
+    }
+    clear.tall = Yards(Arc::new(yards));
 }
 
 #[cfg(test)]
@@ -400,9 +455,9 @@ mod tests {
         let mut terrain = Terrain::new(1870);
         let mut clear = Clear::default();
         let at = DVec2::new(100.0, 40.0);
-        assert!(clear.tall_may_stand(&terrain, at, 2.0));
+        assert!(clear.yards().may_stand(&terrain, at, 2.0));
         terrain.set_sample(51, 20, 3.0);
-        assert!(!clear.tall_may_stand(&terrain, at, 2.0), "a rock may not overhang a cutting");
+        assert!(!clear.yards().may_stand(&terrain, at, 2.0), "a rock may not overhang a cutting");
         assert!(clear.low_may_stand(&terrain, at, 0.0));
         clear.low.insert(clear_cell(at));
         assert!(!clear.low_may_stand(&terrain, at, 0.0));

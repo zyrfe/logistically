@@ -6,8 +6,11 @@
 use crate::{
     inspect::Selection,
     origin::spot,
-    sheet::{self, Block, Choice, Sheet, Tone, Words},
+    palette,
+    sheet::{self, Block, Entry, Sheet, Tone, Words},
     sim::Sim,
+    table::{Button, Column},
+    theme,
     tool::{Cursor, Mode, Tool, describe as problem_words, thousands},
     ui::{Act, Deed, Page, Pick, panel, panel_node},
     ways::{self, Around, Dealing, Ways},
@@ -40,8 +43,15 @@ const PRICE_REST: f32 = 25.0;
 const RAISE: f32 = 0.5;
 const HOLD_FIRST: f32 = 0.4;
 const HOLD_NEXT: f32 = 0.12;
-/// Lines of a list shown at once: pieces, gangs and projects. The panel must end above
-/// the hints along the bottom however long the lists are.
+/// Points between the parts of the panel, and kept at the end of a line of its lists for
+/// the buttons there: to remove a piece, assign a gang, open a project, and equip a gang or
+/// disband it.
+const APART: f32 = 9.0;
+const REMOVE_ROOM: f32 = 82.0;
+const ASSIGN_ROOM: f32 = 96.0;
+const OPEN_ROOM: f32 = 110.0;
+const EQUIP_ROOM: f32 = 190.0;
+/// Lines of a list shown at once: pieces, gangs and projects.
 const ROWS: [usize; 3] = [7, 4, 5];
 /// Projects given a line of their own on the HUD.
 const HUD_ROWS: usize = 4;
@@ -204,9 +214,22 @@ impl Desk {
 #[derive(Component)]
 struct ProjectPanel;
 
-/// What scrolls inside it.
-#[derive(Component)]
-struct ProjectSheet;
+/// The three parts of it. Only the middle one scrolls, so that what the project is and
+/// what can be done about it are in sight however much there is to say.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum ProjectSheet {
+    Head,
+    Body,
+    Foot,
+}
+
+/// What each of them holds.
+#[derive(Default)]
+struct Sheets {
+    head: Vec<Block>,
+    body: Vec<Block>,
+    foot: Vec<Block>,
+}
 
 pub struct ProjectsPlugin;
 
@@ -225,12 +248,26 @@ fn spawn(mut commands: Commands, shell: Res<crate::shell::Shell>) {
             Name::new("Project panel"),
             ProjectPanel,
             ChildOf(shell.right),
-            panel_node(Node { max_height: percent(100), display: Display::None, ..sheet::column() }),
+            panel_node(Node {
+                max_height: percent(100),
+                row_gap: px(APART),
+                flex_shrink: 1.0,
+                display: Display::None,
+                ..sheet::column()
+            }),
             panel(),
         ))
         .id();
+    commands.spawn((ProjectSheet::Head, Sheet::default(), sheet::column(), ChildOf(outer)));
     let inside = crate::shell::scrolling(&mut commands, outer);
-    commands.spawn((ProjectSheet, Sheet::default(), Node { flex_shrink: 0.0, ..sheet::column() }, ChildOf(inside)));
+    commands.spawn((ProjectSheet::Body, Sheet::default(), sheet::column(), ChildOf(inside)));
+    commands.spawn((
+        ProjectSheet::Foot,
+        Sheet::default(),
+        Node { border: UiRect::top(px(theme::EDGE)), padding: UiRect::top(px(APART)), ..sheet::column() },
+        BorderColor::all(palette::EDGE),
+        ChildOf(outer),
+    ));
 }
 
 /// Whether what is selected is shown on this panel and not on the inspector's.
@@ -361,8 +398,8 @@ fn show(
     selection: Res<Selection>,
     tool: Res<Tool>,
     founding: Res<crate::founding::Founding>,
-    mut node: Single<&mut Node, With<ProjectPanel>>,
-    panel: Single<(Entity, &mut Sheet), With<ProjectSheet>>,
+    mut node: Single<&mut Node, (With<ProjectPanel>, Without<ProjectSheet>)>,
+    mut parts: Query<(Entity, &ProjectSheet, &mut Sheet, &mut Node)>,
     mut next: Local<f32>,
 ) {
     let now = time.elapsed_secs();
@@ -370,8 +407,7 @@ fn show(
         return;
     }
     *next = now + EVERY;
-    let (entity, mut held) = panel.into_inner();
-    let blocks = match open_project(&sim, &selection) {
+    let sheets = match open_project(&sim, &selection) {
         Some(project) => {
             let around = Around { country: founding.drawn().map(|drawn| &*drawn.view), founding: founding.words() };
             Some(project_sheet(&sim, &desk, &selection, &tool, project, &around))
@@ -379,13 +415,26 @@ fn show(
         None if selection.page == Page::Construction => Some(construction_sheet(&sim, &desk, &selection)),
         None => None,
     };
-    let display = if blocks.is_some() { Display::Flex } else { Display::None };
+    let display = if sheets.is_some() { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
         node.width = px(WIDTH);
     }
     // Emptied when it is hidden, so that no button is left behind.
-    sheet::fill(&mut commands, entity, &mut held, blocks.unwrap_or_default());
+    let mut sheets = sheets.unwrap_or_default();
+    for (entity, part, mut held, mut node) in &mut parts {
+        let blocks = std::mem::take(match part {
+            ProjectSheet::Head => &mut sheets.head,
+            ProjectSheet::Body => &mut sheets.body,
+            ProjectSheet::Foot => &mut sheets.foot,
+        });
+        // A foot with nothing in it has no rule over it either.
+        let display = if blocks.is_empty() { Display::None } else { Display::Flex };
+        if node.display != display {
+            node.display = display;
+        }
+        sheet::fill(&mut commands, entity, &mut held, blocks);
+    }
 }
 
 /// Draws the lots a plan crosses, and the hazard looked at, on the ground while the tab
@@ -912,7 +961,7 @@ fn warning_words(sim: &Sim, warning: &Warning) -> String {
         Warning::NoAccess => "CANNOT BE REACHED: only track that has not been ordered leads to it.".into(),
         Warning::ShortOfFunds(by) => format!("SHORT OF MONEY: {by} more is needed than the company has."),
         Warning::TooMuchSpoil { most } => format!(
-            "TOO MUCH SPOIL: {} m3 on hand at the most, and digging stops at {}. Tip some (G) as it goes.",
+            "TOO MUCH SPOIL: {} m³ on hand at the most, and digging stops at {}. Tip some (G) as it goes.",
             thousands(*most),
             thousands(rules.spoil_limit)
         ),
@@ -932,47 +981,47 @@ fn fill_blocks(estimate: &Estimate, spoil_limit: f64) -> Vec<Block> {
         let supplied = if m.left_over >= TRIFLE {
             // It has spoil, but not in time: without this the two figures seem at odds.
             format!(
-                "Spoil on hand or dug by the time the banks are raised supplies only {} of the {} m3 they need; the rest of the cut comes too late",
+                "Spoil on hand or dug by the time the banks are raised supplies only {} of the {} m³ they need; the rest of the cut comes too late",
                 thousands(own),
                 thousands(m.fill)
             )
         } else if own < TRIFLE {
-            format!("Neither its cuttings nor the spoil on hand supply any of the {} m3 the banks need", thousands(m.fill))
+            format!("Neither its cuttings nor the spoil on hand supply any of the {} m³ the banks need", thousands(m.fill))
         } else {
             format!(
-                "The cuttings and the spoil on hand supply only {} of the {} m3 the banks need",
+                "The cuttings and the spoil on hand supply only {} of the {} m³ the banks need",
                 thousands(own),
                 thousands(m.fill)
             )
         };
         out.push(Block::Alarm(
-            format!("FILL TO BRING IN  {} m3  {}", thousands(m.brought_in), m.brought_in_cost),
+            format!("FILL TO BRING IN  {} m³  {}", thousands(m.brought_in), m.brought_in_cost),
             format!("{supplied}. Striped in this colour on the map."),
         ));
     } else if m.brought_in >= TRIFLE {
         let words = format!(
-            "Fill to bring in: {} m3, {}, of the {} m3 the banks need.",
+            "Fill to bring in: {} m³, {}, of the {} m³ the banks need.",
             thousands(m.brought_in),
             m.brought_in_cost,
             thousands(m.fill)
         );
-        out.push(Block::Text(Words::toned(words, Tone::Quiet)));
+        out.push(Block::quiet(words));
     } else if m.fill >= TRIFLE {
         let from = if m.fill_on_hand >= TRIFLE { "its cuttings and the spoil on hand" } else { "its own cuttings" };
-        let words = format!("No fill to bring in: {from} supply the {} m3 needed.", thousands(m.fill));
-        out.push(Block::Text(Words::toned(words, Tone::Quiet)));
+        let words = format!("No fill to bring in: {from} supply the {} m³ needed.", thousands(m.fill));
+        out.push(Block::quiet(words));
     } else {
-        out.push(Block::Text(Words::toned("No fill to bring in: it has no banks to speak of.", Tone::Quiet)));
+        out.push(Block::quiet("No fill to bring in: it has no banks to speak of."));
     }
     // The warning says it when there is too much.
     if m.left_over >= TRIFLE && !m.must_tip {
         let words = format!(
-            "Spoil left over: {} m3. No more than {} m3 on hand at once, inside the limit of {}: none need be tipped.",
+            "Spoil left over: {} m³. No more than {} m³ on hand at once, inside the limit of {}: none need be tipped.",
             thousands(m.left_over),
             thousands(m.most_on_hand),
             thousands(spoil_limit)
         );
-        out.push(Block::Text(Words::toned(words, Tone::Quiet)));
+        out.push(Block::quiet(words));
     }
     out
 }
@@ -994,93 +1043,94 @@ fn headings(costs: &Costs) -> [(&'static str, Money); 11] {
     ]
 }
 
-/// "clearing 1,200, earth 8,000", leaving out what there is none of.
-fn list_of(parts: &[(&str, f64, &str)]) -> String {
-    let some: Vec<String> =
-        parts.iter().filter(|p| p.1 >= 0.5).map(|(what, n, unit)| format!("{what} {}{unit}", thousands(*n))).collect();
-    if some.is_empty() { "none".into() } else { some.join(", ") }
+/// The lines of a ledger that have anything in them.
+fn counted<'a>(rows: &[(&'a str, f64, &str)]) -> Vec<(&'a str, Words)> {
+    let some = rows.iter().filter(|row| row.1 >= 0.5);
+    some.map(|(label, n, unit)| (*label, Words::new(format!("{}{unit}", thousands(*n))))).collect()
 }
 
-/// A label and a figure, the figures lining up on the right.
-const LABEL: usize = 36;
-const FIGURE: usize = 12;
+/// How wide a column of sums is, in letters.
+const SUM: usize = 11;
 
-fn figure_rows(rows: &[(&str, String)]) -> String {
-    rows.iter().map(|(label, figure)| format!("{label:<LABEL$}{figure:>FIGURE$}")).collect::<Vec<_>>().join("\n")
+/// Names and sums, the last of them what the others come to.
+fn sums(rows: Vec<(&str, Money)>) -> Block {
+    let last = rows.len().saturating_sub(1);
+    let entries = rows.into_iter().enumerate().map(|(i, (label, sum))| {
+        let entry = Entry::new(vec![Words::new(label), Words::new(sum.to_string())]);
+        if i == last { entry.total() } else { entry }
+    });
+    Block::table(vec![Column::rest("", 10), Column::figure("", SUM)], entries.collect())
 }
 
 fn trees(counts: &[u32]) -> f64 {
     f64::from(counts.iter().sum::<u32>())
 }
 
-/// Everything an estimate counts, for a plan.
+/// Everything an estimate counts, for a plan: the money first.
 fn figures(estimate: &Estimate) -> Vec<Block> {
-    let (t, m) = (&estimate.total, &estimate.balance);
-    let heading = |text: &str| Block::Text(Words::toned(text, Tone::Heading));
-    let text = |text: String| Block::Text(Words::new(text));
-    let mut out = vec![
-        heading("EARTHWORK"),
-        text(format!(
-            "Cut: {}\nFill: {} m3{}",
-            list_of(&[
-                ("earth", m.cut_earth, " m3"),
-                ("rock", m.cut_rock, " m3"),
-                ("bored from tunnels", m.bored, " m3")
-            ]),
-            thousands(m.fill),
-            if m.fill >= TRIFLE {
-                format!(
-                    " ({})",
-                    list_of(&[
-                        ("own cuttings", m.fill_own, ""),
-                        ("on hand", m.fill_on_hand, ""),
-                        ("brought in", m.brought_in, "")
-                    ])
-                )
-            } else {
-                String::new()
-            }
-        )),
-        heading("CLEARING AND SUPPLIES"),
-        text(format!(
-            "Trees to fell {}, stumps to grub {}\nLoose rocks to drill and blast {} ({} m3), powder {} kg\nRail {} t, sleepers {}\nFor structures: {}",
-            thousands(trees(&t.clearing.fell)),
-            thousands(trees(&t.clearing.grub)),
-            t.clearing.drill.count,
-            thousands(t.clearing.drill.volume),
-            thousands(t.powder),
-            thousands(t.materials.rail),
-            thousands(t.materials.sleepers),
-            list_of(&[
-                ("timber", t.materials.timber, " m3"),
-                ("stone", t.materials.stone, " m3"),
-                ("iron", t.materials.iron, " t"),
-            ]),
-        )),
-    ];
-    let h = &t.hours;
-    if h.total() > 0.0 {
-        out.push(heading(&format!("MAN-HOURS  {}", thousands(h.total()))));
-        out.push(text(list_of(&[
-            ("clearing", h.clearing, ""),
-            ("earth", h.earth, ""),
-            ("rock", h.rock, ""),
-            ("tunnels", h.tunnels, ""),
-            ("track", h.track, ""),
-            ("timberwork", h.trestles, ""),
-            ("masonry", h.masonry, ""),
-            ("ironwork", h.iron, ""),
-            ("turnouts", h.turnouts, ""),
-        ])));
+    let (t, m, h) = (&estimate.total, &estimate.balance, &estimate.total.hours);
+    let mut rows: Vec<(&str, Money)> = headings(&t.costs).into_iter().filter(|(_, sum)| *sum != Money::ZERO).collect();
+    rows.push(("In all", estimate.cost()));
+    let mut out = vec![Block::head("Cost"), sums(rows), Block::head("Earthwork")];
+    let mut earth = counted(&[
+        ("Earth to cut", m.cut_earth, " m³"),
+        ("Rock to cut", m.cut_rock, " m³"),
+        ("Bored from tunnels", m.bored, " m³"),
+    ]);
+    if earth.is_empty() {
+        earth.push(("To cut", Words::new("none")));
     }
-    out.push(heading("COST"));
-    let mut rows: Vec<(&str, String)> = headings(&t.costs)
-        .into_iter()
-        .filter(|(_, sum)| *sum != Money::ZERO)
-        .map(|(label, sum)| (label, sum.to_string()))
-        .collect();
-    rows.push(("In all", estimate.cost().to_string()));
-    out.push(text(figure_rows(&rows)));
+    earth.push(("Fill to place", Words::new(format!("{} m³", thousands(m.fill)))));
+    if m.fill >= TRIFLE {
+        earth.extend(counted(&[
+            ("    from its own cuttings", m.fill_own, " m³"),
+            ("    from spoil on hand", m.fill_on_hand, " m³"),
+            ("    brought in", m.brought_in, " m³"),
+        ]));
+    }
+    out.push(Block::facts(earth));
+
+    let whole = |n: f64, unit: &str| Words::new(format!("{}{unit}", thousands(n)));
+    let drill = &t.clearing.drill;
+    out.push(Block::head("Clearing"));
+    out.push(Block::facts(vec![
+        ("Trees to fell", whole(trees(&t.clearing.fell), "")),
+        ("Stumps to grub", whole(trees(&t.clearing.grub), "")),
+        ("Loose rocks to drill and blast", Words::new(format!("{} ({} m³)", drill.count, thousands(drill.volume)))),
+    ]));
+    out.push(Block::head("Supplies"));
+    let mut supplies = vec![
+        ("Powder", whole(t.powder, " kg")),
+        ("Rail", whole(t.materials.rail, " t")),
+        ("Sleepers", whole(t.materials.sleepers, "")),
+    ];
+    let structures = counted(&[
+        ("Timber for structures", t.materials.timber, " m³"),
+        ("Stone for structures", t.materials.stone, " m³"),
+        ("Iron for structures", t.materials.iron, " t"),
+    ]);
+    if structures.is_empty() {
+        supplies.push(("For structures", Words::new("none")));
+    }
+    supplies.extend(structures);
+    out.push(Block::facts(supplies));
+
+    if h.total() > 0.0 {
+        out.push(Block::head("Man-hours"));
+        let mut hours = counted(&[
+            ("Clearing", h.clearing, ""),
+            ("Earth", h.earth, ""),
+            ("Rock", h.rock, ""),
+            ("Tunnels", h.tunnels, ""),
+            ("Track", h.track, ""),
+            ("Timberwork", h.trestles, ""),
+            ("Masonry", h.masonry, ""),
+            ("Ironwork", h.iron, ""),
+            ("Turnouts", h.turnouts, ""),
+        ]);
+        hours.push(("In all", whole(h.total(), "")));
+        out.push(Block::facts(hours));
+    }
     out
 }
 
@@ -1088,87 +1138,114 @@ fn figures(estimate: &Estimate) -> Vec<Block> {
 fn compared(said: Option<&Estimate>, took: &Tally, done: bool) -> Vec<Block> {
     let empty = Tally::default();
     let expected = said.map_or(&empty, |e| &e.total);
-    let mut out = format!("{:<33}{:>12}{:>12}", "", "Expected", if done { "Taken" } else { "So far" });
-    let mut row = |label: &str, a: String, b: String| out += &format!("\n{label:<33}{a:>12}{b:>12}");
-    row("COST", expected.costs.total().to_string(), took.costs.total().to_string());
-    for ((label, a), (_, b)) in headings(&expected.costs).into_iter().zip(headings(&took.costs)) {
-        if a != Money::ZERO || b != Money::ZERO {
-            row(&format!("  {label}"), a.to_string(), b.to_string());
-        }
-    }
+    let columns = |what: &str| {
+        vec![Column::rest(what, 10), Column::figure("Expected", SUM), Column::figure(if done { "Taken" } else { "So far" }, SUM)]
+    };
+    let line = |label: &str, a: String, b: String| Entry::new(vec![Words::new(label), Words::new(a), Words::new(b)]);
+    let mut costs: Vec<Entry> = headings(&expected.costs)
+        .into_iter()
+        .zip(headings(&took.costs))
+        .filter(|((_, a), (_, b))| *a != Money::ZERO || *b != Money::ZERO)
+        .map(|((label, a), (_, b))| line(label, a.to_string(), b.to_string()))
+        .collect();
+    costs.push(line("In all", expected.costs.total().to_string(), took.costs.total().to_string()).total());
+    let mut work = Vec::new();
     for (label, of) in [
-        ("Earth cut, m3", (|t| t.earth) as fn(&Tally) -> f64),
-        ("Rock cut, m3", |t| t.rock),
-        ("Bored, m3", |t| t.bored),
-        ("Fill, m3", |t| t.fill),
-        ("  of it brought in", |t| t.fill_brought),
+        ("Earth cut, m³", (|t| t.earth) as fn(&Tally) -> f64),
+        ("Rock cut, m³", |t| t.rock),
+        ("Bored, m³", |t| t.bored),
+        ("Fill, m³", |t| t.fill),
+        ("    of it brought in", |t| t.fill_brought),
         ("Trees felled", |t| trees(&t.clearing.fell)),
         ("Powder, kg", |t| t.powder),
         ("Man-hours", |t| t.hours.total()),
     ] {
         if of(expected) >= 0.5 || of(took) >= 0.5 {
-            row(label, thousands(of(expected)), thousands(of(took)));
+            work.push(line(label, thousands(of(expected)), thousands(of(took))));
         }
     }
-    vec![Block::Text(Words::new(out))]
+    let mut out = vec![Block::head("Cost"), Block::table(columns(""), costs)];
+    if !work.is_empty() {
+        out.extend([Block::head("Work"), Block::table(columns(""), work)]);
+    }
+    out
 }
 
 // ---- The panel ----
 
 /// The lines of a list that fit, and buttons to see the others if there are any.
-fn window<T>(items: &[T], from: usize, list: List) -> (std::ops::Range<usize>, Vec<Choice>) {
+fn window<T>(items: &[T], from: usize, list: List) -> (std::ops::Range<usize>, Vec<Button>) {
     let rows = ROWS[list as usize];
     let from = from.min(items.len().saturating_sub(1) / rows * rows);
     let to = (from + rows).min(items.len());
     let mut turn = Vec::new();
     if from > 0 {
-        turn.push(Choice::new("Earlier ones", Act::Project(Ask::Turn(list, from.saturating_sub(rows)))));
+        turn.push(Button::new("Earlier ones", Act::Project(Ask::Turn(list, from.saturating_sub(rows)))));
     }
     if to < items.len() {
-        turn.push(Choice::new(format!("{} more", items.len() - to), Act::Project(Ask::Turn(list, to))));
+        turn.push(Button::new(format!("{} more", items.len() - to), Act::Project(Ask::Turn(list, to))));
     }
     (from..to, turn)
 }
 
-pub fn ask(label: impl Into<String>, ask: Ask) -> Choice {
-    Choice::new(label, Act::Project(ask))
+pub fn ask(label: impl Into<String>, ask: Ask) -> Button {
+    Button::new(label, Act::Project(ask))
 }
 
-fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, project: &Project, around: &Around) -> Vec<Block> {
+/// The stages of a project, and the one it is at.
+fn course(land: &World, project: &Project) -> Block {
+    let by_gangs = land.rules.labour.is_some();
+    let stages = if by_gangs { vec!["Planned", "Gang assigned", "Under way", "Finished"] } else { vec!["Planned", "Under way", "Finished"] };
+    let at = match project.state() {
+        ProjectState::Draft | ProjectState::Scheduled(_) => usize::from(by_gangs && !project.gangs().is_empty()),
+        ProjectState::UnderWay => stages.len() - 2,
+        ProjectState::Finished => stages.len() - 1,
+    };
+    Block::Course(stages, at)
+}
+
+fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, project: &Project, around: &Around) -> Sheets {
     let land = &sim.land;
     let estimate = desk.estimate.as_ref().filter(|e| e.project == project.id());
     let open = project.is_open_to_change();
     let shown = desk.tab_of(project);
     let dealings = desk.land.view(project.id()).filter(|_| project.finished().is_none());
-    let mut out = vec![Block::Title(project.name().to_string())];
+    let away = vec![Button::new("Go there", Act::Visit), ask("All projects", Ask::All), ask("Close", Ask::Close)];
+    let head = vec![Block::title(project.name(), away), course(land, project)];
+
     let size = format!("{} in {}", metres(length_of(land, project)), plural(project.pieces().len(), "piece"));
-    match project.state() {
-        ProjectState::Draft => out.push(Block::Text(Words::new(format!("Planned, not started: {size}")))),
-        ProjectState::Scheduled(at) => out.push(Block::Text(
-            Words::new("").then(format!("Starts by itself {}", day(sim, at)), Tone::Good).then(format!(": {size}"), Tone::Plain),
-        )),
-        ProjectState::UnderWay | ProjectState::Finished => {
+    let standing = match (project.state(), project.finished()) {
+        // The course over it says so already.
+        (ProjectState::Draft, _) => None,
+        (ProjectState::Scheduled(at), _) => Some(Words::toned(format!("Starts by itself {}", day(sim, at)), Tone::Good)),
+        (_, Some(at)) => Some(Words::toned(format!("Finished {}", day(sim, at)), Tone::Good)),
+        _ => {
             let since = project.started().map_or(String::new(), |at| format!(" since {}", day(sim, at)));
-            let words = match project.finished() {
-                Some(at) => Words::toned(format!("Finished {}", day(sim, at)), Tone::Good),
-                None => Words::toned(format!("Under way{since}"), Tone::Good),
-            };
-            out.push(Block::Text(words.then(
-                format!(": {} of {} open, {size}", pieces_open(land, project), project.pieces().len()),
-                Tone::Plain,
-            )));
+            Some(Words::toned(format!("Under way{since}"), Tone::Good))
         }
-    }
-    if open {
-        out.extend(estimate.iter().flat_map(|e| match shown {
+    };
+    let mut facts: Ledger = standing.into_iter().map(|words| ("Standing", words)).collect();
+    facts.push(("Line", Words::new(size)));
+    let mut large = Vec::new();
+    let mut said = Vec::new();
+    if !open {
+        facts.push(("Pieces open", Words::new(format!("{} of {}", pieces_open(land, project), project.pieces().len()))));
+        let wants_land = dealings.is_some_and(|land| land.stops_at.is_some());
+        said = progress_summary(sim, project, estimate, wants_land, &mut large, &mut facts);
+    } else if let Some(estimate) = estimate {
+        said = match shown {
             // The appraisal says the rest in its own words.
-            Tab::Ways if desk.ways.section() == ways::Section::Works => fill_blocks(e, land.rules.spoil_limit),
+            Tab::Ways if desk.ways.section() == ways::Section::Works => fill_blocks(estimate, land.rules.spoil_limit),
             Tab::Ways => Vec::new(),
-            _ => plan_summary(sim, e),
-        }));
-    } else {
-        out.extend(progress_summary(sim, project, estimate, dealings.is_some_and(|land| land.stops_at.is_some())));
+            _ => plan_summary(sim, estimate, &mut large, &mut facts),
+        };
     }
+    let mut body = Vec::new();
+    if !large.is_empty() {
+        body.push(Block::figures(large));
+    }
+    body.push(Block::facts(facts));
+    body.extend(said);
 
     let tab = |label: &str, tab: Tab| ask(label, Ask::Show(tab)).chosen(shown == tab);
     let mut tabs = vec![
@@ -1185,137 +1262,158 @@ fn project_sheet(sim: &Sim, desk: &Desk, selection: &Selection, tool: &Tool, pro
     let on_land = shown == Tab::Land || (shown == Tab::Ways && desk.ways.section() == ways::Section::Land);
     if let Some(stop) = dealings.and_then(ways::stop_words).filter(|_| !on_land) {
         let to = if open { Ask::Section(ways::Section::Land) } else { Ask::Show(Tab::Land) };
-        out.push(Block::Row(Words::toned(stop, Tone::Warn), vec![ask("See the land", to)]));
+        body.push(Block::row(Words::toned(stop, Tone::Warn), vec![ask("See the land", to)]));
     }
-    out.push(Block::Buttons(tabs));
+    body.push(Block::choices(tabs));
     match shown {
-        Tab::Ways => out.extend(desk.ways.tab(sim, project, plan_of(land, project), &desk.land, around)),
+        Tab::Ways => body.extend(desk.ways.tab(sim, project, plan_of(land, project), &desk.land, around)),
         Tab::Land => match desk.land.blocks(sim, project.id(), None, |_| Vec::new()) {
-            Some((standing, owners)) => out.extend(standing.into_iter().chain(owners)),
-            None => out.extend(ways::unsurveyed(around)),
+            Some((standing, owners)) => body.extend(standing.into_iter().chain(owners)),
+            None => body.extend(ways::unsurveyed(around)),
         },
-        Tab::Pieces => out.extend(pieces_tab(sim, desk, tool, project, estimate)),
-        Tab::Figures if open => out.extend(estimate.iter().flat_map(|e| figures(e))),
+        Tab::Pieces => body.extend(pieces_tab(sim, desk, tool, project, estimate)),
+        Tab::Figures if open => body.extend(estimate.iter().flat_map(|e| figures(e))),
         Tab::Figures => {
             let took = land.project_tally(project.id()).unwrap_or_default();
-            out.extend(compared(project.estimated(), &took, project.finished().is_some()));
+            body.extend(compared(project.estimated(), &took, project.finished().is_some()));
         }
-        Tab::Crews => out.extend(crews_tab(sim, desk, project, estimate)),
+        Tab::Crews => body.extend(crews_tab(sim, desk, project, estimate)),
     }
+
     // Said beside the button that would set them waiting.
-    out.extend(dealings.filter(|_| open).and_then(|land| land.board_words()).map(|words| Block::Text(Words::toned(words, Tone::Warn))));
-    out.extend(closing(sim, selection, tool, project));
-    out
+    let mut foot: Vec<Block> = dealings.filter(|_| open).and_then(|land| land.board_words()).map(Block::warn).into_iter().collect();
+    // One button leads. Where the land is dealt for, dealing for it does, if it is wanted.
+    let taken = on_land && dealings.is_some_and(ways::dealing_leads);
+    foot.extend(closing(sim, selection, project, shown, taken));
+    Sheets { head, body, foot }
 }
 
-/// What always stands at the top for a plan: money, fill, dates and what is wrong.
-fn plan_summary(sim: &Sim, estimate: &Estimate) -> Vec<Block> {
-    let mut out = vec![Block::Text(
-        Words::new(format!("Cost {}", estimate.cost()))
-            .then(format!("   of {} in hand", sim.land.company.funds), Tone::Quiet),
-    )];
-    out.extend(fill_blocks(estimate, sim.land.rules.spoil_limit));
+/// Names, and what each comes to.
+type Ledger = Vec<(&'static str, Words)>;
+
+/// What always stands at the top for a plan: what it comes to in large figures, its dates in
+/// the ledger, and under them its fill and what is wrong.
+fn plan_summary(sim: &Sim, estimate: &Estimate, large: &mut Ledger, facts: &mut Ledger) -> Vec<Block> {
+    let short = estimate.warnings.iter().any(|w| matches!(w, Warning::ShortOfFunds(_)));
+    large.push(("Cost", Words::toned(estimate.cost().to_string(), if short { Tone::Warn } else { Tone::Plain })));
+    large.push(("In hand", Words::new(sim.land.company.funds.to_string())));
+    let mut out = fill_blocks(estimate, sim.land.rules.spoil_limit);
     if let (Some(starts), Some(finishes)) = (estimate.starts, estimate.finishes) {
-        out.push(Block::Text(
-            Words::new(format!("Ground broken {}, open {}", day(sim, starts), day(sim, finishes)))
-                .then(format!(": {:.0} days, {SUPPOSED}", (finishes - starts).as_days().ceil()), Tone::Quiet),
-        ));
+        large.push(("Takes", Words::new(plural((finishes - starts).as_days().ceil() as usize, "day"))));
+        facts.push(("Ground broken", Words::new(day(sim, starts))));
+        facts.push(("Open", Words::new(day(sim, finishes))));
+        out.push(Block::quiet(format!("The dates are for work {SUPPOSED}.")));
     }
-    for warning in &estimate.warnings {
-        out.push(Block::Text(Words::toned(warning_words(sim, warning), Tone::Warn)));
-    }
+    out.extend(estimate.warnings.iter().map(|warning| Block::warn(warning_words(sim, warning))));
     out
 }
 
-/// `wants_land` while some of the ground is not the company's, when no date can be put to it.
-fn progress_summary(sim: &Sim, project: &Project, estimate: Option<&Estimate>, wants_land: bool) -> Vec<Block> {
+/// The same for one that is started. `wants_land` while some of the ground is not the
+/// company's, when no date can be put to it.
+fn progress_summary(
+    sim: &Sim,
+    project: &Project,
+    estimate: Option<&Estimate>,
+    wants_land: bool,
+    large: &mut Ledger,
+    facts: &mut Ledger,
+) -> Vec<Block> {
     let land = &sim.land;
-    let mut out = Vec::new();
     let said = project.estimated();
     let expected = said.and_then(|e| e.finishes);
-    match project.finished() {
-        Some(_) => {
-            if let Some(expected) = expected {
-                let words = format!("It was expected to be done {}.", day(sim, expected));
-                out.push(Block::Text(Words::toned(words, Tone::Quiet)));
-            }
-        }
-        None => {
-            let jobs: Vec<&Job> = land.jobs.iter().filter(|j| j.project() == Some(project.id())).collect();
-            out.push(Block::Text(Words::new(format!("Now: {}", doing(sim, &jobs)))));
-            if wants_land {
-                let words = "When it will be done cannot be told until the land is had.";
-                out.push(Block::Text(Words::toned(words, Tone::Quiet)));
-                return out;
-            }
-            let when = |at: Option<GameTime>| at.map_or("cannot be told".to_string(), |at| day(sim, at));
-            out.push(Block::Text(
-                Words::new(format!("Done by {}", when(estimate.and_then(|e| e.finishes))))
-                    .then(format!(", {SUPPOSED}; at the start, {}", when(expected)), Tone::Quiet),
-            ));
-            for warning in estimate.iter().flat_map(|e| &e.warnings) {
-                out.push(Block::Text(Words::toned(warning_words(sim, warning), Tone::Warn)));
-            }
-        }
+    let done = project.finished().is_some();
+    if !done {
+        let jobs: Vec<&Job> = land.jobs.iter().filter(|j| j.project() == Some(project.id())).collect();
+        let doing = doing(sim, &jobs);
+        let tone = if doing.starts_with("STOPPED") { Tone::Warn } else { Tone::Plain };
+        facts.push(("Now", Words::toned(ways::capital(&doing), tone)));
     }
+    if let (Some(took), Some(said)) = (land.project_tally(project.id()), said) {
+        large.push((if done { "Cost" } else { "Cost so far" }, Words::new(took.costs.total().to_string())));
+        large.push(("Expected cost", Words::new(said.cost().to_string())));
+    }
+    if done {
+        facts.extend(expected.map(|at| ("Expected to be done", Words::toned(day(sim, at), Tone::Quiet))));
+        return Vec::new();
+    }
+    if wants_land {
+        return vec![Block::quiet("When it will be done cannot be told until the land is had.")];
+    }
+    let when = |at: Option<GameTime>| at.map_or("cannot be told".to_string(), |at| day(sim, at));
+    facts.push(("Done by", Words::new(when(estimate.and_then(|e| e.finishes)))));
+    facts.push(("Expected at the start", Words::toned(when(expected), Tone::Quiet)));
+    let mut out = vec![Block::quiet(format!("The dates are for work {SUPPOSED}."))];
+    out.extend(estimate.iter().flat_map(|e| &e.warnings).map(|warning| Block::warn(warning_words(sim, warning))));
     out
 }
 
-/// "  1    845 m   4.1   12.0  trestle 60 m".
-fn piece_line(number: usize, piece: &PieceEstimate) -> String {
-    let mut line = format!(
-        "{number:>2} {:>8}{:>7.1}{:>7.1}",
-        metres(piece.length),
-        piece.survey.max_cut.max(0.0),
-        piece.survey.max_fill.max(0.0)
-    );
-    for (kind, word) in [(StructureKind::Trestle, "trestle"), (StructureKind::Tunnel, "tunnel")] {
+/// What stands on a piece: "trestle 60 m, tunnel 200 m".
+fn structure_words(piece: &PieceEstimate) -> String {
+    let lengths = [(StructureKind::Trestle, "trestle"), (StructureKind::Tunnel, "tunnel")].map(|(kind, word)| {
         let length: f64 = piece.structures.iter().filter(|st| st.kind == kind).map(|st| st.length()).sum();
-        if length > 0.0 {
-            line += &format!("  {word} {length:.0} m");
-        }
-    }
-    line
+        (length > 0.0).then(|| format!("{word} {length:.0} m"))
+    });
+    lengths.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 fn pieces_tab(sim: &Sim, desk: &Desk, tool: &Tool, project: &Project, estimate: Option<&Estimate>) -> Vec<Block> {
     let land = &sim.land;
     let Some(estimate) = estimate else { return Vec::new() };
-    let mut out = vec![Block::Text(Words::toned("    length    cut   fill  (deepest and highest, m)", Tone::Heading))];
+    let open = project.is_open_to_change();
+    let mut out = vec![Block::head("Pieces of the line")];
     let (shown, turn) = window(&estimate.pieces, desk.turned[List::Pieces as usize], List::Pieces);
+    let mut lines = Vec::new();
     for i in shown {
         let piece = &estimate.pieces[i];
-        let mut words = Words::new(piece_line(i + 1, piece));
-        if project.is_open_to_change() {
-            let remove = vec![ask(format!("Remove {}", i + 1), Ask::Remove(piece.edge))];
-            out.push(Block::Row(words, remove));
-            continue;
+        let mut last = Words::new(structure_words(piece));
+        if !open {
+            let state = match land.track.edge(piece.edge).map(|e| e.state) {
+                Some(EdgeState::Open) => "open".to_string(),
+                Some(EdgeState::Building { progress, .. }) => format!("{progress:.0} m laid"),
+                _ => land.jobs.iter().find(|j| j.edge == piece.edge).map_or(String::new(), |j| stopped_words(sim, j.status, j.edge)),
+            };
+            let apart = if last.0[0].0.is_empty() || state.is_empty() { "" } else { "; " };
+            last = last.then(format!("{apart}{state}"), Tone::Quiet);
         }
-        let state = match land.track.edge(piece.edge).map(|e| e.state) {
-            Some(EdgeState::Open) => "  open".to_string(),
-            Some(EdgeState::Building { progress, .. }) => format!("  {progress:.0} m laid"),
-            _ => land.jobs.iter().find(|j| j.edge == piece.edge).map_or(String::new(), |j| format!("  {}", stopped_words(sim, j.status, j.edge))),
-        };
-        words = words.then(state, Tone::Quiet);
-        out.push(Block::Text(words));
+        let entry = Entry::new(vec![
+            Words::toned((i + 1).to_string(), Tone::Quiet),
+            Words::new(metres(piece.length)),
+            Words::new(format!("{:.1}", piece.survey.max_cut.max(0.0))),
+            Words::new(format!("{:.1}", piece.survey.max_fill.max(0.0))),
+            last,
+        ]);
+        let remove = open.then(|| ask(format!("Remove {}", i + 1), Ask::Remove(piece.edge)));
+        lines.push((entry.buttons(remove.into_iter().collect()), Vec::new()));
     }
+    let columns = vec![
+        Column::figure("", 2),
+        Column::figure("Length", 7),
+        Column::figure("Cut, m", 6),
+        Column::figure("Fill, m", 6),
+        Column::rest("", 6),
+    ];
+    out.extend(sheet::list(columns, if open { REMOVE_ROOM } else { 0.0 }, lines));
     if !turn.is_empty() {
-        out.push(Block::Buttons(turn));
+        out.push(Block::buttons(turn));
     }
-    if !project.is_open_to_change() {
+    let adding = tool.mode == Mode::Track && tool.draft == Some(project.id());
+    let add = (open && !adding).then(|| ask("Add track (T)", Ask::Extend(project.id())));
+    out.push(Block::row(
+        Words::toned("Cuttings at their deepest and banks at their highest.", Tone::Quiet),
+        add.into_iter().collect(),
+    ));
+    if !open {
         return out;
     }
     let joints = joints(land, project.id());
     if joints.is_empty() {
         return out;
     }
-    out.push(Block::Text(
-        Words::toned("JOINTS", Tone::Heading)
-            .then("  Lower one to cut more and fill less; raise it for the reverse.", Tone::Quiet),
-    ));
+    out.push(Block::head("Joints"));
+    out.push(Block::quiet("Lower one to cut more and fill less; raise it for the reverse."));
     // The one picked is always among those shown.
     let (shown, turn) = window(&joints, desk.turned[List::Pieces as usize], List::Pieces);
-    let mut picks: Vec<Choice> = joints
+    let picks: Vec<Button> = joints
         .iter()
         .enumerate()
         .filter(|(i, (node, _))| shown.contains(i) || tool.joint == Some(*node))
@@ -1324,10 +1422,7 @@ fn pieces_tab(sim: &Sim, desk: &Desk, tool: &Tool, project: &Project, estimate: 
             ask(joint_label(name), Ask::Joint((!chosen).then_some(*node))).chosen(chosen)
         })
         .collect();
-    if estimate.pieces.len() <= ROWS[List::Pieces as usize] {
-        picks.extend(turn);
-    }
-    out.push(Block::Buttons(picks));
+    out.push(Block::choices(picks));
     let picked = tool.joint.and_then(|node| Some((land.track.node(node)?, joints.iter().find(|j| j.0 == node)?)));
     if let Some((node, (_, name))) = picked {
         let over = node.height - land.terrain.height_at(node.position.x, node.position.y);
@@ -1336,10 +1431,14 @@ fn pieces_tab(sim: &Sim, desk: &Desk, tool: &Tool, project: &Project, estimate: 
         } else {
             format!("{:.1} m {} the ground", over.abs(), if over > 0.0 { "above" } else { "below" })
         };
-        out.push(Block::Row(
+        out.push(Block::row(
             Words::new(format!("{}: {stands}", joint_label(name))),
             vec![ask(format!("Raise {RAISE} m (R)"), Ask::Raise(1)), ask(format!("Lower {RAISE} m (F)"), Ask::Raise(-1))],
         ));
+    }
+    // The list of pieces has buttons of its own to turn both, if it is long enough.
+    if !turn.is_empty() && estimate.pieces.len() <= ROWS[List::Pieces as usize] {
+        out.push(Block::buttons(turn));
     }
     out
 }
@@ -1352,34 +1451,46 @@ fn joint_label(name: &str) -> String {
     }
 }
 
+/// A gang, what it has and what it is about.
+fn gang_entry(sim: &Sim, labour: &Labour, gang: &Gang, tone: Tone) -> Entry {
+    Entry::new(vec![
+        Words::toned(gang.name(), tone)
+            .then(format!(": {}", gang_words(labour, gang)), Tone::Plain)
+            .then(format!("\nNow: {}", gang_doing(sim, gang)), Tone::Quiet),
+    ])
+}
+
 fn crews_tab(sim: &Sim, desk: &Desk, project: &Project, estimate: Option<&Estimate>) -> Vec<Block> {
     let land = &sim.land;
     let Some(labour) = &land.rules.labour else {
-        return vec![Block::Text(Words::new(format!(
-            "The company has {}, {} at work now. Free crews take the work by themselves once it is started, one to a piece, and work day and night in any weather.",
-            plural(land.company.crews as usize, "crew"),
-            land.crews_working()
-        )))];
+        return vec![
+            Block::head("Crews"),
+            Block::text(Words::new(format!(
+                "The company has {}, {} at work now. Free crews take the work by themselves once it is started, one to a piece, and work day and night in any weather.",
+                plural(land.company.crews as usize, "crew"),
+                land.crews_working()
+            ))),
+        ];
     };
     let id = project.id();
     let done = project.finished().is_some();
-    let mut out = Vec::new();
+    let mut out = vec![Block::head("Gangs")];
     let gangs = land.gangs();
     let (shown, turn) = window(gangs, desk.turned[List::Gangs as usize], List::Gangs);
-    for gang in &gangs[shown] {
+    let listed = &gangs[shown];
+    // While nobody is assigned, one who has nothing to do is what the panel leads with.
+    let first = listed.iter().find(|g| g.status() == GangStatus::NoWork).or(listed.first());
+    let first = first.filter(|_| project.gangs().is_empty()).map(|g| g.id);
+    let lines = listed.iter().map(|gang| {
         let on = project.gangs().contains(&gang.id);
-        let words = Words::toned(gang.name(), if on { Tone::Good } else { Tone::Plain })
-            .then(format!(": {}", gang_words(labour, gang)), Tone::Plain)
-            .then(format!("\n  now: {}", gang_doing(sim, gang)), Tone::Quiet);
         let label = format!("{} {}", if on { "Take off" } else { "Assign" }, short(gang));
-        out.push(if done {
-            Block::Text(words)
-        } else {
-            Block::Row(words, vec![ask(label, Ask::Assign(id, gang.id, !on)).chosen(on)])
-        });
-    }
+        let button = Button { lead: first == Some(gang.id), ..ask(label, Ask::Assign(id, gang.id, !on)).chosen(on) };
+        let entry = gang_entry(sim, labour, gang, if on { Tone::Good } else { Tone::Plain });
+        (entry.buttons(if done { Vec::new() } else { vec![button] }), Vec::new())
+    });
+    out.extend(sheet::list(vec![Column::rest("", 10)], if done { 0.0 } else { ASSIGN_ROOM }, lines.collect()));
     if !turn.is_empty() {
-        out.push(Block::Buttons(turn));
+        out.push(Block::buttons(turn));
     }
     if done {
         return out;
@@ -1388,13 +1499,15 @@ fn crews_tab(sim: &Sim, desk: &Desk, project: &Project, estimate: Option<&Estima
         let Some(gang) = land.gang(other.gang) else { continue };
         let first = other.jobs.first().map_or(String::new(), |e| piece_name(land, *e));
         let more = if other.jobs.len() > 1 { format!(" and {} more", other.jobs.len() - 1) } else { String::new() };
-        let words = format!("{} also has {first}{more} to do: it works on that until this starts, and goes back to it after.", gang.name());
-        out.push(Block::Text(Words::toned(words, Tone::Warn)));
+        out.push(Block::warn(format!(
+            "{} also has {first}{more} to do: it works on that until this starts, and goes back to it after.",
+            gang.name()
+        )));
     }
-    out.push(hire_row(labour, Some(id)));
+    out.push(hire_row(labour, Some(id), gangs.is_empty()));
     let pattern = project.pattern().unwrap_or(land.company.pattern);
-    out.push(Block::Text(Words::toned("HOURS", Tone::Heading)));
-    out.push(Block::Buttons(
+    out.push(Block::head("Hours"));
+    out.push(Block::choices(
         [
             ("Day shift", WorkPattern::DAY_SHIFT),
             ("Two shifts", WorkPattern::TWO_SHIFTS),
@@ -1404,13 +1517,13 @@ fn crews_tab(sim: &Sim, desk: &Desk, project: &Project, estimate: Option<&Estima
         .map(|(label, hours)| ask(label, Ask::Hours(id, hours)).chosen(hours == pattern))
         .collect(),
     ));
-    out.push(Block::Text(Words::new(pattern_words(labour, &pattern))));
+    out.push(Block::text(Words::new(pattern_words(labour, &pattern))));
     out
 }
 
-fn hire_row(labour: &Labour, project: Option<ProjectId>) -> Block {
+fn hire_row(labour: &Labour, project: Option<ProjectId>, lead: bool) -> Block {
     let price = Money::dollars(f64::from(labour.gang_men) * labour.hire_cost);
-    Block::Row(
+    Block::row(
         Words::toned(
             format!(
                 "A contract gang of {}: {price} to bring it here, and {} on its wages",
@@ -1419,41 +1532,42 @@ fn hire_row(labour: &Labour, project: Option<ProjectId>) -> Block {
             ),
             Tone::Quiet,
         ),
-        vec![ask("Hire a gang", Ask::Hire(project))],
+        vec![Button { lead, ..ask("Hire a gang", Ask::Hire(project)) }],
     )
 }
 
-/// The buttons at the foot: starting it, putting a date to it, doing away with it.
-fn closing(sim: &Sim, selection: &Selection, tool: &Tool, project: &Project) -> Vec<Block> {
+/// The buttons at the foot: starting it, putting a date to it, doing away with it. The next
+/// thing to do leads, unless something above has `taken` that place.
+fn closing(sim: &Sim, selection: &Selection, project: &Project, shown: Tab, taken: bool) -> Vec<Block> {
     let id = project.id();
-    let away = vec![
-        Choice::new("Go there", Act::Visit),
-        ask("All projects", Ask::All),
-        ask("Close", Ask::Close),
-    ];
+    let nobody = unstaffed(&sim.land, id).filter(|_| project.finished().is_none());
+    // On the tab where one is chosen, the choice itself leads.
+    let assign = (nobody.is_some() && shown != Tab::Crews)
+        .then(|| Button { lead: !taken, ..ask("Assign a gang", Ask::Show(Tab::Crews)) });
     if !project.is_open_to_change() {
-        return vec![Block::Buttons(away)];
+        return assign.into_iter().map(|button| Block::buttons(vec![button])).collect();
     }
     let discard = Deed::DiscardProject(id);
     if selection.asking == Some(discard) {
         let words = format!("Discard the whole plan, {} of it?", plural(project.pieces().len(), "piece"));
-        return vec![
-            Block::Text(Words::toned(words, Tone::Warn)),
-            Block::Buttons(vec![Choice::new("Yes, discard it", Act::Do(discard)), Choice::new("No", Act::Unask)]),
-        ];
+        return sure(words, "Yes, discard it", discard).into();
     }
-    let mut start = vec![ask("Start work now", Ask::Start(id))];
+    let mut start: Vec<Button> = assign.into_iter().collect();
+    let now = Button { lead: nobody.is_none() && !taken, ..ask("Start work now", Ask::Start(id)) };
+    let staffed = nobody.is_none();
+    start.push(now.only_if(staffed, nobody.unwrap_or_default()));
     match project.state() {
         ProjectState::Scheduled(_) => start.push(ask("Take back the date", Ask::Schedule(id, None))),
+        // A date can be put to it once there is somebody to keep it.
+        _ if !staffed => {}
         _ => start.extend(dates(sim).into_iter().map(|at| ask(format!("Start {}", day(sim, at)), Ask::Schedule(id, Some(at))))),
     }
-    let mut change = Vec::new();
-    if tool.mode != Mode::Track || tool.draft != Some(id) {
-        change.push(ask("Add track (T)", Ask::Extend(id)));
-    }
-    change.push(Choice::new("Discard", Act::Ask(discard)));
-    change.extend(away);
-    vec![Block::Buttons(start), Block::Buttons(change)]
+    vec![Block::Ends(start, vec![Button::new("Discard", Act::Ask(discard))])]
+}
+
+/// Asks whether the player means something dear.
+fn sure(words: String, yes: &str, deed: Deed) -> [Block; 2] {
+    [Block::warn(words), Block::buttons(vec![Button::new(yes, Act::Do(deed)), Button::new("No", Act::Unask)])]
 }
 
 /// The dates offered to start on: next Monday and the first of next month.
@@ -1468,34 +1582,35 @@ fn dates(sim: &Sim) -> Vec<GameTime> {
 }
 
 /// The company's construction page: every project, and the gangs.
-fn construction_sheet(sim: &Sim, desk: &Desk, selection: &Selection) -> Vec<Block> {
+fn construction_sheet(sim: &Sim, desk: &Desk, selection: &Selection) -> Sheets {
     let land = &sim.land;
-    let mut out = vec![Block::Title("Construction".into())];
-    out.push(Block::Text(Words::toned("PROJECTS", Tone::Heading)));
+    let head = vec![Block::title("Construction", vec![Button::new("Back", Act::Page(Page::Main)), ask("Close", Ask::Close)])];
+    let mut out = vec![Block::head("Projects")];
     let mut projects: Vec<&Project> = land.projects.iter().collect();
     projects.sort_by_key(|p| (state_order(p.state()), std::cmp::Reverse(p.finished())));
     if projects.is_empty() {
-        out.push(Block::Text(Words::toned("Nothing is planned. T takes up the track tool.", Tone::Quiet)));
+        out.push(Block::quiet("Nothing is planned. T takes up the track tool."));
     }
     let (shown, turn) = window(&projects, desk.turned[List::Projects as usize], List::Projects);
-    for project in &projects[shown] {
-        let words = Words::new(project.name()).then(format!(": {}", progress_words(sim, project)), Tone::Quiet);
-        let open = Choice::new(format!("Open {}", project.name()), Act::Select(Pick::Project(project.id())));
-        out.push(Block::Row(words, vec![open]));
+    let lines = projects[shown].iter().map(|project| {
+        let words = Words::new(project.name()).then(format!("\n{}", progress_words(sim, project)), Tone::Quiet);
+        let open = Button::new(format!("Open {}", project.name()), Act::Select(Pick::Project(project.id())));
+        (Entry::new(vec![words]).buttons(vec![open]), Vec::new())
+    });
+    out.extend(sheet::list(vec![Column::rest("", 10)], OPEN_ROOM, lines.collect()));
+    if !turn.is_empty() {
+        out.push(Block::buttons(turn));
     }
     let loose: Vec<&Job> = land.jobs.iter().filter(|job| job.project().is_none()).collect();
     if !loose.is_empty() {
         let words = format!("Ordered outside any project, {}: {}", plural(loose.len(), "piece"), doing(sim, &loose));
-        out.push(Block::Text(Words::new(words)));
+        out.push(Block::text(Words::new(words)));
     }
-    let mut under = vec![ask("Plan a new line", Ask::New)];
-    under.extend(turn);
-    out.push(Block::Buttons(under));
 
     match &land.rules.labour {
         None => {
-            out.push(Block::Text(Words::toned("CREWS", Tone::Heading)));
-            out.push(Block::Text(Words::new(format!(
+            out.push(Block::head("Crews"));
+            out.push(Block::text(Words::new(format!(
                 "{}, {} at work. Free crews take whatever is started.",
                 plural(land.company.crews as usize, "crew"),
                 land.crews_working()
@@ -1503,13 +1618,12 @@ fn construction_sheet(sim: &Sim, desk: &Desk, selection: &Selection) -> Vec<Bloc
         }
         Some(labour) => out.extend(gangs_part(sim, desk, selection, labour)),
     }
-    out.push(Block::Buttons(vec![Choice::new("Back", Act::Page(Page::Main)), ask("Close", Ask::Close)]));
-    out
+    Sheets { head, body: out, foot: vec![Block::buttons(vec![ask("Plan a new line", Ask::New).lead()])] }
 }
 
 fn gangs_part(sim: &Sim, desk: &Desk, selection: &Selection, labour: &Labour) -> Vec<Block> {
     let land = &sim.land;
-    let mut out = vec![Block::Text(Words::toned("GANGS", Tone::Heading))];
+    let mut out = vec![Block::head("Gangs")];
     let gangs = land.gangs();
     let (shown, turn) = window(gangs, desk.turned[List::Gangs as usize], List::Gangs);
     // Choosing tools for one gang takes the room the others had.
@@ -1518,39 +1632,20 @@ fn gangs_part(sim: &Sim, desk: &Desk, selection: &Selection, labour: &Labour) ->
         Some(id) => gangs.iter().filter(|g| g.id == id).collect(),
         None => gangs[shown].iter().collect(),
     };
-    for gang in listed {
-        let words = Words::new(gang.name())
-            .then(format!(": {}", gang_words(labour, gang)), Tone::Plain)
-            .then(format!("\n  now: {}", gang_doing(sim, gang)), Tone::Quiet);
+    let lines = listed.into_iter().map(|gang| {
         let equipping = equipped == Some(gang.id);
         let label = if equipping { "Done with" } else { "Equip" };
-        out.push(Block::Row(
-            words,
-            vec![
-                ask(format!("{label} {}", short(gang)), Ask::Equip((!equipping).then_some(gang.id))).chosen(equipping),
-                Choice::new(format!("Disband {}", short(gang)), Act::Ask(Deed::DisbandGang(gang.id))),
-            ],
-        ));
-    }
-    if !turn.is_empty() && equipped.is_none() {
-        out.push(Block::Buttons(turn));
-    }
-    let sure = |words: String, yes: &str, deed: Deed| {
-        [
-            Block::Text(Words::toned(words, Tone::Warn)),
-            Block::Buttons(vec![Choice::new(yes, Act::Do(deed)), Choice::new("No", Act::Unask)]),
-        ]
-    };
-    match selection.asking {
-        Some(deed @ Deed::DisbandGang(id)) => {
-            if let Some(gang) = land.gang(id) {
+        let entry = gang_entry(sim, labour, gang, Tone::Plain).buttons(vec![
+            ask(format!("{label} {}", short(gang)), Ask::Equip((!equipping).then_some(gang.id))).chosen(equipping),
+            Button::new(format!("Disband {}", short(gang)), Act::Ask(Deed::DisbandGang(gang.id))),
+        ]);
+        // What is asked about a gang is asked under it.
+        let under = match selection.asking {
+            Some(deed @ Deed::DisbandGang(id)) if id == gang.id => {
                 let words = format!("Pay off {}? What it is part-way through is left for others.", gang.name());
-                out.extend(sure(words, "Yes, pay it off", deed));
+                sure(words, "Yes, pay it off", deed).into()
             }
-            return out;
-        }
-        Some(deed @ Deed::BuyOutfit(id, outfit)) => {
-            if let (Some(gang), Some(outfit)) = (land.gang(id), labour.outfit(outfit)) {
+            Some(deed @ Deed::BuyOutfit(id, outfit)) if id == gang.id => labour.outfit(outfit).map_or(Vec::new(), |outfit| {
                 let words = format!(
                     "Buy {} for {} at {}, of {} in hand? The tools it has now are worth nothing after.",
                     outfit.name.to_lowercase(),
@@ -1558,31 +1653,37 @@ fn gangs_part(sim: &Sim, desk: &Desk, selection: &Selection, labour: &Labour) ->
                     Money::dollars(outfit.price),
                     land.company.funds
                 );
-                out.extend(sure(words, "Yes, buy it", deed));
-            }
-            return out;
-        }
-        _ => {}
+                sure(words, "Yes, buy it", deed).into()
+            }),
+            _ if equipping => outfits(labour, gang),
+            _ => Vec::new(),
+        };
+        (entry, under)
+    });
+    out.extend(sheet::list(vec![Column::rest("", 10)], EQUIP_ROOM, lines.collect()));
+    if !turn.is_empty() && equipped.is_none() {
+        out.push(Block::buttons(turn));
     }
-    out.push(hire_row(labour, None));
-    if let Some(gang) = desk.equipping.and_then(|id| land.gang(id)) {
-        out.push(Block::Text(Words::toned(format!("TOOLS FOR {}", gang.name().to_uppercase()), Tone::Heading)));
-        for (i, outfit) in labour.outfits.iter().enumerate().filter(|(_, outfit)| outfit.price > 0.0) {
-            let id = OutfitId(i);
-            let words = Words::new(format!("{}, {}", outfit.name, Money::dollars(outfit.price)))
-                .then(format!("\n  {}", outfit.description), Tone::Quiet);
-            out.push(if id == gang.outfit() {
-                Block::Text(words.then("\n  It has these.", Tone::Good))
-            } else {
-                Block::Text(words)
-            });
-        }
-        let buy = labour.outfits.iter().enumerate().filter(|(i, o)| o.price > 0.0 && OutfitId(*i) != gang.outfit());
-        out.push(Block::Buttons(
-            buy.map(|(i, o)| Choice::new(format!("Buy {}", o.name.to_lowercase()), Act::Ask(Deed::BuyOutfit(gang.id, OutfitId(i)))))
-                .collect(),
-        ));
-    }
+    out.push(hire_row(labour, None, false));
+    out
+}
+
+/// The tools a gang could have, each with the button that buys it.
+fn outfits(labour: &Labour, gang: &Gang) -> Vec<Block> {
+    let mut out = vec![Block::head(format!("Tools for {}", gang.name()))];
+    let lines = labour.outfits.iter().enumerate().filter(|(_, outfit)| outfit.price > 0.0).map(|(i, outfit)| {
+        let id = OutfitId(i);
+        let words = Words::new(format!("{}, {}", outfit.name, Money::dollars(outfit.price)))
+            .then(format!("\n{}", outfit.description), Tone::Quiet);
+        let entry = if id == gang.outfit() {
+            Entry::new(vec![words.then("\nIt has these.", Tone::Good)])
+        } else {
+            let buy = Button::new(format!("Buy {}", outfit.name.to_lowercase()), Act::Ask(Deed::BuyOutfit(gang.id, id)));
+            Entry::new(vec![words]).buttons(vec![buy])
+        };
+        (entry, Vec::new())
+    });
+    out.extend(sheet::list(vec![Column::rest("", 10)], OPEN_ROOM, lines.collect()));
     out
 }
 
@@ -1612,6 +1713,7 @@ pub fn notes(sim: &Sim) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::Part;
     use logistically_land::{MassBalance, alignment::direction};
 
     fn estimate(balance: MassBalance) -> Estimate {
@@ -1641,11 +1743,11 @@ mod tests {
         };
         let blocks = fill_blocks(&estimate(short), 40_000.0);
         let Block::Alarm(head, rest) = &blocks[0] else { panic!("{blocks:?}") };
-        assert_eq!(head, "FILL TO BRING IN  12,400 m3  $2,480");
-        assert!(rest.contains("only 8,100 of the 20,500 m3"), "{rest}");
+        assert_eq!(head, "FILL TO BRING IN  12,400 m³  $2,480");
+        assert!(rest.contains("only 8,100 of the 20,500 m³"), "{rest}");
         let enough = MassBalance { fill: 500.0, fill_own: 500.0, ..default() };
         let blocks = fill_blocks(&estimate(enough), 40_000.0);
-        assert!(matches!(&blocks[0], Block::Text(words) if words.text().starts_with("No fill to bring in")));
+        assert!(matches!(&blocks[0], Block::Part(Part::Small(words)) if words.text().starts_with("No fill to bring in")));
     }
 
     #[test]

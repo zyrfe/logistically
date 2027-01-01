@@ -11,6 +11,7 @@
 use crate::{
     camera::Rig,
     founding::Founding,
+    ground::{SnowAfar, SnowLine},
     country as country_picture, palette,
     diagram::Canvas,
     shell::{self, Filling, Open, Shell},
@@ -32,13 +33,15 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     ui::RelativeCursorPosition,
 };
-use logistically_land::{CELL, EdgeState, Terrain, WORLD_HALF};
+use logistically_land::{CELL, EdgeState, Terrain, WORLD_HALF, Woodland};
 use country::Label;
 use logistically_sim::{ClosureView, SiteRole, SiteView, TownView};
 use std::sync::{Arc, Mutex, mpsc};
 
 mod country;
+mod forest;
 pub mod portrait;
+pub mod surveying;
 
 // ---- Sizes and colours -----------------------------------------------------------------
 
@@ -57,6 +60,8 @@ const STEP: f64 = 1.5;
 const NOTCH: f64 = 1.18;
 /// Seconds between looks at the simulation, for the large map and the small.
 const EVERY: f32 = 0.5;
+/// Seconds between paintings of the small map while the camera moves under it.
+const FOLLOW_EVERY: f32 = 0.2;
 /// Points between two heights looked at: roughly at first, and then finely.
 const ROUGH: f32 = 8.0;
 const FINE: f32 = 1.5;
@@ -66,6 +71,9 @@ const SPARE: f64 = 0.25;
 /// How far relief is stood up: more over a wide map, where slopes would not show.
 const STOOD_UP: f32 = 2.5;
 const LAND_LIT: f32 = 0.85;
+/// Seconds at least between two workings out of the same part of the country because its
+/// forest has changed.
+const WOODS_EVERY: f32 = 3.0;
 
 /// Points from the map's corner to its scale bar.
 const SCALE_IN: f32 = 10.0;
@@ -89,6 +97,8 @@ const INK: [f32; 3] = [0.08, 0.07, 0.06];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layer {
     Relief,
+    /// What grows on it, and what has been cleared and cut.
+    Forest,
     /// How far the land is taken up, and near to, the lots and who has them.
     Settled,
     Snow,
@@ -118,8 +128,9 @@ pub enum Ask {
 type Painter = fn(&Scene, &mut Canvas);
 
 /// Every layer from the lowest up, with the word on its button.
-const LAYERS: [(Layer, &str, Painter); 11] = [
+const LAYERS: [(Layer, &str, Painter); 12] = [
     (Layer::Relief, "Relief", paint_relief),
+    (Layer::Forest, "Forest", forest::paint),
     (Layer::Settled, "Land and lots", |scene, canvas| {
         country::paint_settled(scene, canvas);
         country::paint_lots(scene, canvas);
@@ -138,6 +149,9 @@ const LAYERS: [(Layer, &str, Painter); 11] = [
     // Written over the picture by `name_places`, not painted.
     (Layer::Names, "Names", |_, _| {}),
 ];
+
+/// Left out until they are asked for: the forest is painted over all of the plain map.
+const HIDDEN: [Layer; 1] = [Layer::Forest];
 
 /// The part of the country a map shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -188,7 +202,7 @@ struct Atlas {
 
 impl Default for Atlas {
     fn default() -> Atlas {
-        Atlas { chart: None, lots: None, rivers: None, frame: None, hidden: Vec::new(), held: None, dragged: false }
+        Atlas { chart: None, lots: None, rivers: None, frame: None, hidden: HIDDEN.to_vec(), held: None, dragged: false }
     }
 }
 
@@ -203,13 +217,19 @@ struct Ground {
     high: usize,
     heights: Vec<f32>,
     colours: Vec<[f32; 3]>,
+    growth: forest::Growth,
+}
+
+/// How many threads work out the land.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2)
 }
 
 impl Ground {
-    /// From the land as it was before anybody dug.
-    fn work_out(land: &Terrain, corner: DVec2, step: f64, wide: usize, high: usize) -> Ground {
+    /// From the land as it was before anybody dug, and the forest as it is now.
+    fn work_out(land: &Terrain, woods: &Woodland, corner: DVec2, step: f64, wide: usize, high: usize) -> Ground {
         let mut heights = vec![0.0; wide * high];
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2);
+        let threads = threads();
         std::thread::scope(|scope| {
             for (part, band) in heights.chunks_mut(high.div_ceil(threads) * wide).enumerate() {
                 let first = part * high.div_ceil(threads);
@@ -223,22 +243,23 @@ impl Ground {
             }
         });
         let stood = STOOD_UP * (step as f32 / 20.0).max(1.0).powf(0.45);
-        let colours = (0..wide * high)
+        let (mut colours, light): (Vec<[f32; 3]>, Vec<f32>) = (0..wide * high)
             .map(|i| {
                 let (col, row) = (i % wide, i / wide);
                 let height = heights[i];
                 if height <= 0.0 {
-                    return shown(country_picture::tint(height, &country_picture::SEA));
+                    return (shown(country_picture::tint(height, &country_picture::SEA)), LAND_LIT);
                 }
                 // Lit from the north-west.
                 let west = heights[i - usize::from(col > 0)];
                 let north = heights[i - if row > 0 { wide } else { 0 }];
                 let slope = (2.0 * height - west - north) / step as f32 * stood;
                 let light = (LAND_LIT + slope * 0.9).clamp(0.45, 1.25);
-                shown(country_picture::tint(height, &country_picture::LAND) * light)
+                (shown(country_picture::tint(height, &country_picture::LAND) * light), light)
             })
-            .collect();
-        Ground { corner, step, wide, high, heights, colours }
+            .unzip();
+        let growth = forest::Growth::work_out(woods, corner, step, wide, &heights, &light, &mut colours);
+        Ground { corner, step, wide, high, heights, colours, growth }
     }
 
     fn at(&self, at: DVec2) -> Option<usize> {
@@ -270,20 +291,25 @@ struct Pane {
     coming: Option<(Frame, Mutex<mpsc::Receiver<Ground>>)>,
     /// What the ground there is was asked for, once it is as fine as it gets.
     settled: Option<Frame>,
+    /// The forest's own count of its changes when the land was last asked for, and when that
+    /// was.
+    woods: (u64, f32),
     painted: Option<(Frame, Vec2)>,
     /// Whether it has a picture of its own yet, and not the engine's blank one.
     begun: bool,
     next: f32,
+    /// When it may next be painted for having moved.
+    follows: f32,
 }
 
 impl Pane {
     fn new(small: bool) -> Pane {
-        Pane { small, ground: None, coming: None, settled: None, painted: None, begun: false, next: 0.0 }
+        Pane { small, ground: None, coming: None, settled: None, woods: (0, 0.0), painted: None, begun: false, next: 0.0, follows: 0.0 }
     }
 
     /// Has the land for a frame worked out, unless what there is will do. Says whether
     /// there is more of it than there was.
-    fn survey(&mut self, land: &Terrain, frame: Frame, size: Vec2, scale: f32) -> bool {
+    fn survey(&mut self, sim: &Sim, frame: Frame, size: Vec2, scale: f32, now: f32) -> bool {
         let mut more = false;
         let mut done = false;
         if let Some((asked, coming)) = &self.coming {
@@ -313,20 +339,25 @@ impl Pane {
             (Some(asked), Some(ground)) => will_do(*asked, ground),
             _ => false,
         };
+        let revision = sim.land.cover.revision();
+        let grown = revision != self.woods.0 && now - self.woods.1 >= WOODS_EVERY;
         // One at a time: what is asked for next begins when this is done.
-        if settled || self.coming.is_some() {
+        if self.coming.is_some() || (settled && !grown) {
             return more;
         }
+        self.woods = (revision, now);
         let (send, coming) = mpsc::channel();
         let grain = frame.grain(size) * f64::from(scale);
         let whole = size.as_dvec2() / f64::from(scale) * (1.0 + 2.0 * SPARE);
-        let land = land.untouched();
+        let (land, woods) = (sim.land.terrain.untouched(), sim.land.cover.woodland().clone());
+        // What is there already, and only its forest is out of date, stays until the fine one.
+        let passes: &[f32] = if settled { &[FINE] } else { &[ROUGH, FINE] };
         std::thread::spawn(move || {
-            for fineness in [ROUGH, FINE] {
+            for &fineness in passes {
                 let step = grain * f64::from(fineness);
                 let cells = (whole / f64::from(fineness)).ceil() + 1.0;
                 let corner = frame.middle - cells * step / 2.0;
-                let ground = Ground::work_out(&land, corner, step, cells.x as usize, cells.y as usize);
+                let ground = Ground::work_out(&land, &woods, corner, step, cells.x as usize, cells.y as usize);
                 if send.send(ground).is_err() {
                     return;
                 }
@@ -349,11 +380,16 @@ struct Scene<'a> {
     lots: &'a [logistically_sim::LotLandView],
     /// The rivers from near by, in place of the chart's.
     rivers: Option<&'a country::Rivers>,
+    /// Where snow lies, as the ground is drawn with it: the country's lines, the camera's
+    /// own, and where the camera looks.
+    snow: Option<(&'a SnowAfar, SnowLine, DVec2)>,
     frame: Frame,
     size: Vec2,
     /// Pixels to a point.
     scale: f32,
     small: bool,
+    /// Whether the forest is shown, and with it what has been cleared for farms.
+    forest: bool,
 }
 
 impl Scene<'_> {
@@ -397,32 +433,26 @@ fn each_pixel(scene: &Scene, canvas: &mut Canvas, ground: &Ground, mut paint: im
     }
 }
 
-/// Snow lies above a height that changes slowly across the country: it is asked for at a
-/// few points and drawn between them.
+/// Snow lies above a height that changes slowly across the country: it is taken at a few
+/// points and drawn between them. The heights are those the ground itself is drawn with,
+/// which are worked out elsewhere and as time allows: asking the climate here, each time
+/// the map moves, held the whole game up while it reckoned a winter for new country.
 fn paint_snow(scene: &Scene, canvas: &mut Canvas) {
     const POINTS: usize = 6;
-    let (Some(ground), Some(sim)) = (scene.ground, scene.sim) else { return };
-    let climate = sim.climate();
-    let now = sim.now();
+    let (Some(ground), Some((afar, near, eye))) = (scene.ground, scene.snow) else { return };
     let lines: Vec<f32> = (0..(POINTS + 1) * (POINTS + 1))
         .map(|i| {
             let share = Vec2::new((i % (POINTS + 1)) as f32, (i / (POINTS + 1)) as f32) / POINTS as f32;
-            let at = scene.frame.to_ground(share * scene.size, scene.size);
-            climate.snow_line(now, at.x, at.y).map_or(f32::INFINITY, |height| height as f32)
+            afar.line_at(scene.frame.to_ground(share * scene.size, scene.size), eye, near)
         })
         .collect();
-    if lines.iter().all(|line| line.is_infinite()) {
-        return;
-    }
     let white = palette::SNOW.map(|c| c * 255.0);
     each_pixel(scene, canvas, ground, |canvas, x, y, cell| {
         let at = Vec2::new(x as f32, y as f32) / scene.size * POINTS as f32;
-        let nearest = (at.y.round() as usize).min(POINTS) * (POINTS + 1) + (at.x.round() as usize).min(POINTS);
         let (col, row) = ((at.x as usize).min(POINTS - 1), (at.y as usize).min(POINTS - 1));
         let corner = |dx: usize, dy: usize| lines[(row + dy) * (POINTS + 1) + col + dx];
         let share = at - Vec2::new(col as f32, row as f32);
-        let mixed = corner(0, 0).lerp(corner(1, 0), share.x).lerp(corner(0, 1).lerp(corner(1, 1), share.x), share.y);
-        let line = if mixed.is_finite() { mixed } else { lines[nearest] };
+        let line = corner(0, 0).lerp(corner(1, 0), share.x).lerp(corner(0, 1).lerp(corner(1, 1), share.x), share.y);
         let height = ground.heights[cell];
         if height > 0.0 && height > line {
             canvas.blend(x, y, white, 0.72);
@@ -615,7 +645,7 @@ fn spawn(mut commands: Commands, shell: Res<Shell>) {
             display: Display::None,
             ..default()
         }),
-        BackgroundColor(palette::SOLID),
+        crate::ui::panel(),
         children![
             (
                 Controls,
@@ -652,7 +682,7 @@ fn spawn_small(mut commands: Commands, shell: Res<Shell>) {
             border: UiRect::all(px(2)),
             ..default()
         },
-        BorderColor::all(palette::SOLID),
+        BorderColor::all(palette::EDGE),
         children![(Pane::new(true), ImageNode::default(), RelativeCursorPosition::default(), whole())],
     ));
 }
@@ -809,6 +839,7 @@ fn show(
     rig: Res<Rig>,
     open: Res<Open>,
     founding: Res<Founding>,
+    (snow_afar, snow_line): (Res<SnowAfar>, Res<SnowLine>),
     mut atlas: ResMut<Atlas>,
     mut images: ResMut<Assets<Image>>,
     mut panel: Single<&mut Node, (With<Panel>, Without<Corner>)>,
@@ -846,12 +877,16 @@ fn show(
         } else {
             *atlas.frame.get_or_insert_with(|| company_frame(&sim, size))
         };
-        let more = pane.survey(&sim.land.terrain, frame, size, scale);
-        let moved = pane.painted != Some((frame, size));
+        let more = pane.survey(&sim, frame, size, scale, now);
+        // Painting takes some milliseconds, and the small map moves with every frame the
+        // camera does: it follows a few times a second, and the large one as it is dragged.
+        let moved = pane.painted != Some((frame, size)) && now >= pane.follows;
         if !(more || moved || now >= pane.next || (!pane.small && atlas.is_changed())) {
             continue;
         }
+        let _timed = crate::pace::Timed::new("map");
         pane.next = now + EVERY;
+        pane.follows = now + if pane.small { FOLLOW_EVERY } else { 0.0 };
         pane.painted = Some((frame, size));
         let (sites, towns) = (sim.sites(), sim.towns());
         let began = std::time::Instant::now();
@@ -869,10 +904,12 @@ fn show(
             chart: atlas.chart.as_ref(),
             lots: if pane.small { &[] } else { atlas.lots.as_ref().map_or(&[], |l| &l.lots) },
             rivers: atlas.rivers.as_ref().filter(|_| !pane.small),
+            snow: Some((&snow_afar, *snow_line, rig.plan())),
             frame,
             size,
             scale,
             small: pane.small,
+            forest: !pane.small && !atlas.hidden.contains(&Layer::Forest),
         };
         let mut canvas = Canvas::new(size.x as usize, size.y as usize, UNKNOWN);
         canvas.scale = scale;
@@ -886,6 +923,9 @@ fn show(
                 name_places(&mut commands, *names, &scene, &atlas.hidden);
             }
             scale_bar(&mut commands, *names, &scene);
+            if scene.forest {
+                forest::write_key(&mut commands, *names, &scene);
+            }
             let (row, held) = &mut *controls;
             table::fill(&mut commands, *row, held, controls_for(atlas));
         }
@@ -920,7 +960,7 @@ fn controls_for(atlas: &Atlas) -> Vec<Part> {
         .iter()
         .map(|(layer, name, _)| ask(name, Ask::Toggle(*layer)).chosen(!atlas.hidden.contains(layer)).tip("Show it, or leave it out"))
         .collect();
-    vec![Part::Title("Map".into(), buttons), Part::Buttons(layers)]
+    vec![Part::Title("Map".into(), buttons), Part::Head("Layers".into()), Part::Choices(layers)]
 }
 
 /// Writes the names there is room for: provinces, the company's own towns and the largest
@@ -1126,7 +1166,8 @@ mod tests {
     #[test]
     fn ground_is_worked_out_where_it_was_asked_for() {
         let land = Terrain::new(7);
-        let ground = Ground::work_out(&land, DVec2::new(-1000.0, -1000.0), 100.0, 21, 21);
+        let woods = logistically_land::Cover::new(7).woodland().clone();
+        let ground = Ground::work_out(&land, &woods, DVec2::new(-1000.0, -1000.0), 100.0, 21, 21);
         let middle = ground.at(DVec2::ZERO).unwrap();
         assert_eq!(ground.heights[middle], land.height_at(0.0, 0.0));
         assert!(ground.at(DVec2::new(5000.0, 0.0)).is_none());

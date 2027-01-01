@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use logistically_core::{Handling, HandlingSet, Money};
 use logistically_handling::{EquipmentKind, StoreKind};
+use logistically_land::Biome;
 use logistically_rail::{BrakeKind, Brakes, HoldSpec, Traction, VehicleKind};
 
 /// What a commodity fetches in a town's market and what it costs to make, freight
@@ -865,6 +866,118 @@ pub struct CountryRules {
     pub town_age_years: f64,
     pub lot_from_track: f64,
     pub works_from_lots: f64,
+    /// What people do to the forest.
+    pub woods: WoodsRules,
+}
+
+/// How a country's forest is opened up and cut: see `country/woods.rs`. What grows, how much
+/// timber it holds and what it takes to clear for a line are the land crate's. All are
+/// judgements unless marked.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WoodsRules {
+    // ---- Logging camps ---------------------------------------------------------------
+    /// Metres from a camp that timber is fetched, by ox team and in winter by sledge; the
+    /// cubic metres that must stand within that for promoters to want one there; and metres
+    /// from any other camp, that they do not work the same trees.
+    pub camp_reach: f64,
+    pub camp_timber: f64,
+    pub camps_apart: f64,
+    /// Cubic metres to the hectare of the forest that the industry's figures for a day's
+    /// work are for: usual northern forest. A crew yields more in bigger timber, by the ratio
+    /// raised to this power, from the least to the most.
+    pub usual_timber: f64,
+    pub grade_by_timber: f64,
+    pub grade: (f64, f64),
+
+    // ---- Farms ------------------------------------------------------------------------
+    /// The steps in which the share of a cell that is cleared goes up.
+    pub cleared_step: f64,
+
+    // ---- Towns and works --------------------------------------------------------------
+    /// Hectares a town keeps open: the least, and for each household its lot, garden and
+    /// cow pasture. And the share of them that is clear of trees.
+    pub town_hectares: (f64, f64),
+    pub town_cleared: f32,
+    /// The growth, as a share of the households its ground was opened for, at which a town
+    /// takes more.
+    pub town_step: f64,
+    /// Metres round a works, and round a terminal, that are kept open.
+    pub works_radius: f64,
+    pub terminal_radius: f64,
+    /// Cubic metres of standing timber a household burns in a year where nobody heats a
+    /// house, and how much more where winter is hardest. Recalled: a northern farmhouse burnt
+    /// 20 to 40 cords, or 45 to 90 cubic metres of split wood. Most of that came from farm
+    /// woodlots, tops and fallen trees; this is what is cut from the forest at large.
+    pub wood_to_burn: (f64, f64),
+    /// Cubic metres of standing timber in a new house, with its barn and fences.
+    pub wood_to_build: f64,
+    /// The mean temperature of the coldest month where nobody heats a house, and where
+    /// winter is hardest.
+    pub winter: (f64, f64),
+    /// Metres from a town that its wood is fetched.
+    pub town_reach: f64,
+
+    // ---- The railway ------------------------------------------------------------------
+    /// The share of the timber in its way that will make sleepers; the cubic metres of it in
+    /// one, 2.6 m of 18 by 20 cm hewn from the round; and the dollars for the hewing.
+    pub hewn_share: f64,
+    pub sleeper_timber: f64,
+    pub sleeper_hewing: f64,
+
+    // ---- Words ------------------------------------------------------------------------
+    /// Cubic metres to the hectare from which timber is called heavy, and light. Below that
+    /// it is scrub.
+    pub heavy_timber: f32,
+    pub light_timber: f32,
+}
+
+impl WoodsRules {
+    /// The years a farm of its time takes to clear about two thirds of the land it will ever
+    /// clear, where this grew, and what share of its land that is. A family clears two or
+    /// three hectares of forest a year at best, and keeps a woodlot. Grass needs no clearing.
+    pub fn clearing(&self, biome: Biome) -> (f64, f64) {
+        match biome {
+            Biome::Prairie => (0.0, 1.0),
+            Biome::Savanna => (4.0, 0.95),
+            Biome::Chaparral | Biome::Juniper => (6.0, 0.9),
+            Biome::Riverside => (10.0, 0.85),
+            Biome::Northern | Biome::Southern => (18.0, 0.85),
+            Biome::Boreal => (22.0, 0.8),
+            Biome::Marsh => (25.0, 0.6),
+            Biome::Muskeg | Biome::CypressSwamp => (40.0, 0.4),
+            Biome::TallConifer => (45.0, 0.8),
+            // Desert, bare rock and the like have nothing on them to clear.
+            _ => (0.0, 1.0),
+        }
+    }
+}
+
+impl Default for WoodsRules {
+    fn default() -> Self {
+        Self {
+            camp_reach: 5_000.0,
+            camp_timber: 200_000.0,
+            camps_apart: 5_000.0,
+            usual_timber: 207.0,
+            grade_by_timber: 0.4,
+            grade: (0.6, 1.6),
+            cleared_step: 0.02,
+            town_hectares: (4.0, 0.8),
+            town_cleared: 0.95,
+            town_step: 0.05,
+            works_radius: 150.0,
+            terminal_radius: 130.0,
+            wood_to_burn: (4.0, 6.0),
+            wood_to_build: 40.0,
+            winter: (10.0, -15.0),
+            town_reach: 8_000.0,
+            hewn_share: 0.35,
+            sleeper_timber: 0.2,
+            sleeper_hewing: 0.3,
+            heavy_timber: 150.0,
+            light_timber: 25.0,
+        }
+    }
 }
 
 impl CountryRules {
@@ -938,6 +1051,7 @@ impl Default for CountryRules {
             lot_from_track: 45.0,
             works_from_lots: 30.0,
             camp_town_people: 100.0,
+            woods: WoodsRules::default(),
         }
     }
 }

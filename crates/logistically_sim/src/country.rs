@@ -29,6 +29,7 @@
 //! - `waters`: the surveyed rivers and lakes handed over to be cut into the ground, and
 //!   asked about as they lie there.
 //! - `water`: who draws water, from where, and what going short means.
+//! - `woods`: who cuts the forest, what is kept open, and what is left.
 //! - `words`: laws, titles and tempers in words.
 mod charters;
 mod dealings;
@@ -43,6 +44,7 @@ pub(crate) mod strikes;
 mod views;
 mod water;
 mod waters;
+mod woods;
 mod words;
 
 pub use charters::{CharterView, GrantsView};
@@ -63,13 +65,15 @@ pub use views::{
 pub(crate) use water::Water;
 pub use water::{WaterNeed, WaterSourceKind, WaterSourceView, WaterUseView, WaterUser, WaterView};
 pub use waters::surveyed_water;
+pub(crate) use woods::Woods;
+pub use woods::{Feller, Felling, Growth, LineWoodsView, WoodsKindView, WoodsPlaceView, WoodsStretchView, WoodsView, WoodsYearView};
 
 use crate::rules::CountryRules;
 use crate::{Outcome, Refusal, Simulation};
 use glam::DVec2;
 use logistically_climate::Climate;
 use logistically_core::TownId;
-use logistically_land::{Cover, Terrain, Watercourses, WORLD_HALF};
+use logistically_land::{Cover, Forest, Terrain, Watercourses, WORLD_HALF};
 use logistically_region::holdings::{self, Draw, Holdings};
 use logistically_region::viability::{self, Attraction, Rank, Settlement, Viability};
 use logistically_region::{Courses, Hydrology, Place, Provinces, Roads, hydrology, provinces, roads};
@@ -207,6 +211,8 @@ pub struct Country {
     cut: Terrain,
     /// What grew on it before anybody felled any.
     cover: Cover,
+    /// What of that farmers must clear, for each cell of the holdings.
+    wild: Vec<woods::Wild>,
     sky: Climate,
     waters: Hydrology,
     viability: Viability,
@@ -312,6 +318,11 @@ impl Groundwork {
         self.grain
     }
 
+    /// The forest that grows in this country's climate.
+    pub fn forest(&self) -> Arc<Forest> {
+        Arc::new(Forest::new(self.seed, &self.sky))
+    }
+
     /// The seconds each stage took.
     pub fn timings(&self) -> &[(FoundingStage, f64)] {
         &self.timings
@@ -352,8 +363,12 @@ impl Groundwork {
             Roads::lay(&ends, &ground, &waters, &holdings, WORLD_HALF, &ways)
         });
         let timings = clock.timings;
-        Country {
-            cover: Cover::new(seed),
+        // A country laid over a bare game has that game's old woods, not a forest.
+        let cover = Cover::new(seed);
+        let cover = if ground.is_open() { cover.with_forest(Arc::new(Forest::new(seed, &sky))) } else { cover };
+        let mut country = Country {
+            cover,
+            wild: Vec::new(),
             seed,
             begins,
             grain,
@@ -370,7 +385,9 @@ impl Groundwork {
             owners: logistically_region::owners::Rules::default(),
             desk: Mutex::default(),
             timings,
-        }
+        };
+        country.wild = country.look_at_the_wild();
+        country
     }
 }
 
@@ -587,10 +604,16 @@ impl Simulation {
                 self.strikes.line_changed();
             }
         }
+        // Nor is the forest saved: only what has been felled in it.
+        if self.is_in_country() && self.land.cover.forest().is_none() {
+            let forest = self.country.as_ref().and_then(|c| c.cover.forest().cloned());
+            self.land.cover.set_forest(forest);
+        }
         // A saved game's own ground has no rivers in it until now.
         if let Some(rivers) = rivers {
             self.land.terrain.set_watercourses(rivers);
         }
+        self.open_settled_land();
         self.settle_water();
         self.look_over_line();
         Ok(())
@@ -625,8 +648,12 @@ impl Simulation {
     pub(crate) fn country_new_year(&mut self, year: i32) {
         let Some(record) = &mut self.country_record else { return };
         record.holdings.year = record.holdings.year.max(year);
+        let before = self.country().filter(|_| self.is_in_country()).map(Country::cleared);
         if let Some(country) = self.country_mut() {
             country.holdings.advance(year);
+        }
+        if let Some(before) = before {
+            self.woods_new_year(year, &before);
         }
     }
 

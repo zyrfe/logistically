@@ -11,8 +11,9 @@
 //! last is still shown, without the buttons that would act on it.
 use crate::{
     projects::{Ask, ask, day, metres, plural, refused_words},
-    sheet::{Block, Choice, Tone, Words},
+    sheet::{self, Block, Entry, Tone, Words},
     sim::Sim,
+    table::{Button, Column},
     tool::thousands,
 };
 use bevy::{math::DVec2, prelude::*};
@@ -28,7 +29,7 @@ mod country;
 mod dealing;
 
 pub use country::{Marks, unsurveyed};
-pub use dealing::{Dealing, dealt_words, order, stop_words};
+pub use dealing::{Dealing, dealing_leads, dealt_words, order, stop_words};
 
 /// How stale the dates in an appraisal may grow by the clock before it is made again, and
 /// the least real seconds between two of the same plan.
@@ -36,6 +37,11 @@ const FRESH: Span = Span::days(7);
 const REST: f32 = 5.0;
 /// Stretches of the line shown at once.
 const STRETCHES: usize = 6;
+/// Points kept at the end of a line for its buttons: to open it, to choose a way, and to add
+/// something to the plan.
+const OPEN_ROOM: f32 = 78.0;
+const CHOOSE_ROOM: f32 = 66.0;
+const ADD_ROOM: f32 = 84.0;
 /// Dollars and tonnes under this are not worth a line.
 const LEAST: Money = Money(50);
 
@@ -220,33 +226,35 @@ impl Ways {
     pub fn tab(&self, sim: &Sim, project: &Project, plan: u64, dealing: &Dealing, around: &Around) -> Vec<Block> {
         let plan = with_country(sim, plan);
         if sim.land.rules.labour.is_none() {
-            return vec![quiet("Ways of building are weighed only where the work is done by gangs.")];
+            return vec![Block::quiet("Ways of building are weighed only where the work is done by gangs.")];
         }
         let made = self.made.as_ref().filter(|m| m.project == project.id());
         let Some(made) = made else { return vec![working()] };
         let fresh = made.plan == plan;
         let Some(answer) = &made.said else {
-            return vec![if fresh { warn("This plan could not be worked out.") } else { working() }];
+            return vec![if fresh { Block::warn("This plan could not be worked out.") } else { working() }];
         };
         let a = &answer.appraisal;
-        let mut out = vec![if fresh { quiet(BASIS) } else { working() }];
-        out.extend(summary(sim, a));
+        let mut out = summary(sim, a);
+        if !fresh {
+            out.push(working());
+        }
         let part = |label: String, section: Section| ask(label, Ask::Section(section)).chosen(self.section == section);
         let (owners, threats) = country::counts(answer);
-        out.push(Block::Buttons(vec![
+        out.push(Block::choices(vec![
             part("Works".into(), Section::Works),
             part(if answer.lines.is_empty() { "Land".into() } else { format!("Land: {}", plural(owners, "owner")) }, Section::Land),
             part(if answer.lines.is_empty() { "Hazards".into() } else { format!("Hazards: {threats}") }, Section::Hazards),
         ]));
         match self.section {
             Section::Works => {
-                out.extend(over_years(a));
                 out.extend(self.sites(a, fresh));
+                out.extend(over_years(a));
                 out.extend(costs(a));
                 out.extend(self.guards(sim, a, fresh));
                 if !a.warnings.is_empty() {
-                    out.push(heading("WORTH KNOWING"));
-                    out.extend(a.warnings.iter().map(|w| warn(w)));
+                    out.push(Block::head("Worth knowing"));
+                    out.extend(a.warnings.iter().map(Block::warn));
                 }
             }
             _ if sim.country().is_none() => out.extend(country::unsurveyed(around)),
@@ -254,40 +262,42 @@ impl Ways {
             Section::Land => out.extend(self.land(sim, project.id(), dealing, answer, around)),
             Section::Hazards => out.extend(self.hazards(sim, answer, fresh)),
         }
+        out.push(Block::quiet(BASIS));
         out
     }
 
     fn sites(&self, a: &Appraisal, fresh: bool) -> Vec<Block> {
-        let mut out = vec![heading("BANKS, CUTTINGS AND CROSSINGS")];
+        let mut out = vec![Block::head("Banks, cuttings and crossings")];
         if a.sites.is_empty() {
-            out.push(quiet("The line keeps to the ground: nothing on it could be built another way."));
+            out.push(Block::quiet("The line keeps to the ground: nothing on it could be built another way."));
         }
         let open = self.open(a);
-        for (i, site) in a.sites.iter().enumerate() {
+        let lines = a.sites.iter().enumerate().map(|(i, site)| {
             let shown = open == Some(i);
             let button = ask(format!("{} {}", if shown { "Shut" } else { "Weigh" }, i + 1), Ask::Site((!shown).then_some(i)));
-            out.push(Block::Row(site_words(site), offered(fresh, button.chosen(shown))));
-            if shown {
-                out.extend(ways_of(site, fresh));
-            }
-        }
+            let entry = Entry::new(vec![site_words(site)]).buttons(offered(fresh, button.chosen(shown)));
+            (entry, if shown { ways_of(site, fresh) } else { Vec::new() })
+        });
+        out.extend(sheet::list(vec![Column::rest("", 10)], OPEN_ROOM, lines.collect()));
         out
     }
 
     fn guards(&self, sim: &Sim, a: &Appraisal, fresh: bool) -> Vec<Block> {
-        let mut out = vec![Block::Text(
-            Words::toned("GUARDING THE LINE", Tone::Heading)
-                .then("  Pick a stretch to see what could be built along it.", Tone::Quiet),
-        )];
+        let mut out = vec![Block::head("Guarding the line"), Block::quiet("Pick a stretch to see what could be built along it.")];
         let picked = self.guarded(a);
         let from = self.from.min(a.stretches.len().saturating_sub(1) / STRETCHES * STRETCHES);
         let to = (from + STRETCHES).min(a.stretches.len());
+        let mut under = picked.map(|stretch| self.guards_of(sim, stretch, fresh));
+        let mut lines = Vec::new();
         for (i, stretch) in a.stretches.iter().enumerate().take(to).skip(from) {
             let shown = picked == Some(stretch);
             let label = if shown { "Leave" } else { "Guard" };
             let button = ask(format!("{label} {}", i + 1), Ask::Stretch((!shown).then_some(i)));
-            out.push(Block::Row(stretch_words(stretch), offered(fresh, button.chosen(shown))));
+            let entry = stretch_entry(stretch).buttons(offered(fresh, button.chosen(shown)));
+            lines.push((entry, if shown { under.take().unwrap_or_default() } else { Vec::new() }));
         }
+        let columns = vec![Column::figure("From", 7), Column::figure("To", 8), Column::rest("Along", 10)];
+        out.extend(sheet::list(columns, OPEN_ROOM, lines));
         let mut turn = Vec::new();
         if from > 0 {
             turn.push(ask("Earlier stretches", Ask::Stretches(from.saturating_sub(STRETCHES))));
@@ -296,18 +306,24 @@ impl Ways {
             turn.push(ask(format!("{} further on", a.stretches.len() - to), Ask::Stretches(to)));
         }
         if !turn.is_empty() {
-            out.push(Block::Buttons(turn));
+            out.push(Block::buttons(turn));
         }
-        let Some(stretch) = picked else { return out };
-        out.push(Block::Text(
-            Words::toned(format!("FROM {} TO {}", metres(stretch.starts), metres(stretch.ends)), Tone::Heading)
-                .then(format!("  {}", rests_on(stretch)), Tone::Quiet),
-        ));
+        // The one picked is on another page of the list.
+        out.extend(under.map(Block::Inset));
+        out
+    }
+
+    /// What could be built to guard a stretch.
+    fn guards_of(&self, sim: &Sim, stretch: &Stretch, fresh: bool) -> Vec<Block> {
+        let mut out = vec![
+            Block::head(format!("From {} to {}", metres(stretch.starts), metres(stretch.ends))),
+            Block::quiet(rests_on(stretch)),
+        ];
         let offers = match &self.offers {
             Some((_, edge, at, offers)) if *edge == stretch.edge && *at == stretch.from => offers.as_slice(),
             _ => &[],
         };
-        for offer in offers {
+        let lines = offers.iter().map(|offer| {
             let there = stretch.works.iter().find(|w| w.asked && w.kind == offer.kind);
             let upkeep = sim.land.rules.practice.upkeep_of_work(offer.kind);
             let (label, act) = match there {
@@ -318,39 +334,28 @@ impl Ways {
             if there.is_some() {
                 words = words.then("  in the plan", Tone::Good);
             }
-            words = words.then(format!("\n  {}", offer_words(offer, &upkeep)), Tone::Plain);
+            words = words.then(format!("\n{}", offer_words(offer, &upkeep)), Tone::Plain);
             let against: Vec<&str> = offer.kind.good_against().iter().map(|d| danger_words(*d)).collect();
             if !against.is_empty() {
-                words = words.then(format!("\n  Against {}", against.join(", ")), Tone::Quiet);
+                words = words.then(format!("\nAgainst {}", against.join(", ")), Tone::Quiet);
             }
-            out.push(Block::Row(words, offered(fresh, ask(label, act))));
-        }
+            (Entry::new(vec![words]).buttons(offered(fresh, ask(label, act))), Vec::new())
+        });
+        out.extend(sheet::list(vec![Column::rest("", 10)], ADD_ROOM, lines.collect()));
         out
     }
 }
 
-/// What the figures suppose, once, at the top.
+/// What the figures suppose, once, at the end.
 const BASIS: &str = "At list prices, with no interest. A crew-day is 100 experienced men for ten hours with the tools of 1870.";
 
 fn working() -> Block {
-    Block::Text(Words::toned("Working it out...", Tone::Good))
-}
-
-fn heading(text: &str) -> Block {
-    Block::Text(Words::toned(text, Tone::Heading))
-}
-
-fn quiet(text: &str) -> Block {
-    Block::Text(Words::toned(text, Tone::Quiet))
-}
-
-fn warn(text: &str) -> Block {
-    Block::Text(Words::toned(text, Tone::Warn))
+    Block::text(Words::toned("Working it out...", Tone::Good))
 }
 
 /// A button, unless what it would act on is out of date.
-fn offered(fresh: bool, choice: Choice) -> Vec<Choice> {
-    if fresh { vec![choice] } else { Vec::new() }
+fn offered(fresh: bool, button: Button) -> Vec<Button> {
+    if fresh { vec![button] } else { Vec::new() }
 }
 
 /// A plan's number with what else its answer hangs on: whether the country is there to be
@@ -361,75 +366,79 @@ fn with_country(sim: &Sim, plan: u64) -> u64 {
 
 fn summary(sim: &Sim, a: &Appraisal) -> Vec<Block> {
     let opens = match a.estimate.finishes {
-        Some(at) => format!("open {}", day(sim, at)),
-        None => "no telling when it opens".into(),
+        Some(at) => day(sim, at),
+        None => "no telling when".into(),
     };
     let gangs = if a.estimate.starts.is_some() { ", with the gangs assigned" } else { "" };
-    let mut out = vec![Block::Text(
-        Words::new(format!("{} to build, {} a year to keep\n", a.estimate.cost(), a.upkeep_a_year()))
-            .then(format!("{} crew-days of work, {opens}", thousands(a.crew_days.ceil())), Tone::Plain)
-            .then(gangs, Tone::Quiet),
-    )];
-    out.extend(longest(a));
-    out
+    let figures = vec![
+        ("To build", Words::new(a.estimate.cost().to_string())),
+        ("To keep, a year", Words::new(a.upkeep_a_year().to_string())),
+        ("Crew-days of work", Words::new(thousands(a.crew_days.ceil()))),
+    ];
+    let mut facts = vec![
+        ("Opens", Words::new(opens).then(gangs, Tone::Quiet)),
+    ];
+    // What holds the work up, if one thing does.
+    if let Some(c) = &a.critical {
+        let job = format!("{}, at {}, {:.0} working days", c.what, metres(c.starts), c.days.ceil());
+        let (sets, tone) = if c.sets_the_date() {
+            ("\nIt sets the opening day.", Tone::Warn)
+        } else {
+            ("\nIt does not hold up the rest.", Tone::Quiet)
+        };
+        facts.push(("Longest job", Words::new(job).then(sets, tone)));
+    }
+    vec![Block::figures(figures), Block::facts(facts)]
 }
 
-/// What holds the work up, if one thing does.
-fn longest(a: &Appraisal) -> Option<Block> {
-    let c = a.critical.as_ref()?;
-    let (sets, tone) = if c.sets_the_date() {
-        ("It sets the opening day.", Tone::Warn)
-    } else {
-        ("It does not hold up the rest.", Tone::Quiet)
-    };
-    let job = format!("Longest job: {}, at {}, {:.0} working days. ", lower_first(&c.what), metres(c.starts), c.days.ceil());
-    Some(Block::Text(Words::new(job).then(sets, tone)))
+/// Sums in columns, one line of them.
+fn sums(first: impl Into<String>, rest: impl IntoIterator<Item = String>) -> Entry {
+    Entry::new(std::iter::once(first.into()).chain(rest).map(Words::new).collect())
 }
 
 /// What it comes to in the long run.
 fn over_years(a: &Appraisal) -> Vec<Block> {
-    let mut table = format!("{:<8}{:>10}{:>10}{:>10}{:>9}{:>10}", "Over", "building", "upkeep", "renewals", "trains", "in all");
-    for o in &a.over_years {
-        table += &format!(
-            "\n{:<8}{:>10}{:>10}{:>10}{:>9}{:>10}",
-            format!("{} years", o.years),
-            o.building.to_string(),
-            o.upkeep.to_string(),
-            o.renewals.to_string(),
-            o.trains.to_string(),
-            o.total().to_string()
-        );
-    }
+    let columns = vec![
+        Column::rest("", 7),
+        Column::figure("Building", 9),
+        Column::figure("Upkeep", 9),
+        Column::figure("Renewals", 8),
+        Column::figure("Trains", 8),
+        Column::figure("In all", 9),
+    ];
+    let lines = a.over_years.iter().map(|o| {
+        sums(format!("{} years", o.years), [o.building, o.upkeep, o.renewals, o.trains, o.total()].map(|sum| sum.to_string()))
+    });
     vec![
-        Block::Text(Words::new(table)),
-        quiet("Trains: what its length, curves and climbs cost two trains a day each way."),
+        Block::head("Over the years"),
+        Block::table(columns, lines.collect()),
+        Block::quiet("Trains: what its length, curves and climbs cost two trains a day each way."),
     ]
 }
 
-/// "the 204 m timber trestle", from the same with a capital.
-fn lower_first(text: &str) -> String {
+/// The same words with a capital.
+pub fn capital(text: &str) -> String {
     let mut letters = text.chars();
-    letters.next().map_or(String::new(), |c| c.to_lowercase().chain(letters).collect())
+    letters.next().map_or(String::new(), |c| c.to_uppercase().chain(letters).collect())
 }
 
 /// What each kind of work costs to build and to keep.
 fn costs(a: &Appraisal) -> Vec<Block> {
-    let mut table = format!("{:<33}{:>12}{:>12}", "", "To build", "A year");
-    let mut row = |label: &str, build: Money, keep: Money| {
-        if build >= LEAST || keep >= LEAST {
-            let keep = if keep >= LEAST { keep.to_string() } else { "-".into() };
-            table += &format!("\n{label:<33}{:>12}{keep:>12}", build.to_string());
-        }
+    let line = |label: &str, build: Money, keep: Money| {
+        let keep_words = if keep >= LEAST { keep.to_string() } else { "–".into() };
+        (build >= LEAST || keep >= LEAST).then(|| sums(label, [build.to_string(), keep_words]))
     };
+    let mut lines = Vec::new();
     for category in Category::ALL {
         let of = |list: &[(Category, Money)]| list.iter().find(|c| c.0 == category).map_or(Money::ZERO, |c| c.1);
-        row(category.name(), of(&a.costs), of(&a.upkeep));
+        lines.extend(line(category.name(), of(&a.costs), of(&a.upkeep)));
     }
-    row("Extra pay, and board for idle men", a.extra_pay, Money::ZERO);
-    row("In all", a.estimate.cost(), a.upkeep_a_year());
-    let mut out = vec![heading("COST BY KIND"), Block::Text(Words::new(table))];
+    lines.extend(line("Extra pay, and board for idle men", a.extra_pay, Money::ZERO));
+    lines.extend(line("In all", a.estimate.cost(), a.upkeep_a_year()).map(Entry::total));
+    let columns = vec![Column::rest("", 10), Column::figure("To build", 11), Column::figure("A year", 9)];
+    let mut out = vec![Block::head("Cost by kind"), Block::table(columns, lines)];
     if a.supplies >= LEAST {
-        out.push(quiet(&format!("Not in it: {} of rail, sleepers, timber, stone and iron, which come by train.", a.supplies)));
+        out.push(Block::quiet(format!("Not in it: {} of rail, sleepers, timber, stone and iron, which come by train.", a.supplies)));
     }
     out
 }
@@ -447,43 +456,36 @@ fn site_words(site: &Weighed) -> Words {
     };
     let words = Words::new(format!("{} at {}, {size}", site.name, metres(site.starts)));
     match chosen {
-        Some(way) => words.then(format!("\n  {}, {}; {others}", way.name, way.cost), Tone::Quiet),
-        None => words.then(format!("\n  {others}"), Tone::Quiet),
+        Some(way) => words.then(format!("\n{}, {}; {others}", way.name, way.cost), Tone::Quiet),
+        None => words.then(format!("\n{others}"), Tone::Quiet),
     }
-}
-
-fn way_figures(cells: [&str; 5]) -> String {
-    let [build, year, ten, thirty, opens] = cells;
-    format!("  {build:>9}{year:>8}{ten:>10}{thirty:>10}{opens:>9}")
 }
 
 /// The rival ways of building a site, with what cannot be done and why.
 fn ways_of(site: &Weighed, fresh: bool) -> Vec<Block> {
-    let mut out = vec![Block::Text(Words::toned(
-        way_figures(["to build", "a year", "10 years", "30 years", "opens"]),
-        Tone::Heading,
-    ))];
-    for way in &site.ways {
-        let mut words = Words::new(way.name.clone());
+    let columns = vec![
+        Column::figure("To build", 9),
+        Column::figure("A year", 7),
+        Column::figure("10 years", 9),
+        Column::figure("30 years", 9),
+        Column::figure("Opens", 8),
+    ];
+    let lines = site.ways.iter().map(|way| {
+        let mut name = Words::new(way.name.clone());
         if way.chosen {
-            words = words.then("  chosen", Tone::Good);
+            name = name.then("  chosen", Tone::Good);
         }
-        let figures = way_figures([
-            &way.cost.to_string(),
-            &way.a_year.to_string(),
-            &way.totals.first().map_or(String::new(), Money::to_string),
-            &way.totals.get(1).map_or(String::new(), Money::to_string),
-            &sooner_or_later(way),
-        ]);
-        words = words.then(format!("\n{figures}"), Tone::Plain);
+        let total = |i: usize| way.totals.get(i).map_or(String::new(), Money::to_string);
+        let figures = sums(way.cost.to_string(), [way.a_year.to_string(), total(0), total(1), sooner_or_later(way)]);
         let choose = ask("Choose", Ask::Choose(site.edge, site.site, way.build));
-        out.push(Block::Row(words, if way.chosen { Vec::new() } else { offered(fresh, choose) }));
-    }
+        (figures.over(name).buttons(if way.chosen { Vec::new() } else { offered(fresh, choose) }), Vec::new())
+    });
+    let mut out = sheet::list(columns, CHOOSE_ROOM, lines.collect());
     if !site.refused.is_empty() {
         let lines: Vec<String> = site.refused.iter().map(|(name, why)| format!("{name}: {why}")).collect();
-        out.push(quiet(&lines.join("\n")));
+        out.push(Block::quiet(lines.join("\n")));
     }
-    out.push(Block::Row(
+    out.push(Block::row(
         Words::toned(why_chosen(site), Tone::Quiet),
         if site.why == BY_COMPANY { offered(fresh, ask("Leave to the engineer", Ask::Unchoose(site.edge, site.site))) } else { Vec::new() },
     ));
@@ -509,7 +511,7 @@ const BY_COMPANY: &str = "Chosen by the company.";
 /// How the opening day would move: "+40 d", "-3 d", "same".
 fn sooner_or_later(way: &Way) -> String {
     if way.chosen {
-        return "-".into();
+        return "–".into();
     }
     match way.days.map(f64::round) {
         None => "never".into(),
@@ -520,19 +522,18 @@ fn sooner_or_later(way: &Way) -> String {
 
 fn rests_on(stretch: &Stretch) -> String {
     match stretch.rests_on {
-        Keeping::Level => "level ground".into(),
-        kind => format!("{}, {:.0} m", lower_first(kind.name()), stretch.height),
+        Keeping::Level => "Level ground".into(),
+        kind => format!("{}, {:.0} m", kind.name(), stretch.height),
     }
 }
 
-fn stretch_words(stretch: &Stretch) -> Words {
-    let place = format!("{:>6} to {:>7}  {}", thousands(stretch.starts), metres(stretch.ends), rests_on(stretch));
-    let mut words = Words::new(place);
+fn stretch_entry(stretch: &Stretch) -> Entry {
+    let mut along = Words::new(rests_on(stretch));
     let works: Vec<&str> = stretch.works.iter().filter(|w| w.asked).map(|w| w.kind.name()).collect();
     if !works.is_empty() {
-        words = words.then(format!("\n  {}", works.join(", ")), Tone::Good);
+        along = along.then(format!("\n{}", works.join(", ")), Tone::Good);
     }
-    words
+    Entry::new(vec![Words::new(metres(stretch.starts)), Words::new(metres(stretch.ends)), along])
 }
 
 /// "$1,240, $37 a year, renewed every 12 years for $600".
@@ -592,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_way_says_how_it_moves_the_opening_day() {
-        assert_eq!(sooner_or_later(&way(true, Some(0.0))), "-");
+        assert_eq!(sooner_or_later(&way(true, Some(0.0))), "–");
         assert_eq!(sooner_or_later(&way(false, Some(39.6))), "+40 d");
         assert_eq!(sooner_or_later(&way(false, Some(-3.0))), "-3 d");
         assert_eq!(sooner_or_later(&way(false, Some(-0.2))), "same day");
@@ -613,19 +614,10 @@ mod tests {
             refused: vec![("Steel bridge".into(), "not to be had before 1885".into())],
             why: "The cheapest to build.".into(),
         };
-        let buttons = |fresh: bool| {
-            let rows = ways_of(&site, fresh);
-            rows.iter().filter(|b| matches!(b, Block::Row(_, choices) if !choices.is_empty())).count()
-        };
+        let buttons = |fresh: bool| sheet::buttons_in(&ways_of(&site, fresh));
         assert_eq!(buttons(true), 1);
         // Nothing can be pressed on an appraisal that the plan has left behind.
         assert_eq!(buttons(false), 0);
-        for block in ways_of(&site, true) {
-            if let Block::Row(words, _) = block {
-                // Room must be left for the button at the end of the line.
-                assert!(words.text().lines().all(|line| line.len() <= 50), "{}", words.text());
-            }
-        }
-        assert_eq!(site_words(&site).text(), "Valley at 1,513 m, 204 m long, 10 m high\n  Embankment, $1,028,833; 1 other way");
+        assert_eq!(site_words(&site).text(), "Valley at 1,513 m, 204 m long, 10 m high\nEmbankment, $1,028,833; 1 other way");
     }
 }

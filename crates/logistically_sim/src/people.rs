@@ -419,6 +419,7 @@ impl Simulation {
         self.charge(paid, Category::Capital);
         let name = spec.name.clone();
         self.add_site(name.clone(), at, glam::DVec2::new(60.0, 30.0), spec.heading, SiteKind::Market(town));
+        self.open_ground();
         self.note(format!("Built {name}: {houses} company houses and a store, for {paid}."));
         Ok(town)
     }

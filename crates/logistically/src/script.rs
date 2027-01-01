@@ -39,9 +39,20 @@
 //!   country `look:lake:N` goes to the shore of the Nth nearest lake to the company's home,
 //!   `look:mouth:N` to a river's mouth at the sea, and `look:dry:N` to a river, seven metres
 //!   wide or more, that has no water in it this month.
+//! - `look:biome:NAME` puts the camera on the place nearest home of a kind of country, by its
+//!   name in the simulation or on the map, in capitals or not: `look:biome:tallconifer`,
+//!   `look:biome:oak savanna`. Only a game in a country has any.
+//! - `fell:HECTARES` fells that much forest at once, the nearest first, round where the pointer
+//!   is held (or where the camera looks, with the pointer off), as loggers would leave it, with
+//!   no work done or paid for.
 //! - `view:D:YAW:PITCH` puts the camera D metres off at these angles, as `--view` does.
 //! - `jitter:N` moves the camera by a hair's breadth a frame for N frames and logs how far
 //!   a fixed point on the ground jumps about on the screen meanwhile.
+//! - `zoom:D:FRAMES` draws the camera in or out to D metres over that many frames (180 if
+//!   not said), as the wheel would, and logs how long the frames took and what the slowest
+//!   were spent on (`pace.rs`).
+//! - `pan:E:S:FRAMES` moves the camera E metres east and S south over that many frames (180 if
+//!   not said), at the height it is, and logs how long they took as `zoom` does.
 //! - `clock:HH:MM` runs the simulation to the next time a clock shows that, so that a
 //!   picture is taken at a known time of day.
 //! - `diagram` opens the line diagram for the selected train, or puts it away, as V does;
@@ -140,6 +151,8 @@ pub struct Script {
     awaits_country: bool,
     held_key: Option<KeyCode>,
     held_button: bool,
+    /// How far the camera is still to be moved each frame, and for how many.
+    pan: (DVec2, u32),
 }
 
 impl Script {
@@ -164,9 +177,19 @@ impl Plugin for ScriptPlugin {
             steps.push_front("select-train".into());
         }
         app.init_resource::<ScriptedPointer>()
-            .insert_resource(Script { steps, wait: START, done_for: 0, awaits_country: false, held_key: None, held_button: false })
+            .insert_resource(Script { steps, wait: START, done_for: 0, awaits_country: false, held_key: None, held_button: false, pan: default() })
             .add_systems(crate::sim::Replaced, |mut pointer: ResMut<ScriptedPointer>| pointer.0 = None)
-            .add_systems(PreUpdate, play.in_set(Played).after(InputSystems));
+            .add_systems(PreUpdate, play.in_set(Played).after(InputSystems))
+            .add_systems(PreUpdate, pan.after(Played).before(crate::origin::Followed));
+    }
+}
+
+fn pan(mut script: ResMut<Script>, sim: Res<Sim>, mut rig: ResMut<Rig>) {
+    let (by, left) = script.pan;
+    if left > 0 {
+        script.pan.1 -= 1;
+        let at = rig.plan() + by;
+        rig.focus = spot(at, sim.land.terrain.height_at(at.x, at.y).max(0.0));
     }
 }
 
@@ -232,10 +255,11 @@ fn play(
     mut typing: MessageWriter<KeyboardInput>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut panels: (ResMut<crate::shell::ScriptedHover>, MessageWriter<crate::shell::Wheel>),
-    (mut pictures, mut founding, mut watch): (
+    (mut pictures, mut founding, mut watch, mut pace): (
         ResMut<crate::shot::Asked>,
         ResMut<crate::founding::Founding>,
         ResMut<crate::steady::Watch>,
+        ResMut<crate::pace::Pace>,
     ),
 ) {
     // Let go of whatever the last step pressed.
@@ -438,6 +462,24 @@ fn play(
             }
             _ => warn!("--do: {step:?} should be look:at:E:S"),
         },
+        "look" if parts.get(1) == Some(&"biome") => match crate::cover_view::biomes::nearest(&sim.land, &parts[2..].join(":")) {
+            Ok(at) => {
+                info!("--do: {step:?} is at {at:.0}, {:.1} km from home", at.distance(sim.land.home) / 1_000.0);
+                rig.focus = spot(at, sim.land.terrain.height_at(at.x, at.y).max(0.0));
+            }
+            Err(why) => warn!("--do: {step:?}: {why}"),
+        },
+        "fell" => match number(1) {
+            Some(hectares) => {
+                let middle = pointer.0.unwrap_or(rig.plan());
+                let land = &mut sim.land;
+                let year = land.cover.year();
+                let want = logistically_land::Want::Hectares(hectares);
+                let cut = land.cover.fell(&land.terrain, middle, FELL_WITHIN, want, year, false);
+                info!("--do: {step:?}: {:.1} ha felled, {:.0} cubic metres", cut.hectares, cut.timber);
+            }
+            None => warn!("--do: {step:?} should be fell:HECTARES"),
+        },
         "look" if parts.get(1).and_then(|what| Sight::named(what)).is_some() => {
             let sight = parts.get(1).and_then(|what| Sight::named(what));
             let month = sim.calendar().date(sim.now()).month;
@@ -457,6 +499,18 @@ fn play(
                     (distance as f32, (yaw as f32).to_radians(), (pitch as f32).to_radians());
             }
             _ => warn!("--do: {step:?} should be view:DISTANCE:YAW:PITCH"),
+        },
+        "zoom" => match number(1) {
+            Some(to) => script.wait += pace.begin(rig.distance, to as f32, number(2).unwrap_or(180.0) as u32),
+            None => warn!("--do: {step:?} should be zoom:DISTANCE or zoom:DISTANCE:FRAMES"),
+        },
+        "pan" => match (number(1), number(2)) {
+            (Some(east), Some(south)) => {
+                let frames = number(3).unwrap_or(180.0).max(1.0) as u32;
+                script.wait += pace.begin(rig.distance, rig.distance, frames);
+                script.pan = (DVec2::new(east, south) / f64::from(frames), frames);
+            }
+            _ => warn!("--do: {step:?} should be pan:EAST:SOUTH or pan:EAST:SOUTH:FRAMES"),
         },
         "jitter" => {
             let frames = number(1).unwrap_or(120.0) as u32;
@@ -661,6 +715,9 @@ fn play(
         _ => warn!("--do does not know {step:?}"),
     }
 }
+
+/// How far off `fell` looks for forest, in metres.
+const FELL_WITHIN: f64 = 5_000.0;
 
 /// The nth nearest business that wants a line to sell in the home town.
 fn find_business(sim: &Sim, n: usize) -> Option<SiteId> {

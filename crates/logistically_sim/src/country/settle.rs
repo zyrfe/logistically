@@ -13,11 +13,11 @@ use super::home::by_rail;
 use super::possession::{Ground as Strip, points_of};
 use super::{FoundingStage, Groundwork, HomeChoice, words};
 use crate::map::SiteKind;
-use crate::rules::ProspectKind;
+use crate::rules::{LOGGING, ProspectKind};
 use crate::{Outcome, Refusal, Simulation, ventures};
 use glam::DVec2;
 use logistically_core::{Money, Span, TownId};
-use logistically_land::World;
+use logistically_land::{Cover, World};
 use logistically_region::owners::Right;
 use logistically_towns::P2;
 use logistically_towns::tuning::HOUSEHOLD_SIZE;
@@ -54,7 +54,9 @@ impl Simulation {
             return Err(Refusal::new("There is nowhere in this country for a railway company to begin."));
         };
         let (seed, year) = (groundwork.seed, groundwork.begins);
-        let land = World::beginning_at(groundwork.cut.untouched(), home.at, home.heading, year);
+        // The forest stands before the first track is cleared through it.
+        let cover = Cover::new(seed).with_forest(groundwork.forest());
+        let land = World::beginning_with(groundwork.cut.untouched(), cover, home.at, home.heading, year);
         let mut sim = Self::untenanted(Self::on_opening_day(land, year), u64::from(seed));
         let country = groundwork.finish(begun);
         sim.country_record = Some(country.record());
@@ -70,6 +72,8 @@ impl Simulation {
         sim.strikes.line_changed();
         sim.look_over_line();
         sim.water_newcomers();
+        sim.open_ground();
+        sim.sync_camps();
         Ok(sim)
     }
 
@@ -205,6 +209,8 @@ impl Simulation {
             // They were there all along: it is not news.
             self.towns.take_events();
             self.post_aid_offers();
+            self.open_ground();
+            self.sync_camps();
         }
     }
 
@@ -227,6 +233,7 @@ impl Simulation {
                 let _ = self.towns.set_on_line(town, false);
             }
         }
+        self.open_settled_land();
         self.find_prospects(home);
         self.towns.take_events();
         let _ = self.economy.take_events();
@@ -234,7 +241,8 @@ impl Simulation {
     }
 
     /// Puts businesses that want transport round home by the rules of a bare game, but on
-    /// ground that can be reached from home, and by towns that are there already.
+    /// ground that can be reached from home, by towns that are there already, and with
+    /// logging camps only where there is timber.
     fn find_prospects(&mut self, home: &HomeChoice) {
         let at = self.land.home;
         let r = self.rules.country.clone();
@@ -260,23 +268,40 @@ impl Simulation {
             .collect();
         others.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        // A camp beside the nearest town that could work it, or if there is none a short way
-        // out of home, where the company would have to house its men.
+        // A camp beside the nearest town that could work it and has the timber, or if there is
+        // none out of home, where the company would have to house its men: a short way if it
+        // can be. The timber is asked about last, for it takes the longest.
         let (near, far) = r.camp_town_distance;
-        let camp_town = others.iter().find(|o| (near..=far).contains(&o.0) && o.3 >= r.camp_town_people).copied();
-        let ground = match camp_town {
-            Some((_, _, town, _)) => self.ground_around(town, self.rules.village_distance, |s, p| reached(p) && s.clear_of_lots(p)),
-            None => self.ground_around(at, self.rules.first_prospect_distance, |s, p| reached(p) && s.clear_of_lots(p)),
-        };
-        let first = ground.map(|p| self.add_prospect(self.rules.first_prospect, p, (at - p).to_angle(), home_market, None));
+        let camp_towns: Vec<_> = others.iter().filter(|o| (near..=far).contains(&o.0) && o.3 >= r.camp_town_people).copied().collect();
+        let wooded = |s: &Self, p: DVec2| reached(p) && s.clear_of_lots(p) && s.timber_for_a_camp(p);
+        let mut camp = None;
+        for town in &camp_towns {
+            camp = self.ground_around(town.2, self.rules.village_distance, wooded).map(|p| (p, Some(*town)));
+            if camp.is_some() {
+                break;
+            }
+        }
+        for range in [self.rules.first_prospect_distance, self.rules.scattered_distance] {
+            camp = camp.or_else(|| self.ground_around(at, range, wooded).map(|p| (p, None)));
+        }
+        let first = camp.map(|(p, _)| self.add_prospect(self.rules.first_prospect, p, (at - p).to_angle(), home_market, None));
+        let mut camp_town = camp.and_then(|(_, town)| town);
+        // In open country there is stone instead, and no work at home for a sawmill.
+        if first.is_none() {
+            camp_town = camp_towns.first().copied();
+            let (from, range) = camp_town.map_or((at, self.rules.first_prospect_distance), |t| (t.2, self.rules.village_distance));
+            if let Some(p) = self.ground_around(from, range, |s, p| reached(p) && s.clear_of_lots(p)) {
+                self.add_prospect(self.rules.remote_prospect, p, (at - p).to_angle(), home_market, None);
+            }
+        }
 
         // A works at home for what the camp ships, selling in the next town.
         let second = others.iter().find(|o| camp_town.is_none_or(|c| c.1 != o.1)).or(camp_town.as_ref()).map(|o| o.1);
         let ground = self.ground_around(at, self.rules.home_prospect_distance, |s, p| reached(p) && s.clear_of_lots(p));
-        if let (Some(p), Some(second)) = (ground, second) {
-            let source = first.map(|v| self.ventures[v].site);
+        if let (Some(p), Some(second), Some(first)) = (ground, second, first) {
+            let source = self.ventures[first].site;
             let market = self.market_of(second);
-            self.add_prospect(self.rules.home_prospect, p, home.heading, market, source);
+            self.add_prospect(self.rules.home_prospect, p, home.heading, market, Some(source));
         }
 
         // A deposit far from any town, which needs a company town.
@@ -291,7 +316,11 @@ impl Simulation {
         for kind in kinds.iter().cycle().take(self.rules.scattered_prospects) {
             let sites: Vec<DVec2> = self.sites.iter().map(|s| s.at).collect();
             let range = self.rules.scattered_distance;
-            let Some(p) = self.ground_around(at, range, |s, p| s.clear_of_lots(p) && sites.iter().all(|s| s.distance(p) > 2_000.0) && reached(p)) else {
+            let felled = kind.works == LOGGING.works;
+            let ok = |s: &Self, p: DVec2| {
+                s.clear_of_lots(p) && sites.iter().all(|s| s.distance(p) > 2_000.0) && reached(p) && (!felled || s.timber_for_a_camp(p))
+            };
+            let Some(p) = self.ground_around(at, range, ok) else {
                 continue;
             };
             let market = self.nearest_market(p).unwrap_or(home_market);

@@ -4,7 +4,7 @@
 //! A button does nothing itself. It carries an [`Act`], and pressing it sends that as a
 //! message; whichever part of the game owns the thing acted on reads it. The command
 //! line can send the same messages (`--do`), so a panel can be driven with no mouse.
-use crate::{camera::MainCamera, palette, tool::Mode};
+use crate::{camera::MainCamera, palette, theme, tool::Mode};
 use bevy::{
     math::DVec3,
     picking::{
@@ -134,21 +134,42 @@ pub struct Off(pub String);
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 pub struct Rest(pub Color);
 
-/// A row of buttons that changes with what it is for. Put it on a `Node` and give it
-/// what it should offer with [`offer`].
-#[derive(Component, Default)]
-pub struct Buttons(Vec<(String, Act)>);
+/// Marks a button proper, with an edge of its own, and says how it stands: whether what
+/// it is for is the thing in use now, and whether it is the one a panel leads with.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Knob {
+    pub chosen: bool,
+    pub lead: bool,
+}
 
-/// Makes a row offer exactly these buttons, leaving it alone if it already does.
-pub fn offer(commands: &mut Commands, row: Entity, buttons: &mut Buttons, wanted: Vec<(String, Act)>) {
-    if buttons.0 == wanted {
-        return;
+impl Knob {
+    /// The colour of the words on it.
+    pub fn ink(self, off: bool) -> Color {
+        match (off, self.lead) {
+            (true, _) => palette::FAINT,
+            (false, true) => palette::ON_BRASS,
+            (false, false) => palette::PAPER,
+        }
     }
-    commands.entity(row).despawn_children();
-    for (label, act) in &wanted {
-        commands.spawn((button(label, *act), ChildOf(row)));
+
+    /// What is behind its words, and its edge.
+    fn colours(self, off: bool, hovered: bool) -> (Color, Color) {
+        match (off, self.lead, self.chosen, hovered) {
+            (true, ..) => (palette::BUTTON_OFF, palette::RULE),
+            (_, true, _, true) => (palette::BRASS_LIT, palette::BRASS_LIT),
+            (_, true, _, false) => (palette::BRASS, palette::BRASS),
+            (_, _, true, true) => (palette::CHOSEN_LIT, palette::BRASS_LIT),
+            (_, _, true, false) => (palette::CHOSEN, palette::BRASS),
+            (_, _, false, true) => (palette::BUTTON_LIT, palette::EDGE),
+            (_, _, false, false) => (palette::BUTTON, palette::BUTTON_EDGE),
+        }
     }
-    buttons.0 = wanted;
+
+    /// How it looks before the pointer has been near it.
+    pub fn dress(self, off: bool) -> impl Bundle {
+        let (ground, edge) = self.colours(off, false);
+        (self, BackgroundColor(ground), BorderColor::all(edge), Hovered::default())
+    }
 }
 
 /// Marks a caption pinned to the world, which is tinted apart from panel buttons.
@@ -177,55 +198,14 @@ pub struct Pin {
 #[derive(Resource, Default)]
 pub struct Veiled(pub bool);
 
-/// Text as the game's typeface can show it: it has no raised figures, long dashes or
-/// degree sign, which the simulation's own words use freely.
+/// Text on its way to a panel. The game's typefaces have the raised figures, long dashes
+/// and degree sign that the simulation's own words use, so they pass as they are; this
+/// is the one place to mend them if a face is ever chosen that has not.
 pub fn plain(text: &str) -> String {
-    text.replace(" \u{b0}C", " C")
-        .chars()
-        .map(|c| match c {
-            '\u{b2}' => '2',
-            '\u{b3}' => '3',
-            '\u{2013}' | '\u{2014}' => '-',
-            '\u{2018}' | '\u{2019}' => '\'',
-            '\u{201c}' | '\u{201d}' => '"',
-            other => other,
-        })
-        .collect()
+    text.to_string()
 }
 
-/// The look of a panel: put it on a `Node`.
-pub fn panel() -> impl Bundle {
-    BackgroundColor(palette::SOLID)
-}
-
-/// The padding and corners panels share.
-pub fn panel_node(extra: Node) -> Node {
-    Node {
-        padding: UiRect::axes(px(14), px(10)),
-        border_radius: BorderRadius::all(px(6)),
-        ..extra
-    }
-}
-
-/// A button with a word or two on it.
-pub fn button(label: &str, act: Act) -> impl Bundle {
-    (
-        Node {
-            padding: UiRect::axes(px(12), px(6)),
-            border_radius: BorderRadius::all(px(4)),
-            ..default()
-        },
-        BackgroundColor(palette::BUTTON),
-        Hovered::default(),
-        Press(act),
-        children![(
-            Text::new(label),
-            TextFont::from_font_size(palette::BODY),
-            TextColor(palette::PAPER),
-            Pickable::IGNORE,
-        )],
-    )
-}
+pub use crate::theme::{panel, panel_node};
 
 /// A small caption that stays above a place in the world. Pressing it sends `act`.
 pub fn pinned(text: &str, at: DVec3, far: f32, act: Act) -> impl Bundle {
@@ -244,8 +224,8 @@ pub fn pinned(text: &str, at: DVec3, far: f32, act: Act) -> impl Bundle {
         Pickable::IGNORE,
         children![(
             Node {
-                padding: UiRect::axes(px(7), px(2)),
-                border_radius: BorderRadius::all(px(4)),
+                padding: UiRect::axes(px(8), px(1)),
+                border_radius: BorderRadius::all(px(theme::CORNER)),
                 ..default()
             },
             BackgroundColor(palette::LABEL),
@@ -254,7 +234,7 @@ pub fn pinned(text: &str, at: DVec3, far: f32, act: Act) -> impl Bundle {
             Press(act),
             children![(
                 Text::new(text),
-                TextFont::from_font_size(palette::SMALL),
+                theme::strong(palette::SMALL),
                 TextColor(palette::PAPER),
                 TextLayout::no_wrap(),
                 Pickable::IGNORE,
@@ -267,6 +247,7 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
+        theme::plugin(app);
         app.add_message::<Act>()
             .init_resource::<PointerOnUi>()
             .init_resource::<Veiled>()
@@ -307,12 +288,21 @@ fn pointer_on_ui(hover: Res<HoverMap>, nodes: Query<(), With<Node>>, mut on_ui: 
 
 fn tint(
     mut buttons: Query<
-        (&Hovered, &mut BackgroundColor, Has<Caption>, Option<&Rest>, Has<Off>),
-        (With<Press>, Or<(Changed<Hovered>, Changed<Rest>)>),
+        (&Hovered, &mut BackgroundColor, Option<&mut BorderColor>, Has<Caption>, Option<&Rest>, Has<Off>, Option<&Knob>),
+        (With<Press>, Or<(Changed<Hovered>, Changed<Rest>, Changed<Knob>)>),
     >,
 ) {
-    for (hovered, mut colour, caption, rest, off) in &mut buttons {
+    for (hovered, mut colour, edge, caption, rest, off, knob) in &mut buttons {
+        if let Some(knob) = knob {
+            let (ground, rim) = knob.colours(off, hovered.get());
+            colour.0 = ground;
+            if let Some(mut edge) = edge {
+                *edge = BorderColor::all(rim);
+            }
+            continue;
+        }
         colour.0 = match (hovered.get() && !off, caption, rest) {
+            (true, true, _) => palette::CHOSEN_LIT,
             (true, ..) => palette::BUTTON_LIT,
             (false, _, Some(Rest(colour))) => *colour,
             (false, true, None) => palette::LABEL,
